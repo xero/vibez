@@ -159,9 +159,9 @@ impl<T> Panes<T> {
 
 	/// Splits the focused pane. The new pane takes the focus, and `make`
 	/// builds its item from the old pane's.
-	pub fn split(&mut self, how: Split, make: impl FnOnce(&T) -> T) -> bool {
+	pub fn split(&mut self, how: Split, make: impl FnOnce(&T) -> T) {
 		let Some(old) = self.tiles.focused_pane() else {
-			return false;
+			return;
 		};
 		let direction = match how {
 			Split::Rows => Direction::Vertical,
@@ -172,22 +172,19 @@ impl<T> Panes<T> {
 			new = t.split_focused(direction).ok();
 			new.is_some()
 		}) {
-			return false;
+			return;
 		}
 		if let (Some(new), Some(item)) = (new, self.items.get(&old).map(make)) {
 			self.items.insert(new, item);
 		}
-		true
 	}
 
 	/// Closes the focused pane. The last pane stays.
-	pub fn close(&mut self) -> bool {
-		let Ok(gone) = self.tiles.close_focused() else {
-			return false;
-		};
-		self.items.remove(&gone);
-		self.tiles.compute_layout(tiled(self.area));
-		true
+	pub fn close(&mut self) {
+		if let Ok(gone) = self.tiles.close_focused() {
+			self.items.remove(&gone);
+			self.tiles.compute_layout(tiled(self.area));
+		}
 	}
 
 	// The tiling crate picks a pane further along the axis even when the two
@@ -202,31 +199,30 @@ impl<T> Panes<T> {
 	}
 
 	/// Moves the focus to the pane that borders the focused one on that side.
-	pub fn focus(&mut self, dir: Dir) -> bool {
-		self.neighbour(dir)
-			.is_some_and(|(_, to)| self.tiles.focus_pane(to).is_ok())
+	pub fn focus(&mut self, dir: Dir) {
+		if let Some((_, to)) = self.neighbour(dir) {
+			let _ = self.tiles.focus_pane(to);
+		}
 	}
 
 	/// Swaps the focused pane with the one that borders it on that side. The
 	/// focus stays with the pane.
-	pub fn swap(&mut self, dir: Dir) -> bool {
-		let Some((from, to)) = self.neighbour(dir) else {
-			return false;
-		};
-		let swapped = self.tiles.swap_panes(from, to).is_ok();
-		self.tiles.compute_layout(tiled(self.area));
-		swapped
+	pub fn swap(&mut self, dir: Dir) {
+		if let Some((from, to)) = self.neighbour(dir) {
+			let _ = self.tiles.swap_panes(from, to);
+			self.tiles.compute_layout(tiled(self.area));
+		}
 	}
 
 	/// Moves the focused pane's divider on that side one step that way. With
 	/// no divider on that side, the one on the opposite side moves instead.
-	pub fn resize(&mut self, dir: Dir) -> bool {
+	pub fn resize(&mut self, dir: Dir) {
 		let Some(path) = self
 			.tiles
 			.focused_pane()
 			.and_then(|id| self.tiles.pane_path(id))
 		else {
-			return false;
+			return;
 		};
 		let (direction, towards) = dir.axis();
 		// Every split above the pane on this axis, nearest first, as its depth
@@ -258,13 +254,13 @@ impl<T> Panes<T> {
 			.find(|s| s.1 == near)
 			.or_else(|| above.iter().find(|s| s.1 != near))
 		else {
-			return false;
+			return;
 		};
 		let step = if towards == Towards::End {
 			RESIZE_STEP
 		} else {
 			-RESIZE_STEP
 		};
-		self.attempt(|t| t.try_set_split_ratio(&path[..depth], ratio + step) == Ok(true))
+		self.attempt(|t| t.try_set_split_ratio(&path[..depth], ratio + step) == Ok(true));
 	}
 }

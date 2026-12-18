@@ -6,15 +6,19 @@
 //    \  __// |    /  \      /_       :       ___:
 //     \//     \\_/    \____// \\_____X0____//
 
+mod keymap;
+
 use std::{
 	fmt, fs, io,
-	num::NonZeroU64,
+	num::NonZeroU32,
 	path::{Path, PathBuf},
 };
 
 use etcetera::BaseStrategy;
 use ratatui::style::Color;
 use serde::Deserialize;
+
+pub use keymap::Keymap;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -55,7 +59,7 @@ impl Default for Colors {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Alert {
-	pub duration_ms: u64,
+	pub duration_ms: u32,
 	/// Flash the alert on the way back to normal mode too.
 	pub show_normal: bool,
 }
@@ -74,14 +78,14 @@ impl Default for Alert {
 pub struct Animation {
 	pub enabled: bool,
 	// A zero interval has no next step, so the type refuses it at load.
-	pub interval_ms: NonZeroU64,
+	pub interval_ms: NonZeroU32,
 }
 
 impl Default for Animation {
 	fn default() -> Self {
 		Self {
 			enabled: true,
-			interval_ms: NonZeroU64::new(100).unwrap(),
+			interval_ms: NonZeroU32::new(100).unwrap(),
 		}
 	}
 }

@@ -6,6 +6,8 @@
 //    \  __// |    /  \      /_       :       ___:
 //     \//     \\_/    \____// \\_____X0____//
 
+pub mod app;
 pub mod cli;
 pub mod config;
+pub mod screens;
 pub mod shell;

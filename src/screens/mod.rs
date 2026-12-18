@@ -1,0 +1,79 @@
+//  _____      ___ _________  _____      _______
+// _\    |____:_   \    __  \/   _//___ \\___   \_
+// \     |     /   |    !   /   _)    //    _____/
+//  \    :    /    |    |   \   |     |     |    |
+//   \       /:    |__  :    \  :     |     :    |
+//    \  __// |    /  \      /_       :       ___:
+//     \//     \\_/    \____// \\_____X0____//
+
+mod album_art;
+mod metadata;
+mod now_playing;
+mod playlists;
+mod visualizer;
+
+use crossterm::event::KeyEvent;
+
+use crate::app::{Action, Shared};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Screen {
+	#[default]
+	NowPlaying,
+	Metadata,
+	Playlists,
+	Visualizer,
+	AlbumArt,
+}
+
+impl Screen {
+	/// The order the screens cycle in.
+	const ALL: [Screen; 5] = [
+		Screen::NowPlaying,
+		Screen::Metadata,
+		Screen::Playlists,
+		Screen::Visualizer,
+		Screen::AlbumArt,
+	];
+
+	/// The next screen, or the previous one, wrapping at both ends.
+	pub fn step(self, forward: bool) -> Self {
+		let n = Self::ALL.len();
+		let at = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
+		Self::ALL[(at + if forward { 1 } else { n - 1 }) % n]
+	}
+}
+
+/// What one pane shows. It holds the pane's own state for every screen, so
+/// two panes on one screen keep separate cursors, and a pane gets its place
+/// back when it returns to a screen.
+#[derive(Default)]
+pub struct View {
+	pub screen: Screen,
+	now_playing: now_playing::State,
+	metadata: metadata::State,
+	playlists: playlists::State,
+	visualizer: visualizer::State,
+	album_art: album_art::State,
+}
+
+impl View {
+	pub fn new(screen: Screen) -> Self {
+		Self {
+			screen,
+			..Self::default()
+		}
+	}
+
+	/// Hands a key to the screen this pane shows. The screen changes only
+	/// its own state and asks for the rest through actions.
+	pub fn key(&mut self, shared: &Shared, key: KeyEvent) -> Vec<Action> {
+		match self.screen {
+			Screen::NowPlaying => now_playing::key(&mut self.now_playing, shared, key),
+			Screen::Metadata => metadata::key(&mut self.metadata, shared, key),
+			Screen::Playlists => playlists::key(&mut self.playlists, shared, key),
+			Screen::Visualizer => visualizer::key(&mut self.visualizer, shared, key),
+			Screen::AlbumArt => album_art::key(&mut self.album_art, shared, key),
+		}
+	}
+}
