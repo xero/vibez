@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt
+      - name: import fences
+        shell: bash
+        # docs/ARCHITECTURE.md, Import fences. A grep can't tell a terminal
+        # handle from a widget, so the fences on app are checked by reading.
+        run: |
+          fail() { echo "import fence broken: $1"; exit 1; }
+          grep -rq 'hypertile' src/shell || fail "shell holds no hypertile wrapper"
+          if grep -rn 'hypertile' src --include='*.rs' | grep -v '^src/shell/'; then
+            fail "hypertile outside shell"
+          fi
+          if grep -rnE '(ratatui|crossterm)::' src/cli src/main.rs src/lib.rs; then
+            fail "ratatui or crossterm in cli, main.rs, or lib.rs"
+          fi
+          if grep -rn 'ratatui::' src/config | grep -v 'Color'; then
+            fail "config uses more of ratatui than its color type"
+          fi
+          if grep -rn 'crossterm::' src/config | grep -v 'Key'; then
+            fail "config uses more of crossterm than its key types"
+          fi
+      - name: format
+        run: cargo fmt --check
+      - name: lint
+        run: cargo clippy --all-targets -- -D warnings
+      - name: test
+        run: cargo test
