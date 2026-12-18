@@ -11,3 +11,4 @@ pub mod cli;
 pub mod config;
 pub mod screens;
 pub mod shell;
+pub mod term;

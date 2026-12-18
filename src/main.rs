@@ -8,13 +8,13 @@
 
 use std::process::ExitCode;
 
-use vibez::{cli, config};
+use vibez::{app, cli, config};
 
 fn run() -> anyhow::Result<()> {
 	let args = cli::parse();
 	// The config loads first, so a bad file exits before the terminal is taken.
-	let _settings = config::load(args.config.as_deref())?;
-	Ok(())
+	let settings = config::load(args.config.as_deref())?;
+	app::run(settings)
 }
 
 fn main() -> ExitCode {

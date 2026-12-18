@@ -6,14 +6,20 @@
 //    \  __// |    /  \      /_       :       ___:
 //     \//     \\_/    \____// \\_____X0____//
 
-use std::time::Instant;
+use std::{
+	sync::mpsc::{self, Receiver, RecvTimeoutError},
+	time::Instant,
+};
 
+use anyhow::{Context, Result, bail};
 use crossterm::event::{KeyEvent, KeyEventKind};
+use ratatui::DefaultTerminal;
 
 use crate::{
 	config::{Keymap, Settings},
 	screens::View,
-	shell::{Dir, Lookup, Mode, Shell, Split},
+	shell::{self, Dir, Lookup, Mode, Shell, Split},
+	term,
 };
 
 /// Everything the loop wakes for. One channel carries them all.
@@ -45,6 +51,16 @@ pub enum Action {
 #[derive(Default)]
 pub struct Shared;
 
+/// Runs the TUI until the user quits. Nothing here needs the main thread.
+pub fn run(settings: Settings) -> Result<()> {
+	let (tx, rx) = mpsc::channel();
+	let mut terminal = term::init().context("can't take the terminal")?;
+	term::input(tx);
+	let out = App::new(settings).run(&mut terminal, &rx);
+	term::restore();
+	out
+}
+
 pub struct App {
 	pub settings: Settings,
 	pub shared: Shared,
@@ -66,6 +82,32 @@ impl App {
 
 	pub fn quit(&self) -> bool {
 		self.quit
+	}
+
+	// The one loop. It alone changes state, and it alone asks for a draw.
+	fn run(&mut self, terminal: &mut DefaultTerminal, events: &Receiver<Event>) -> Result<()> {
+		const GONE: &str = "the input thread stopped";
+		while !self.quit {
+			let now = Instant::now();
+			terminal.draw(|frame| {
+				shell::draw(&mut self.shell, &self.shared, &self.settings, frame, now)
+			})?;
+			// Sleep until the frame changes on its own. With nothing pending
+			// that is forever, so an idle vibez does no work.
+			let event = match self.shell.deadline(&self.settings, now) {
+				Some(at) => match events.recv_timeout(at.saturating_duration_since(Instant::now()))
+				{
+					Ok(event) => Some(event),
+					Err(RecvTimeoutError::Timeout) => None,
+					Err(RecvTimeoutError::Disconnected) => bail!(GONE),
+				},
+				None => Some(events.recv().context(GONE)?),
+			};
+			if let Some(event) = event {
+				self.update(event, Instant::now());
+			}
+		}
+		Ok(())
 	}
 
 	pub fn update(&mut self, event: Event, now: Instant) {
