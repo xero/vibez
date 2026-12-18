@@ -7,6 +7,7 @@
 //     \//     \\_/    \____// \\_____X0____//
 
 use crossterm::event::KeyEvent;
+use ratatui::{buffer::Buffer, layout::Rect, text::Line, widgets::Widget};
 
 use crate::app::{Action, Shared};
 
@@ -17,4 +18,8 @@ pub struct State;
 
 pub fn key(_state: &mut State, _shared: &Shared, _key: KeyEvent) -> Vec<Action> {
 	Vec::new()
+}
+
+pub fn draw(_state: &State, _shared: &Shared, area: Rect, buf: &mut Buffer) {
+	Line::from("playlist browser").render(area, buf);
 }

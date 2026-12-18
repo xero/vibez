@@ -6,12 +6,14 @@
 //    \  __// |    /  \      /_       :       ___:
 //     \//     \\_/    \____// \\_____X0____//
 
+mod draw;
 mod panes;
 
 use std::time::{Duration, Instant};
 
 use crossterm::event::KeyEvent;
 
+pub use draw::draw;
 pub use panes::{Dir, Pane, Panes, Split};
 
 use crate::{
