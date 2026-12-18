@@ -71,6 +71,6 @@ Thumbs.db:encryptable
 coverage
 ehthumbs.db
 ehthumbs_vista.db
-logs
+/logs
 nohup.out
-tags
+/tags
