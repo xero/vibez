@@ -74,7 +74,9 @@ Targeted commands are for iteration speed, not final verification.
 ### ASCII art header
 
 Every `.rs` file opens with this art as `//` line comments, one comment
-per line. Copy it byte for byte from this block and never retype it.
+per line. Each of the file's first seven lines is `// `, two slashes and
+one space, followed by one line of the art. Copy the art byte for byte
+from this block and never retype it.
 
 ```text
  _____      ___ _________  _____      _______
@@ -175,6 +177,10 @@ terminal.
     `Licensed MIT . MMXXVI . xero harrison . https://x-e.ro`. help2man
     turns each `·` into `??` unless it gets a locale flag, so program
     output stays ASCII.
+- **Departures from the GNU text:** vibez is not a GNU package, so
+  `--version` leaves out the free-software and no-warranty lines of
+  §4.8.1, and `--help` leaves out the "General help using GNU software"
+  line of §4.8.2. Both are decided. Don't add them back.
 - **Config file syntax:** the TOML specification.
 
 If a doc or a test contradicts one of these, the source wins. Flag the
