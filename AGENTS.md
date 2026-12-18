@@ -1,0 +1,266 @@
+# Agent Instructions: vibez
+
+## What This Project Is
+
+vibez is a terminal mp3 player written in Rust for macOS, Linux, and
+Windows. One person runs it in a terminal. The pane shell (`shell/`) owns the pane
+tree, the four modes, the mode alert, and the border animation, and it
+must never know what a screen draws. A screen (`screens/`) draws inside the rectangle
+the shell hands it and reads shared app data, and it must never touch
+the pane tree. Config code (`config/`) loads and checks the settings file. It may
+use the UI kit's plain value types, such as its color type, and it must
+never draw or touch the terminal. The module layout and the rules around
+it are in `docs/ARCHITECTURE.md`.
+
+The project is built in slices, and most of the spec is still open. The
+layout in `docs/ARCHITECTURE.md` covers all seven slices. A slice that
+isn't built yet has no rules beyond that layout. Don't invent them.
+
+## Build and Test
+
+Cargo fetches dependencies on its own, so there is no install step.
+
+| Command | Action |
+|---|---|
+| `cargo build` | full build |
+| `cargo test` | full test suite |
+| `cargo fmt` | format (before marking any task done) |
+| `cargo fmt --check` | format gate |
+| `cargo clippy --all-targets -- -D warnings` | lint gate |
+
+`cargo clippy -D warnings` looks right and is wrong. Cargo rejects the
+`-D` with "unexpected argument" and lints nothing. The lint flags go
+after the `--`.
+
+Capture the output of the full suite so you don't run it twice:
+
+```sh
+cargo test 2>&1 | tee /tmp/check.log
+grep -E "test result|FAILED|error" /tmp/check.log
+grep -A 10 "FAILED" /tmp/check.log    # on failure
+```
+
+### Running tests during iteration
+
+`cargo test` is the umbrella. For one test or one family:
+
+```sh
+cargo test <test name>
+cargo test --test <integration test file>
+```
+
+Always run `cargo test` and both gates before marking a task done.
+Targeted commands are for iteration speed, not final verification.
+
+## Code Style
+
+- **Tabs, not spaces:** in every language that allows them.
+  `rustfmt.toml` sets `hard_tabs = true`. YAML forbids tabs for
+  indentation, so the CI workflow uses two spaces.
+- **Unix line endings:** see `.gitattributes`
+- **Terse over verbose:** inline conditionals, short variable names, no
+  unnecessary intermediates
+- **No comments that restate code:** comments explain _why_, not _what_
+- **NEVER use emdashes or endashes:** rewrite the sentence or use
+  different punctuation. Ranges use a regular hyphen.
+- **Spec citations in source:** cite the section, and use `§` as the
+  section symbol. Example: `// GNU Coding Standards §4.8.2, --help`
+- **Exports are the public contract:** keep internal functions private.
+  Mark `pub` only what callers outside the module need.
+- **ASCII art header:** on every `.rs` file. See below.
+- **Run `cargo fmt` before committing:** lint errors aren't the
+  reviewer's problem.
+
+### ASCII art header
+
+Every `.rs` file opens with this art as `//` line comments, one comment
+per line. Copy it byte for byte from this block and never retype it.
+
+```text
+ _____      ___ _________  _____      _______
+_\    |____:_   \    __  \/   _//___ \\___   \_
+\     |     /   |    !   /   _)    //    _____/
+ \    :    /    |    |   \   |     |     |    |
+  \       /:    |__  :    \  :     |     :    |
+   \  __// |    /  \      /_       :       ___:
+    \//     \\_/    \____// \\_____X0____//
+```
+
+---
+
+## Architecture Constraints
+
+These decisions are already made. Don't relitigate one without raising
+it first.
+
+- **UI kit:** `ratatui` with the `crossterm` backend. No other kit.
+- **Pane tree:** the `ratatui-hypertile` core crate, behind our own
+  wrapper module in `shell/`. Nothing outside the wrapper imports it. Never add
+  `ratatui-hypertile-extras`; its keymaps and palette compete with our
+  modes.
+- **Pane sizes:** ratios. No pane is pinned to a cell count.
+- **Modes:** normal, focus, resize, and move. A mode holds until Esc.
+  Keybindings are hardcoded for now.
+- **Screens:** each pane shows one screen, and any screen can show in
+  any pane. Two panes can show the same screen. Each pane keeps its own
+  cursor and scroll over shared app data. Screens are an enum, matched
+  with `match`, with no trait objects.
+- **Player boundary:** the UI holds a handle to `player/`, sends it a
+  `Command` enum, and gets an `Event` enum back. Both are plain data.
+  Only `player` imports the audio crates.
+- **One package:** one cargo package named `vibez`, with a library and a
+  thin binary. No workspace.
+- **One loop:** a sync loop reads one `Event` channel. Nothing else
+  mutates state or draws. No tokio.
+- **Keys to actions:** a keymap keyed by mode turns a key into a value of
+  the `Action` enum, and only `app` applies actions.
+- **Keymap type:** the default keymap has the type a config file fills
+  later. Keys stay hardcoded for now.
+- **Import fences:** the fence rules are in `docs/ARCHITECTURE.md`. CI
+  greps them. In short: hypertile only in `shell`; audio crates only in
+  `player`; no ratatui or crossterm in `cli`, `model`, `player`,
+  `main.rs`, or `lib.rs`; `config` uses only ratatui's color type and
+  crossterm's key types; `app` uses only the terminal handle and
+  crossterm's event types and draws nothing; `term.rs` uses both freely.
+- **Config:** one TOML file. A missing file means defaults. An invalid
+  file or an unknown key exits with an error before the terminal is
+  touched. `main` loads the config before it starts the TUI or a CLI
+  command.
+- **Config path:** `$XDG_CONFIG_HOME/vibez/settings.toml`, falling back
+  to `~/.config/vibez/` on macOS and Linux, and `%APPDATA%\vibez\` on
+  Windows. Never `~/Library` on macOS.
+- **CI:** `.github/workflows/ci.yml` runs the gates and the tests on
+  macOS, Linux, and Windows. A change that only works on one of them
+  is not done.
+- **Git:** this is a personal project with no pull requests. Work lands
+  as commits on `main`. No commit carries a `Co-Authored-By` trailer.
+- **No mouse:** not in this phase.
+- **Research folder:** `research/` is ignored by git and is local
+  reference only. Never import from it or depend on a path inside it.
+- **Docs:** `docs/` holds every doc except the README. The README holds
+  high level, getting started, and license only. Other docs are
+  cross-linked from the README or found in `docs/`. The module layout is
+  in `docs/ARCHITECTURE.md`.
+- **Generated paths:** `target/` holds build artifacts. Don't create or
+  edit them by hand.
+
+---
+
+## Tests
+
+Keep tests few while the spec is still moving. Write a test where it
+proves a behavior someone asked for, and stop there. The full suite must
+run in under one minute.
+
+UI tests draw into ratatui's `TestBackend` and never open a real
+terminal.
+
+---
+
+## Authoritative Sources
+
+- **`--help` and `--version` content:** GNU Coding Standards §4.8.1,
+  --version and §4.8.2, --help. They fix what the output must hold, and
+  they define no layout for the option list.
+- **`--help` layout:** the help2man manual, chapter 3, --help
+  Recommendations. The help text is written to be what help2man
+  expects, and clap still does the parsing.
+- **License line:** xero's own line replaces the copyright and license
+  lines that §4.8.1 asks for. It sits on one line. Never add a `(C)` or
+  the word "Copyright" to it. Package files use their own fields:
+  license `MIT` and author `xero harrison (https://x-e.ro)`.
+  - In the README it reads exactly
+    `Licensed MIT · MMXXVI · xero harrison · https://x-e.ro`.
+  - In anything the program prints, and in man pages, it reads exactly
+    `Licensed MIT . MMXXVI . xero harrison . https://x-e.ro`. help2man
+    turns each `·` into `??` unless it gets a locale flag, so program
+    output stays ASCII.
+- **Config file syntax:** the TOML specification.
+
+If a doc or a test contradicts one of these, the source wins. Flag the
+conflict instead of resolving it silently.
+
+---
+
+## Definition of Done
+
+A task is complete when **all** of these are true:
+
+1. `cargo test` passes, with every test green
+2. `cargo fmt --check` exits 0
+3. `cargo clippy --all-targets -- -D warnings` exits 0
+4. The full test suite runs in under one minute
+5. You modified no existing test to make a new test pass
+6. The implementation matches the authoritative source where one
+   exists, not just the tests
+
+---
+
+## Raising an Issue
+
+**Never guess. Never hallucinate a value, a spec behavior, or an API
+decision.**
+
+If any of these are true:
+
+- You can't find an authoritative source for a value you need
+- A test is failing and you can't tell whether the bug is in the
+  implementation, the expected value, or your understanding of the spec
+- Two authoritative sources contradict each other
+- The task as written is ambiguous, and proceeding requires an
+  assumption you aren't confident in
+- You have made more than two failed attempts at the same problem
+- Anything else where the honest answer is "I am not sure"
+
+**Stop. Don't guess. Don't proceed. Raise an issue.**
+
+Two failed attempts is the limit. The third is guessing. Create
+`ISSUE.md` at the repository root:
+
+```markdown
+# Issue, [short title]
+
+## Status
+Blocked. Implementation work stopped at [file / function / test].
+
+## What I was trying to do
+[The specific task or step that hit the blocker]
+
+## What I tried
+[Each attempt, in order, with the result. Be specific: error messages,
+wrong output values, what you expected instead.]
+
+## Where I am stuck
+[The specific question, ambiguity, or failure I cannot resolve.
+If a spec section is involved, name it.]
+
+## What I need from you
+[The specific information, clarification, or decision that would
+unblock me.]
+
+## Relevant files
+[Source files, test files, docs to look at]
+
+## Relevant spec sections
+[Spec sections that are ambiguous, contradictory, or inaccessible]
+```
+
+Stop all work and present the issue. A detailed issue that stops work
+cleanly is far more valuable than a completed task built on a guess.
+
+---
+
+## When Stuck
+
+Try these before you raise an issue.
+
+- **Failing gate:** re-read the section of the authoritative source.
+  Check each assumption independently.
+- **Passing tests, wrong output:** verify that the expected values came
+  from the authoritative source and not from the implementation. Run the
+  input through an independent tool.
+- **Conflict between files:** this file > task instructions > any other
+  file. Raise the conflict; don't resolve it silently.
+- **Uncertainty about a decision:** check the Architecture Constraints
+  above. If they don't cover the decision, raise an issue. Don't decide
+  on your own.
