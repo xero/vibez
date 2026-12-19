@@ -121,7 +121,9 @@ impl Default for Animation {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Library {
-	/// The folder searched for tracks when the command line names none.
+	/// The folder searched for tracks when the command line names none. A
+	/// playlist's relative entry with no file beside the playlist is looked
+	/// for here too.
 	pub path: Option<PathBuf>,
 	/// The folder that holds the playlists, when it isn't the default one.
 	pub playlists: Option<PathBuf>,
