@@ -513,6 +513,28 @@ fn resize() {
 	assert_eq!(ui.joins(), (Some(44), Some(4)));
 	ui.key('h');
 	assert_eq!(ui.joins(), (Some(40), Some(4)));
+
+	// Three panes in a row, with the focus on the right one. Two splits
+	// sit above it on this axis, and its own divider is the nearer one: the
+	// inner split's, which tiles the right 40 columns, so a step is 2.
+	let mut ui = Ui::new(81, 21, quiet());
+	ui.leader('v');
+	ui.leader('v');
+	ui.leader('r');
+	let dividers = |ui: &Ui| -> Vec<usize> {
+		let top = ui.rows().remove(0);
+		top.chars()
+			.enumerate()
+			.filter_map(|(x, c)| (c == '┬').then_some(x))
+			.collect()
+	};
+	assert_eq!(dividers(&ui), [40, 60]);
+	// The divider on its left moves, and the far one stays.
+	ui.key('h');
+	assert_eq!(dividers(&ui), [40, 58]);
+	// It has none on its right, so right moves the same divider back.
+	ui.key('l');
+	assert_eq!(dividers(&ui), [40, 60]);
 }
 
 #[test]
