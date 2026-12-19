@@ -246,6 +246,7 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 			pulls: Arc::default(),
 			heard: None,
 			stuck: Duration::ZERO,
+			inside: Arc::default(),
 			told: vec![],
 		};
 		audio.turn(audio.volume);
@@ -330,18 +331,21 @@ fn drain(mut out: Pulled, rig: Option<Weak<Rig>>) {
 // is slow to give it.
 struct Pulled {
 	out: SourcesQueueOutput,
-	/// One more when a pull starts and one more when it returns. An odd
-	/// count is a pull that has not returned.
+	/// One more when a pull returns.
 	pulls: Arc<AtomicUsize>,
+	/// The pulls that have not returned, of this rodio player and of every
+	/// other one on the output.
+	inside: Arc<AtomicUsize>,
 }
 
 impl Iterator for Pulled {
 	type Item = Sample;
 
 	fn next(&mut self) -> Option<Sample> {
-		self.pulls.fetch_add(1, Ordering::Relaxed);
+		self.inside.fetch_add(1, Ordering::Relaxed);
 		let sample = self.out.next();
 		self.pulls.fetch_add(1, Ordering::Relaxed);
+		self.inside.fetch_sub(1, Ordering::Relaxed);
 		sample
 	}
 
@@ -429,6 +433,9 @@ struct Audio<F> {
 	pulls: Arc<AtomicUsize>,
 	heard: Option<usize>,
 	stuck: Duration,
+	/// How many of the output's pulls have not returned, over every rodio
+	/// player it still pulls.
+	inside: Arc<AtomicUsize>,
 	/// The device errors sent in the last `REPEAT`, and when each went out.
 	told: Vec<(String, Instant)>,
 }
@@ -480,15 +487,19 @@ impl<F: Fn(Event)> Audio<F> {
 	/// position doesn't show that. It also stands while a pull waits inside
 	/// the track's source, on a read of a file that hangs. The output asked
 	/// for that audio, so a slow source stalls nothing, however long it
-	/// takes. The time is counted in ticks and not on the clock, so a machine
-	/// that slept and woke has stalled nothing. A new rodio player's first
-	/// tick only notes the count.
+	/// takes. That holds when the pull waits in a track the player has left.
+	/// A device pulls every rodio player on one thread, so it can't pull the
+	/// one made since until that pull returns. The time is counted in ticks
+	/// and not on the clock, so a machine that slept and woke has stalled
+	/// nothing. A new rodio player's first tick only notes the count.
 	fn tick(&mut self) {
 		self.emit(Event::Position(self.pos()));
+		let waits = self.inside.load(Ordering::Relaxed) > 0;
 		let pulls = self.pulls.load(Ordering::Relaxed);
-		// An even count that stands is an output that asked for nothing. An
-		// odd one is a pull that waits inside the source.
-		self.stuck = if self.heard == Some(pulls) && pulls.is_multiple_of(2) {
+		// A count that stands is an output that asked this rodio player for
+		// nothing. A pull that has not returned, of any rodio player, is an
+		// output that asked for audio and waits for it.
+		self.stuck = if self.heard == Some(pulls) && !waits {
 			self.stuck + TICK
 		} else {
 			Duration::ZERO
@@ -658,6 +669,7 @@ impl<F: Fn(Event)> Audio<F> {
 		let out = Pulled {
 			out,
 			pulls: Arc::default(),
+			inside: self.inside.clone(),
 		};
 		(self.base, self.pulls, self.heard) = (at, out.pulls.clone(), None);
 		self.started += 1;
