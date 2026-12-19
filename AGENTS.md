@@ -147,6 +147,18 @@ it first.
   `~/.config/vibez/settings.toml`. Never `~/Library` on macOS. On
   Windows, `%APPDATA%\vibez\settings.toml`, and `XDG_CONFIG_HOME` is
   not read there.
+- **Playlists:** a playlist is a file named `<name>.m3u8`, UTF-8 with
+  no byte order mark, one absolute path to a line, and `\n` line ends.
+  vibez writes no `#EXTM3U` and no `#EXTINF` line. Only `model` reads
+  and writes playlist files. In the TUI, only `app` asks it to change
+  one.
+- **Playlist folder:** `[library] playlists` when it is set. Otherwise
+  `$XDG_DATA_HOME/vibez/playlists`, falling back to
+  `~/.local/share/vibez/playlists`, on macOS and Linux, and
+  `%APPDATA%\vibez\playlists` on Windows. No test reads or writes the
+  real data folder.
+- **Typed text:** a name or a find is typed in the header line of the
+  playlist browser. There is no fifth mode and no overlay for text.
 - **CI:** `.github/workflows/ci.yml` runs the gates and the tests on
   macOS, Linux, and Windows. A change that only works on one of them
   is not done.

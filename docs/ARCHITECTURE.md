@@ -1,7 +1,7 @@
 # Architecture
 
 > [!NOTE]
-> The layout of vibez: the package and its modules, the rules that bind them, and the slices that add to them. Slices 1 and 2, the pane shell and the player, are built. For the later slices this doc describes the agreed design, and the code will follow it.
+> The layout of vibez: the package and its modules, the rules that bind them, and the slices that add to them. Slices 1 to 3 are built: the pane shell, the player, and playlists. For the later slices this doc describes the agreed design, and the code will follow it.
 
 ---
 
@@ -11,6 +11,7 @@
 > - [Rules](#rules)
 > - [Key path](#key-path)
 > - [Player boundary](#player-boundary)
+> - [Playlists](#playlists)
 > - [Import fences](#import-fences)
 > - [Around the code](#around-the-code)
 > - [Slices](#slices)
@@ -40,7 +41,7 @@ docs/          ARCHITECTURE.md and every doc that isn't the README
 README.md      high level, getting started, license
 ```
 
-Phase 1 creates `main.rs`, `lib.rs`, `cli/`, `config/`, `app/`, `shell/`, `screens/`, and `term.rs`. Slice 2 adds `model/` and `player/`.
+Phase 1 creates `main.rs`, `lib.rs`, `cli/`, `config/`, `app/`, `shell/`, `screens/`, and `term.rs`. Slice 2 adds `model/` and `player/`. Slice 3 adds no top-level module.
 
 ---
 
@@ -50,13 +51,13 @@ Phase 1 creates `main.rs`, `lib.rs`, `cli/`, `config/`, `app/`, `shell/`, `scree
 |---|---|---|
 | `main.rs` | Argument parsing, the config load, the call that chooses the queue, and the choice between the TUI and a CLI command | Starts the TUI or a CLI command before the config loads |
 | `lib.rs` | The library root that the binary calls into | No rule of its own |
-| `cli/` | The clap definition, the help and version text, and non-UI commands | Imports ratatui or crossterm |
-| `config/` | Settings, defaults, the TOML load, the config path, and the keymap type with its default table | Draws or touches the terminal |
-| `app/` | Shared state, the `Action` enum, update, and the event loop | Draws anything itself |
+| `cli/` | The clap definition, the help and version text, and non-UI commands, which are the playlist flags that print and exit | Imports ratatui or crossterm |
+| `config/` | Settings, defaults, the TOML load, the config path, the default playlist folder, and the keymap type with its default table | Draws or touches the terminal |
+| `app/` | Shared state, the `Action` enum, update, the event loop, the tag worker, and the playlist changes the browser asks for | Draws anything itself |
 | `shell/` | The pane tree behind the hypertile wrapper, the four modes, key lookup, the alert, and the border animation | Knows what a screen draws |
 | `screens/` | One module per screen, the `Screen` enum, and each pane's view state | Touches the pane tree or mutates shared state |
 | `term.rs` | Terminal setup and restore, the panic hook, the input thread, and the signal thread | No rule of its own |
-| `model/` | Tracks, playlists, and tags as plain data, the tag read, the folder search, and the choice of the queue | Draws or plays audio |
+| `model/` | Tracks, playlists, and tags as plain data, the tag read, the folder search, the playlist files and their folder, and the choice of the queue | Draws or plays audio |
 | `player/` | The audio thread, the queue it owns, and the `Command` and `Event` enums | Imports ratatui, crossterm, `app`, `shell`, `screens`, or `config` |
 
 `docs/` holds this file and every other doc. The README holds high level, getting started, and license only.
@@ -67,14 +68,14 @@ Phase 1 creates `main.rs`, `lib.rs`, `cli/`, `config/`, `app/`, `shell/`, `scree
 
 The projects named below are the ones the research read.
 
-- **One loop owns all state.** A sync loop reads one `Event` channel. The input thread and the player feed it, the signal thread feeds it on macOS and Linux, and worker threads will too. Nothing else mutates state or draws. There is no tokio. Helix, yazi, gitui, broot, and zellij each keep mutable state under one owner, and background work sends a message back to that owner. None of the five draws from a background task. Gitui and broot run a blocking loop, and Helix and yazi use tokio. vibez takes the blocking form.
+- **One loop owns all state.** A sync loop reads one `Event` channel. The input thread and the player feed it, the signal thread feeds it on macOS and Linux, and the tag worker feeds it one track at a time. Nothing else mutates state or draws. There is no tokio. Helix, yazi, gitui, broot, and zellij each keep mutable state under one owner, and background work sends a message back to that owner. None of the five draws from a background task. Gitui and broot run a blocking loop, and Helix and yazi use tokio. vibez takes the blocking form.
 - **The loop runs on any thread.** Media keys on macOS and Windows need the main thread. termusic, spotify-player, and Myx all take it for media keys, and Myx moves its player to a spawned thread to make room. The loop cannot assume the main thread.
 - **Keys become actions.** A keymap keyed by mode turns a key into a value of the `Action` enum, and only `app` applies actions. The leader is a lookup mode inside the keymap, so no key-sequence state is kept. The user still sees four modes. Zellij binds its prefix to a mode switch with no sequence state, and vibez does the same. Helix keeps a trie with pending keys instead. Gitui compares raw keys inside each component.
 - **The keymap has the config's type.** Keys stay hardcoded for now, as a default table of the type a config file fills later. Helix, zellij, yazi, and gitui merge user keys into defaults of one type. Myx matches raw key codes in its input code and has no keymap type, so a later remap has nothing to fill.
 - **Screens are an enum.** A `match` picks the screen, with no trait objects. Each pane holds its own view state for each screen. A screen reads shared data by reference and returns actions. A ratatui maintainer recommends an enum of screens over virtual dispatch in a forum thread on multiple screens, and the demo2 example keeps per-tab state as plain fields. Helix, broot, gitui, and zellij return a value that the owner applies instead of reaching into shared state. Yazi went the other way in 2025 and gave every command the full state.
 - **Each pane has its own cursor and scroll.** Two panes can show one screen, and each keeps its own cursor and scroll over shared data. Helix keeps cursors in a map on the shared document, keyed by view, and closing a view has to clean that map. Yazi, broot, and zellij keep view state inside the pane. vibez takes the second form, so closing a pane drops its state with it.
 - **A pane has a minimum size.** No pane is smaller than 14 columns by 5 rows, borders included. `MIN_WIDTH` and `MIN_HEIGHT` in `shell/panes.rs` hold the two numbers. That is the now-playing mockup at padding 0, and the minimum doesn't grow with `[pane] padding`. Padding comes off inside the pane, so a padded pane of the minimum size has less room, and its screen draws what fits. `shell` refuses a split or a resize that would leave a pane smaller. A terminal too small for the pane tree shows `terminal too small` and nothing else.
-- **Overlays draw in a fixed order.** Panes come first, then the alert, and later a text prompt. There is no layer stack. Yazi draws its overlays in a hand-written order, and demo2 draws its overlay after the root widget. Helix keeps a stack of overlay objects, and broot has none. Phase 1 has one overlay, so vibez takes the fixed order.
+- **Overlays draw in a fixed order.** Panes come first, and then the alert. There is no layer stack. Typed text is not an overlay. It goes in the header line of the playlist browser, inside the pane. Yazi draws its overlays in a hand-written order, and demo2 draws its overlay after the root widget. Helix keeps a stack of overlay objects, and broot has none. Phase 1 has one overlay, so vibez takes the fixed order.
 - **The player owns the queue.** The UI holds a handle, sends a command enum down, and gets an event enum back. Both enums are plain data, and the audio side raises "track ended". All six music players in the research keep audio off the drawing thread, and five send commands as a closed enum. No project in the research has the UI compute track end from elapsed time. termusic split its app into a server and a client in v0.7.11, and plain data lets the daemon slice add a socket the same way.
 - **Config loads before the terminal.** `main` loads the config and only then starts the TUI or a CLI command. Gitui, helix, bottom, television, and yazi all parse config before they take the terminal. A bad file exits with an error, as it does in bottom and television, and the terminal is never touched. Helix and yazi print the error and run on defaults instead.
 
@@ -83,9 +84,9 @@ The projects named below are the ones the research read.
 ## Key path
 
 1. **Input:** the input thread in `term.rs` reads a key event and sends it on the one `Event` channel. The loop acts on key presses only, never on releases.
-2. **Lookup:** `app` takes the event. The keymap for the current mode turns the key into an `Action`. The leader is a lookup mode, so the next key is looked up in that mode's table. The keymap also holds one table for each screen. In normal mode, a key with no binding in the normal table is looked up in the table of the focused pane's screen. A key with no row there goes to that screen's `key` function, which returns actions. The playback keys are rows in the now-playing table, so they never reach that function.
-3. **Apply:** only `app` applies actions. Pane actions change the pane tree in `shell/`, and mode actions change the mode. A screen's actions change only what the screen owns or ask the shell for a pane change. A playback action becomes a `Command` that `app` sends to the player.
-4. **Redraw:** the loop in `app` calls the terminal handle's `draw` and passes the frame to one draw function in `shell`. `shell` draws the panes first and hands each screen its rectangle. Each screen draws inside that rectangle and reads the shared data and the settings by reference. The border animation dashes the focused pane's top and bottom edges in a non-normal mode. The alert draws last, over the panes, in the frame's bottom-right corner. It holds one text and the time it ends. A mode change puts the mode's name there for `[alert] duration_ms`, and a player error puts its text there for `[alert] error_ms`. A new text replaces the one showing, and there is no queue. The box is never wider than the frame, and `shell` cuts a text too long for it at the right.
+2. **Lookup:** `app` takes the event. The keymap for the current mode turns the key into an `Action`. The leader is a lookup mode, so the next key is looked up in that mode's table. The keymap also holds one table for each screen. In normal mode, a key with no binding in the normal table is looked up in the table of the focused pane's screen. A key with no row there goes to that screen's `key` function, which returns actions. The playback keys are rows in the now-playing table, so they never reach that function. The browser's keys are rows in the playlists table. While a browser pane takes typed text, the lookup skips that table, so every key except `ctrl-c` and the leader reaches the browser's `key` function as text.
+3. **Apply:** only `app` applies actions. Pane actions change the pane tree in `shell/`, and mode actions change the mode. A screen's actions change only what the screen owns, ask the shell for a pane change, or ask `app` for the rest. The browser asks `app` to change a playlist, to play a list from one of its tracks, and to show an error. A playback action becomes a `Command` that `app` sends to the player.
+4. **Redraw:** the loop in `app` calls the terminal handle's `draw` and passes the frame to one draw function in `shell`. `shell` draws the panes first and hands each screen its rectangle. Each screen draws inside that rectangle and reads the shared data and the settings by reference. The border animation dashes the focused pane's top and bottom edges in a non-normal mode. The alert draws last, over the panes, in the frame's bottom-right corner. It holds one text and the time it ends. A mode change puts the mode's name there for `[alert] duration_ms`, and a player error or a playlist change that fails puts its text there for `[alert] error_ms`. A new text replaces the one showing, and there is no queue. The box is never wider than the frame, and `shell` cuts a text too long for it at the right.
 5. **Timers:** the loop waits on the `Event` channel with a timeout that ends at the nearest deadline, which is the alert's end or the next dash step. A dash step lasts `[animation] interval_ms`, which is 100 ms by default. With no deadline it waits with no timeout, so an idle vibez does no work. There is no tick thread. The playhead needs no timer in the loop, because the player sends a position event about four times a second while a track plays and none while it is paused or stopped.
 
 ---
@@ -96,12 +97,28 @@ The UI holds a handle to the player. It sends a `Command` enum down and gets an 
 
 - **Down:** the handle is a sender of `Command` values. `app` holds it and sends one command for each playback action. A test holds the other end and reads what `app` sent.
 - **Back:** `player` never imports `app`. It takes a callback and calls it with each `Event`. `app` makes that callback send on the one `Event` channel, wrapped in the channel's player variant. Only `app` turns a player event into shared state, which holds the current track, the play state, the position, the volume, and whether the sound device is missing. A player error changes none of it. `app` hands the error's text to the alert in `shell`, and no screen draws an error.
-- **The queue:** the player's queue holds paths. `model` chooses them from the command line's paths, or from the `[library]` folder when there are none. A folder search takes the files whose extension is in one list, which comes from the decoders the audio crate turns on. A file named on the command line is taken whatever its extension. `app` keeps the same list and reads a track's tags when the player says that track is current.
+- **The queue:** the player's queue holds paths. One function in `model` chooses the first queue: the playlist `--playlist` names, or else the command line's paths, or else the `[library]` folder. A folder search takes the files whose extension is in one list, which comes from the decoders the audio crate turns on. A file named on the command line is taken whatever its extension, unless it is a playlist file, which stands for its entries. `app` keeps the same list and reads a track's tags when the player says that track is current.
+- **A new queue:** picking a track in the playlist browser sends `Load` with that track's whole list and then `Jump` with the track's place in it. `Jump` makes that track current and plays it from the start, and an index past the end does nothing.
 - **Track ended:** the audio side raises it. A callback queued behind each track tells the audio thread, which moves on in the queue and plays the next track, or stops at the end of the queue.
 - **A file that won't decode:** the player skips it and sends an error event. The text starts with the file's name and leaves out its folders, so the reason survives when the alert cuts it. The alert shows it for `[alert] error_ms`, which is 3000 ms by default, and zero shows no error at all.
 - **The output:** the player starts on the default sound device. `app` starts it before it takes the terminal, so anything the driver prints while the device opens lands first. An error the open device reports later reaches the screen as an error event. When the device can't be opened, the player sends a no-device event and then an error event, and it runs silent. The error shows once, in the alert. `app` records that in shared state for as long as vibez runs, and every now-playing pane then starts its first line with the `[symbols] silent` marker, which is `[no sound]` by default. An empty marker draws nothing. A silent player has a thread that drains the audio at real-time speed, so the position and the end of a track behave as they do with a device. The tests ask for the silent output directly, and that output never sends the no-device event.
 
 The transport for the daemon of slice 7 is not yet decided. See [Not yet decided](#not-yet-decided).
+
+---
+
+## Playlists
+
+- **The file:** a playlist is a file named `<name>.m3u8`. vibez writes it as UTF-8 with no byte order mark, one absolute path to a line, and `\n` line ends. It writes no `#EXTM3U` and no `#EXTINF` line, which is the plain form mpd and cmus write. A save writes a new file and renames it over the old one, so a write that fails leaves the old list as it was. An entry is a path, never a URL, and a path that isn't Unicode or that holds a line end is refused.
+- **Reading:** vibez drops a leading byte order mark, takes `\r\n` line ends, and skips blank lines and lines that start with `#`. A relative entry resolves against the folder that holds the file. A file that isn't UTF-8 is an error that names the file. No specification covers this form of M3U. The nearest published text is RFC 8216 (HTTP Live Streaming) §4.1, Definition of a Playlist, and the UTF-8 rule and the relative entry rule follow it. A file that is missing stays in its list, and playing it raises the player's error.
+- **The folder:** `[library] playlists` names it, and vibez uses that path as written. Without the key it is `vibez/playlists` in the data folder, which is `$XDG_DATA_HOME`, falling back to `~/.local/share`, on macOS and Linux. On Windows it is `%APPDATA%\vibez\playlists`, beside the settings file. vibez makes the folder on the first write, and a missing folder means there are no playlists. Only the `*.m3u8` files in the folder itself are playlists. With no home folder and no key there is no playlist folder, so the flags exit with an error and the browser lists none.
+- **Names:** the name is the file name without `.m3u8`. An empty name, a name that starts with a period, and a name that can't be a file name on all three systems are refused, and nothing is written. The Windows rules are the strictest, and they are in Microsoft's "Naming Files, Paths, and Namespaces", under Naming Conventions. A name that exists can't be made again or renamed onto. Lists sort by name, as Rust orders strings.
+- **The flags:** `--list`, `--show=NAME`, `--new=NAME`, `--add=NAME`, and `--delete=NAME` print and exit, and they take neither the terminal nor the sound device. `--playlist=NAME` starts the TUI with that playlist as the queue. No two of the six go together. `--new` and `--add` take each PATH the way the queue does, so a folder gives the audio files under it, and `--add` with no PATH is a usage error. The other four refuse a PATH. Each of those refusals is a usage error, with exit status 2 and clap's own text. Any other error prints `vibez:` and the reason on stderr, exits with status 1, and changes no file.
+- **Shared lists:** `app` reads the playlist folder and the `[library]` folder once, before the first frame, and keeps both in the shared data. The library shows in the browser as a read-only list, and only when `[library] path` is set. A change made outside a running vibez shows at the next start. A playlist that can't be read keeps its name in the browser, and opening it shows the reason in the alert.
+- **Tags:** a worker thread reads the tags of every listed track and sends each one back on the `Event` channel. The loop keeps them in a cache in the shared data, and a row shows its file name until its tags arrive. No tag is read on the loop's thread for a list row.
+- **Changes:** the browser changes no list itself. It returns an action, and `app` asks `model` to write the file and then makes the same change in the shared data. Each change is written at once, so there is no save key and no unsaved state. A write that fails changes nothing and shows its reason in the alert. After a change every pane's browser settles: a pane whose open list is gone goes back to the top page, and a cursor past the end moves to the last row.
+- **The browser:** one column that drills in. The top page lists the library and then the playlists, Enter opens a list's tracks, and `a` on a track opens a page that picks the playlist it goes to. Each pane keeps its own pages, and each page its own cursor and find. A pane draws a header line, a blank row, and the list. The list has a sticky window, which moves only when the cursor comes within `[list] scrolloff` rows of an edge, and a scrollbar in the pane's last column when the list is longer than its rows. Text is measured and cut in terminal cells. Every glyph and list color is a key in the settings file.
+- **Typed text:** a new name, a rename, and a find are typed in the browser's header line. There is no fifth mode and no overlay for text. `/` filters the page as you type, over a track's title, artist, and file name, or over a list's name. A find hides rows and never changes the list, so a track picked under a find still plays from the whole list.
 
 ---
 
@@ -130,7 +147,7 @@ Each fence says which module may import which crate:
 - **Logging:** to a file and off by default. No slice has it yet. See [Not yet decided](#not-yet-decided). The research projects all log to a file and never to the terminal, and four of six leave logging off by default.
 - **Panic hook:** `term.rs` installs it, and it restores the terminal. Every project in the research keeps its panic hook in one small named place. `term.rs` also undoes a terminal setup that fails part way, before the error returns.
 - **Signals:** on macOS and Linux, a thread in `term.rs` turns SIGTERM and SIGINT into a quit event on the one channel. Either one ends the loop as the quit key does, so vibez restores the terminal and exits with status 0. SIGHUP and SIGQUIT keep their default action, because a hangup leaves no terminal to restore. The crate is `signal-hook`, a direct dependency on Unix targets only. The Windows build has no signal code.
-- **Tests:** UI tests draw into ratatui's `TestBackend`. Timing passes into them as a value, so they never sleep. The two player tests are the exception. The audio crate's seek blocks until the thread that pulls the audio answers, so the audio runs on its own thread in real time. Those two tests wait on player events with a timeout, and they spend about two seconds in all. No test opens a sound device. The full suite runs in under one minute.
+- **Tests:** UI tests draw into ratatui's `TestBackend`. Timing passes into them as a value, so they never sleep. The player tests are the exception. The audio crate's seek blocks until the thread that pulls the audio answers, so the audio runs on its own thread in real time. Those tests wait on player events with a timeout, and they spend about two seconds in all. No test opens a sound device. A test that needs playlists keeps them in a temp folder, and none reads the data folder. The full suite runs in under one minute.
 - **CI:** `.github/workflows/ci.yml` runs on every push to `main` and covers macOS, Linux, and Windows. On Linux it installs the ALSA headers first, because the audio crates don't build without them. The research projects also run on pull requests. vibez has none, so the push trigger is the only one.
 - **Releases, man pages, and completions:** later slices. The version lives only in `Cargo.toml` in all six projects in the research. Their releases come from a hand-written workflow on a tag, and several generate man pages from clap.
 
@@ -138,19 +155,19 @@ Each fence says which module may import which crate:
 
 ## Slices
 
-vibez is built in seven slices, in this order. Slices 1 and 2 are built. What slices 3 to 7 add is a reading of each slice's feature, and each slice settles its own detail when it is planned.
+vibez is built in seven slices, in this order. Slices 1 to 3 are built. What slices 4 to 7 add is a reading of each slice's feature, and each slice settles its own detail when it is planned.
 
 | Slice | Adds |
 |---|---|
 | 1. Pane shell | `main.rs`, `lib.rs`, `cli/`, `config/`, `app/`, `shell/`, `screens/` with five placeholder screens, and `term.rs` |
 | 2. Player | `player/` with the audio thread and its `Command` and `Event` enums, the audio crates, the "track ended" event, `model/` track data with the tag reader, the paths on the command line, the `[library]` folder, and the now-playing screen's content |
-| 3. Playlists | `model/` playlist data, the playlist flags in `cli/`, and the playlist browser screen |
+| 3. Playlists | `model/` playlist files and their folder, the six playlist flags in `cli/`, the player's `Jump` command, the shared lists and the tag worker in `app/`, and the playlist browser screen |
 | 4. Tags | the track metadata screen, with tag editing and saving on top of the slice 2 tag reader |
 | 5. Album art | the album artwork screen, drawn from the picture the tag reader reads |
 | 6. Visualizer | the audio visualizer screen |
 | 7. Background playback | the daemon, the transport between the UI and the player, media keys, and the media-control commands in `cli/` |
 
-The tag reader comes in slice 2 because the now-playing screen shows the artist and the song name, and those come from the tags. It uses `lofty`, and it reads the text frames, the track's length, and the embedded picture. The ANSI and ASCII art work starts only after vibez reads album artwork, so it can't come before slice 5.
+The tag reader comes in slice 2 because the now-playing screen shows the artist and the song name, and those come from the tags. It uses `lofty`, and it reads the text frames, the track's length, and the embedded picture. The ANSI and ASCII art phase is a slice of its own, and the table doesn't list it yet. It starts only after vibez reads album artwork, so it comes after slice 5.
 
 ---
 
@@ -158,7 +175,6 @@ The tag reader comes in slice 2 because the now-playing screen shows the artist 
 
 - **The daemon transport.** Slice 7 needs a channel between the UI and the player. The plain-data boundary allows a socket, and no transport is chosen.
 - **Where logs go.** Logging goes to a file and is off by default. The file's location is not set, and neither is the slice that adds it.
-- **Playlists.** The file format and what the playlist flags do are open.
 - **Album art drawing.** Half blocks only, or the pixel protocols some terminals offer.
-- **The ANSI and ASCII art phase.** It follows the reading of album artwork. Its scope is not written down yet, and neither is whether it is slice 5 or a slice of its own.
-- **Slices 3 to 7 in detail.** Nothing says yet how the visualizer gets audio data, or which crates handle album art and the visualizer. The crate list is fixed for slices 1 and 2 only.
+- **The ANSI and ASCII art phase.** It is a slice of its own, after album art, and a large job. Its scope is not written down yet, and neither is its place among the later slices.
+- **Slices 4 to 7 in detail.** Nothing says yet how the visualizer gets audio data, or which crates handle album art and the visualizer. The crate list is fixed for slices 1 to 3 only.
