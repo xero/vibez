@@ -104,7 +104,7 @@ fn help_and_version() {
 Usage: {BIN} [OPTION]... [PATH]...
 Play mp3s in a terminal.
 
-Each PATH is a file or a folder of files to play.
+Each PATH is a file, directory of files, or a playlist.
 
 Options:
   -a, --add=NAME       add each PATH to the end of playlist NAME and exit
@@ -172,7 +172,7 @@ fn paths() {
 			&*format!("Usage: {BIN} [OPTION]... [PATH]..."),
 			"Play mp3s in a terminal.",
 			"",
-			"Each PATH is a file or a folder of files to play.",
+			"Each PATH is a file, directory of files, or a playlist.",
 			"",
 			"Options:",
 		]

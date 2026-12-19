@@ -61,7 +61,7 @@ fn help(argv0: &str) -> String {
 Usage: {argv0} [OPTION]... [PATH]...
 Play mp3s in a terminal.
 
-Each PATH is a file or a folder of files to play.
+Each PATH is a file, directory of files, or a playlist.
 
 Options:
   -a, --add=NAME       add each PATH to the end of playlist NAME and exit
