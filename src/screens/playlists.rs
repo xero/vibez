@@ -39,6 +39,8 @@ pub struct State {
 	/// The pages opened over the top page. The last one shows.
 	over: Vec<Page>,
 	prompt: Option<Prompt>,
+	/// The row the cursor goes to once the move this pane asked for lands.
+	moved: Option<usize>,
 	/// The first row the last frame showed, and how many rows it had room
 	/// for. `draw` gets the state by shared reference and has to keep both,
 	/// so they are cells.
@@ -252,6 +254,9 @@ impl State {
 /// Acts on a browser key. The cursor and the pages are this pane's own, and
 /// everything else it asks for comes back as actions.
 pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
+	// A move that failed gets no answer, so the next key drops the row it
+	// left waiting.
+	state.moved = None;
 	let room = state.room.get().max(1);
 	let page = state.over.last_mut().unwrap_or(&mut state.top);
 	let rows = rows(&page.kind, shared);
@@ -291,11 +296,11 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 		}
 		(Browse::Open, Rows::Lists(lists), Some(i)) => match (lists[i], &page.kind) {
 			((_, Err(why)), _) => asked.push(Action::Alert(why.into())),
-			// The pick page lists only playlists, so the row has a name.
+			// The pick page lists only playlists, so the row has a name. The
+			// page stays up until `changed` says the track went in.
 			((Some(name), Ok(_)), Kind::Pick(track)) => {
 				let add = Change::Add(track.clone());
 				asked.push(Action::List(Edit::Track(name.into(), add)));
-				state.over.pop();
 			}
 			((name, Ok(_)), _) => {
 				let kind = Kind::Tracks(name.map(String::from));
@@ -339,8 +344,9 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 						_ => Change::Move(i, to, track),
 					};
 					asked.push(Action::List(Edit::Track(name.clone(), change)));
-					// The cursor follows a moved track.
-					page.cursor = to;
+					// The cursor follows a moved track, once `changed` says
+					// the move landed.
+					state.moved = Some(to);
 				}
 			}
 		}
@@ -364,6 +370,7 @@ pub fn key(state: &mut State, shared: &Shared, key: KeyEvent) -> Vec<Action> {
 		KeyCode::Char(c) if held.is_empty() || held == altgr => Some(c),
 		_ => None,
 	};
+	state.moved = None;
 	let page = state.over.last_mut().unwrap_or(&mut state.top);
 	match &mut state.prompt {
 		None => {}
@@ -419,24 +426,34 @@ pub fn key(state: &mut State, shared: &Shared, key: KeyEvent) -> Vec<Action> {
 }
 
 /// Follows a change to the playlists. `asked` marks the pane that asked for
-/// it, and a name that pane was taking has now been accepted.
+/// it, and whatever that pane kept waiting for the answer happens now: a
+/// typed name is accepted, a pick page closes, and the cursor follows a
+/// moved track. A change that failed or was refused never gets here as
+/// `asked`, so all three stay as they were.
 pub fn changed(state: &mut State, shared: &Shared, asked: bool) {
 	let named = |prompt: &mut Prompt| asked && matches!(prompt, Prompt::Name { .. });
-	if let Some(Prompt::Name { text, .. }) = state.prompt.take_if(named) {
-		match state.page().kind {
-			// The track went into the new list, so the pick is over.
-			Kind::Pick(_) => {
-				state.over.pop();
-			}
-			// The cursor goes to the list under its new name.
-			Kind::Top => {
-				if let Rows::Lists(lists) = rows(&Kind::Top, shared) {
-					let at = lists.iter().position(|list| list.0 == Some(&text));
-					state.top.cursor = at.unwrap_or(state.top.cursor);
-				}
-			}
-			Kind::Tracks(_) => {}
+	let name = state.prompt.take_if(named);
+	let moved = state.moved.take().filter(|_| asked);
+	match state.page().kind {
+		// The track went into the list, picked or new, so the pick is over.
+		Kind::Pick(_) if asked => {
+			state.over.pop();
 		}
+		// The cursor goes to the list under its new name.
+		Kind::Top => {
+			if let (Some(Prompt::Name { text, .. }), Rows::Lists(lists)) =
+				(name, rows(&Kind::Top, shared))
+			{
+				let at = lists.iter().position(|list| list.0 == Some(&text));
+				state.top.cursor = at.unwrap_or(state.top.cursor);
+			}
+		}
+		Kind::Tracks(_) => {
+			if let (Some(to), Some(page)) = (moved, state.over.last_mut()) {
+				page.cursor = to;
+			}
+		}
+		Kind::Pick(_) => {}
 	}
 	// A page whose playlist is gone closes, with every page over it.
 	let gone = |page: &Page| match &page.kind {

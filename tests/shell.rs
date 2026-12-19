@@ -2112,3 +2112,58 @@ fn browser_edit() {
 		[("playlists · 2", "playlists · 2"), none, library, zed, none],
 	);
 }
+
+#[test]
+fn browser_faults() {
+	let (music, lists) = folders("browser_faults", &[("mix", &["a.mp3", "b.mp3"])]);
+	let [a, b] = ["a.mp3", "b.mp3"].map(|name| music.join(name));
+	let line = |path: &Path| format!("{}\n", path.display());
+	let file = lists.join("mix.m3u8");
+	let (mut ui, _) = browsing(
+		31,
+		9,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			library: config::Library {
+				path: None,
+				playlists: Some(lists),
+			},
+			..quiet()
+		},
+	);
+	let row = |text: &str| format!("│{text:29}│");
+	ui.code(KeyCode::Enter);
+	assert_eq!(
+		ui.rows()[1..5],
+		["‹ mix  Esc", "", "┃ a.mp3", "┃ b.mp3"].map(row)
+	);
+
+	// A move that is refused leaves the cursor on its row. Here the list
+	// changed behind vibez, so the first row no longer holds the track.
+	fs::write(&file, line(&b) + &line(&a)).unwrap();
+	ui.press(KeyCode::Char('J'), KeyModifiers::SHIFT);
+	assert!(ui.rows()[7].contains("the list changed outside"));
+	assert_eq!(ui.rows()[3..5], ["┃ b.mp3", "┃ a.mp3"].map(row));
+	assert_eq!((ui.fg(1, 3), ui.fg(1, 4)), (Color::Cyan, Color::DarkGray));
+	ui.wait(3000);
+
+	// An add that fails leaves the pick page open. Here the file went away
+	// behind vibez. Once it is back, the add lands and the page closes.
+	ui.key('a');
+	assert_eq!(ui.rows()[1], row("‹ add to  Esc"));
+	fs::remove_file(&file).unwrap();
+	ui.code(KeyCode::Enter);
+	assert!(ui.rows()[7].contains(r#"no playlist named "mix""#));
+	assert_eq!(ui.rows()[1], row("‹ add to  Esc"));
+	fs::write(&file, line(&b) + &line(&a)).unwrap();
+	ui.wait(3000);
+	ui.code(KeyCode::Enter);
+	assert_eq!(
+		fs::read_to_string(&file).unwrap(),
+		line(&b) + &line(&a) + &line(&b)
+	);
+	assert_eq!(ui.rows()[1], row("‹ mix  Esc"));
+}
