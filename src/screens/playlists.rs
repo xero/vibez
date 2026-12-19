@@ -519,7 +519,13 @@ fn header(state: &State, total: usize, found: usize, cfg: &Settings, room: usize
 	let esc = Span::styled("  Esc", muted);
 	Line::from(match (&state.prompt, &page.kind) {
 		(Some(Prompt::Name { text, at, .. }), _) => {
-			let (before, after) = text.split_at(byte(text, *at));
+			let (mut before, after) = text.split_at(byte(text, *at));
+			// A name too long for the line scrolls. Characters leave at the
+			// left until the cursor is on the line.
+			let room = room.saturating_sub(width("name: ") + width(&sym.cursor));
+			while width(before) > room {
+				before = &before[before.chars().next().map_or(0, char::len_utf8)..];
+			}
 			let text = format!("{before}{}{after}", sym.cursor);
 			vec![Span::styled("name: ", title), Span::raw(text)]
 		}

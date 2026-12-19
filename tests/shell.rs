@@ -2166,4 +2166,17 @@ fn browser_faults() {
 		line(&b) + &line(&a) + &line(&b)
 	);
 	assert_eq!(ui.rows()[1], row("‹ mix  Esc"));
+
+	// A name longer than the line scrolls, so the cursor stays on the line.
+	// The line has 29 cells, and the label and the cursor take seven.
+	ui.key('n');
+	"abcdefghijklmnopqrstuvwxyz0123456789"
+		.chars()
+		.for_each(|c| ui.key(c));
+	assert_eq!(ui.rows()[1], "│name: opqrstuvwxyz0123456789▏│");
+	for _ in 0..3 {
+		ui.code(KeyCode::Left);
+	}
+	assert_eq!(ui.rows()[1], "│name: lmnopqrstuvwxyz0123456▏│");
+	ui.code(KeyCode::Esc);
 }
