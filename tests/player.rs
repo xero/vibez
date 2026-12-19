@@ -15,8 +15,8 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use vibez::player::Rig;
 use vibez::player::{self, Command, Event, Output, State};
+use vibez::player::{Fault, Rig};
 
 // The plan's steps: a seek jumps 5 seconds, and a volume key moves 5 percent.
 const SEEK: Duration = Duration::from_secs(5);
@@ -399,4 +399,47 @@ fn stall() {
 		Event::State(State::Playing),
 		Event::Position(Duration::ZERO)
 	]));
+}
+
+#[test]
+fn lost_device() {
+	let dir = common::tmp("lost_device");
+	let (rig, player, events) = rigged();
+	let queue = vec![wav(dir.join("a.wav"), 12_000)];
+	player.send(Command::Load(queue)).unwrap();
+	player.send(Command::Play).unwrap();
+	wait(&events, |e| position(e).filter(|at| *at > Duration::ZERO));
+	// What the player has sent by the time it answers a volume key, less the
+	// position events. A device's error is on the audio thread's channel
+	// before the key is sent, so what it brings comes first.
+	let heard = || {
+		player.send(Command::VolumeDown).unwrap();
+		let mut got = vec![];
+		loop {
+			match next(&events) {
+				Event::Volume(_) => return got,
+				Event::Position(_) => {}
+				event => got.push(event),
+			}
+		}
+	};
+	let error = |got: &[Event]| match got {
+		[Event::Error(e)] if e.starts_with("sound device: ") => e.clone(),
+		other => panic!("{other:?}"),
+	};
+
+	// A change of the default output is no error.
+	rig.fail(Fault::Changed);
+	assert_eq!(heard(), []);
+
+	// The same error three times over is sent once.
+	for _ in 0..3 {
+		rig.fail(Fault::Glitch);
+	}
+	let glitch = error(&heard());
+
+	// An error with another text is sent though the first one's five
+	// seconds are not up.
+	rig.fail(Fault::Invalidated);
+	assert_ne!(error(&heard()), glitch);
 }

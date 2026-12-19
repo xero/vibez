@@ -36,6 +36,10 @@ const VOLUME_STEP: u8 = 5;
 /// The time between two position events while a track plays.
 const TICK: Duration = Duration::from_millis(250);
 
+/// How long the same error of the sound device stays unsent after it goes
+/// out once.
+const REPEAT: Duration = Duration::from_secs(5);
+
 /// What the UI asks of the player. It is plain data, so a later transport
 /// can carry it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,8 +155,8 @@ enum Msg {
 	Command(Command),
 	/// The track that was the `n`th to start has run out.
 	Ended(u64),
-	/// The open sound device reported an error.
-	Device(String),
+	/// The open sound device reported an error of this kind, with this text.
+	Device(CpalErrorKind, String),
 	/// The UI dropped its sender.
 	Quit,
 }
@@ -213,6 +217,7 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 			volume: 100,
 			started: 0,
 			base: Duration::ZERO,
+			told: vec![],
 		};
 		audio.turn(audio.volume);
 		if let Some(error) = error {
@@ -261,7 +266,7 @@ fn open(tx: Sender<Msg>) -> Result<MixerDeviceSink, DeviceSinkError> {
 // runs on a thread of the audio crate's, and a rig calls it too.
 fn report(tx: Sender<Msg>) -> impl Fn(CpalError) + Clone + Send + 'static {
 	move |e| {
-		let _ = tx.send(Msg::Device(e.to_string()));
+		let _ = tx.send(Msg::Device(e.kind(), e.to_string()));
 	}
 }
 
@@ -340,6 +345,8 @@ struct Audio<F> {
 	/// Where in the track the rodio player began. Its own position counts
 	/// from there.
 	base: Duration,
+	/// The device errors sent in the last `REPEAT`, and when each went out.
+	told: Vec<(String, Instant)>,
 }
 
 impl<F: Fn(Event)> Audio<F> {
@@ -376,11 +383,30 @@ impl<F: Fn(Event)> Audio<F> {
 				Msg::Command(command) => self.obey(command),
 				Msg::Ended(n) if n == self.started && self.state == State::Playing => self.ended(),
 				Msg::Ended(_) => {}
-				Msg::Device(error) => self.emit(Event::Error(format!("sound device: {error}"))),
+				Msg::Device(kind, error) => self.fault(kind, error),
 				Msg::Quit => return,
 			}
 			tick = (self.state == State::Playing)
 				.then(|| tick.unwrap_or_else(|| Instant::now() + TICK));
+		}
+	}
+
+	/// Sorts an error of the open device by its kind. An error is sent once,
+	/// and the same text again only after `REPEAT`, so a burst of one error
+	/// is one alert.
+	fn fault(&mut self, kind: CpalErrorKind, error: String) {
+		match kind {
+			// The stream moved to the new default output and still runs.
+			CpalErrorKind::DeviceChanged => {}
+			_ => {
+				let error = format!("sound device: {error}");
+				let now = Instant::now();
+				self.told.retain(|(_, at)| now.duration_since(*at) < REPEAT);
+				if self.told.iter().all(|(told, _)| *told != error) {
+					self.told.push((error.clone(), now));
+					self.emit(Event::Error(error));
+				}
+			}
 		}
 	}
 
