@@ -20,7 +20,7 @@ use ratatui::DefaultTerminal;
 
 use crate::{
 	config::{Keymap, Settings},
-	model::{self, Track, playlist::Store},
+	model::{Track, playlist::Store},
 	player::{self, Command, Output, State},
 	screens::View,
 	shell::{self, Dir, Lookup, Mode, Shell, Split},
@@ -162,11 +162,12 @@ pub struct Shared {
 }
 
 /// Starts the player with `queue`, stopped on its first track, and runs the
-/// TUI until the user quits. Nothing here needs the main thread.
-pub fn run(settings: Settings, queue: Vec<PathBuf>) -> Result<()> {
+/// TUI until the user quits. `library` is the files under the `[library]`
+/// folder, which `model::pick` found. Nothing here needs the main thread.
+pub fn run(settings: Settings, queue: Vec<PathBuf>, library: Option<Vec<PathBuf>>) -> Result<()> {
 	let (tx, rx) = mpsc::channel();
 	let mut app = App::new(settings);
-	let listed = app.scan(Instant::now());
+	let listed = app.scan(library, Instant::now());
 	// The player comes first. Opening the sound device can print, and that
 	// has to land before the terminal is taken.
 	let events = tx.clone();
@@ -222,18 +223,13 @@ impl App {
 		}
 	}
 
-	/// Reads the library folder and the playlist folder into the shared data,
-	/// and returns every path in them once, for the tag worker. `run` calls
-	/// this before the first frame. `new` reads no file.
-	pub fn scan(&mut self, now: Instant) -> Vec<PathBuf> {
-		let (library, shared) = (&self.settings.library, &mut self.shared);
-		// A library folder that can't be read is an empty list here. It is
-		// fatal only when the queue comes from it, and `main` settled that.
-		shared.library = library
-			.path
-			.as_deref()
-			.map(|dir| model::search(dir).unwrap_or_default());
-		self.store = library.playlist_dir().map(Store::new);
+	/// Puts the library's files in the shared data, reads the playlist folder
+	/// into it, and returns every path in the two once, for the tag worker.
+	/// `run` calls this before the first frame. `new` reads no file.
+	pub fn scan(&mut self, library: Option<Vec<PathBuf>>, now: Instant) -> Vec<PathBuf> {
+		let shared = &mut self.shared;
+		shared.library = library;
+		self.store = self.settings.library.playlist_dir().map(Store::new);
 		if let Some(store) = &self.store {
 			match store.names() {
 				Ok(names) => {

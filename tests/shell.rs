@@ -1516,7 +1516,10 @@ fn folders(test: &str, playlists: &[(&str, &[&str])]) -> (PathBuf, PathBuf) {
 /// The folders are read through the call `app::run` makes.
 fn browsing(width: u16, height: u16, settings: Settings) -> (Ui, Vec<PathBuf>) {
 	let mut ui = Ui::new(width, height, settings);
-	let listed = ui.app.scan(ui.now);
+	// `main` gets the library's files from `pick` and hands them on.
+	let library = ui.app.settings.library.path.as_deref();
+	let (_, library) = vibez::model::pick(&[], None, library).unwrap();
+	let listed = ui.app.scan(library, ui.now);
 	ui.leader('n');
 	ui.leader('n');
 	(ui, listed)

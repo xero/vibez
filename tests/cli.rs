@@ -344,9 +344,9 @@ fn playlist_flags() {
 	// it, as before.
 	let pick = vibez::model::pick;
 	assert_eq!(
-		pick(&[], Some((&lists, "mix")), Some(&music)).unwrap(),
+		pick(&[], Some((&lists, "mix")), Some(&music)).unwrap().0,
 		[&*z, &*a, &*b, &*a]
 	);
-	assert_eq!(pick(&[], None, Some(&music)).unwrap(), [&*a, &*b]);
-	assert_eq!(pick(std::slice::from_ref(&z), None, None).unwrap(), [&*z]);
+	assert_eq!(pick(&[], None, Some(&music)).unwrap().0, [&*a, &*b]);
+	assert_eq!(pick(std::slice::from_ref(&z), None, None).unwrap().0, [&*z]);
 }

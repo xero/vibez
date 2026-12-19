@@ -154,16 +154,27 @@ pub fn queue(paths: &[PathBuf], library: Option<&Path>) -> Result<Vec<PathBuf>> 
 	Ok(queue)
 }
 
-/// The queue vibez starts with. `playlist` is the playlist folder and the
-/// name `--playlist` gave, and that playlist's entries are the queue, in the
+/// What vibez starts with: the queue, and the files under the library folder
+/// when the settings name one. `playlist` is the playlist folder and the name
+/// `--playlist` gave, and that playlist's entries are the queue, in the
 /// file's order. With no playlist, `queue` picks from the other two.
+///
+/// The library folder is searched once. When the queue is that search, the
+/// library's files are a copy of it. A library folder that can't be read has
+/// no files, and that is fatal only when the queue comes from it.
 pub fn pick(
 	paths: &[PathBuf],
 	playlist: Option<(&Path, &str)>,
 	library: Option<&Path>,
-) -> Result<Vec<PathBuf>> {
-	match playlist {
-		Some((dir, name)) => Store::new(dir).read(name),
-		None => queue(paths, library),
-	}
+) -> Result<(Vec<PathBuf>, Option<Vec<PathBuf>>)> {
+	let queue = match playlist {
+		Some((dir, name)) => Store::new(dir).read(name)?,
+		None => queue(paths, library)?,
+	};
+	let searched = playlist.is_none() && paths.is_empty();
+	let library = library.map(|dir| match searched && dir.is_dir() {
+		true => queue.clone(),
+		false => search(dir).unwrap_or_default(),
+	});
+	Ok((queue, library))
 }
