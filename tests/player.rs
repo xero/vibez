@@ -326,3 +326,22 @@ fn jump() {
 	}
 	assert_eq!(next(&events), Event::Position(Duration::ZERO));
 }
+
+#[test]
+fn missing_file() {
+	let dir = common::tmp("missing_file");
+	// The first file was never written.
+	let queue = vec![dir.join("gone.mp3"), wav(dir.join("a.wav"), 300)];
+	let (player, events) = silent();
+	player.send(Command::Load(queue)).unwrap();
+	wait(&events, |e| (*e == Event::Track(0)).then_some(()));
+
+	// Play skips the missing file and lands on the next track. The error
+	// comes after that track's start, and its text starts with the missing
+	// file's name.
+	player.send(Command::Play).unwrap();
+	assert_eq!(next(&events), Event::Track(1));
+	assert_eq!(next(&events), Event::State(State::Playing));
+	assert_eq!(next(&events), Event::Position(Duration::ZERO));
+	assert!(matches!(next(&events), Event::Error(e) if e.starts_with("gone.mp3")));
+}
