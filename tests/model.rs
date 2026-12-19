@@ -307,3 +307,27 @@ fn playlist_store() {
 	}
 	assert_eq!(tree(&dir), before);
 }
+
+#[test]
+fn playlist_edges() {
+	let dir = tmp("playlist_edges");
+	let lists = dir.join("lists");
+	let store = Store::new(&lists);
+	let one = [dir.join("1.mp3")];
+	store.create("mix", &one).unwrap();
+
+	// The folder itself says whether it tells letter case apart. Where it
+	// does, `Mix` can be a playlist of its own, and a rename onto it is
+	// refused with both files left as they were.
+	if !lists.join("MIX.m3u8").exists() {
+		store.create("Mix", &[]).unwrap();
+		let before = tree(&dir);
+		assert!(store.rename("mix", "Mix").is_err());
+		assert_eq!(tree(&dir), before);
+		store.delete("Mix").unwrap();
+	}
+	// A rename that changes only the letter case works on every file system.
+	store.rename("mix", "Mix").unwrap();
+	assert_eq!(store.names().unwrap(), ["Mix"]);
+	assert_eq!(store.read("Mix").unwrap(), one);
+}

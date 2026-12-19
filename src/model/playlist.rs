@@ -95,6 +95,20 @@ fn check(name: &str) -> Result<()> {
 	Ok(())
 }
 
+// Whether two names are one entry of their folder, which they are when the
+// file system ignores what tells them apart, such as letter case. The file
+// system is asked, and the names are never compared. Two plain files are one
+// entry when they resolve to one path. A link resolves to the file it names,
+// so a link is only ever the same entry as a link to the same place.
+fn same(a: &Path, b: &Path) -> bool {
+	match (fs::read_link(a).ok(), fs::read_link(b).ok()) {
+		(None, None) => fs::canonicalize(a)
+			.and_then(|a| Ok(a == fs::canonicalize(b)?))
+			.unwrap_or(false),
+		(a, b) => a == b,
+	}
+}
+
 /// The folder that holds the playlists. Each one is a file named
 /// `<name>.m3u8` in the folder itself, and subfolders are never searched.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,9 +186,13 @@ impl Store {
 	}
 
 	/// Gives the playlist `from` the name `to`. A name that exists is
-	/// refused.
+	/// refused, unless it is another spelling of `from` itself, as `Mix` is
+	/// of `mix` where the file system ignores letter case.
 	pub fn rename(&self, from: &str, to: &str) -> Result<()> {
-		let (old, new) = (self.found(from)?, self.free(to)?);
+		let (old, new) = (self.found(from)?, self.file(to)?);
+		if from == to || !same(&old, &new) {
+			self.free(to)?;
+		}
 		fs::rename(&old, &new).with_context(|| old.display().to_string())
 	}
 
