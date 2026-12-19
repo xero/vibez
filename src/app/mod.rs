@@ -82,6 +82,8 @@ pub struct Shared {
 	pub position: Duration,
 	/// From 0 to 1.
 	pub volume: f32,
+	/// The player has no sound device. Once set it stays set.
+	pub silent: bool,
 }
 
 /// Starts the player with `queue`, stopped on its first track, and runs the
@@ -220,6 +222,7 @@ impl App {
 			player::Event::State(state) => shared.state = state,
 			player::Event::Position(at) => shared.position = at,
 			player::Event::Volume(volume) => shared.volume = volume,
+			player::Event::NoDevice => shared.silent = true,
 			player::Event::Error(error) => {
 				self.shell.flash(&error, self.settings.alert.error_ms, now);
 			}

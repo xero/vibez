@@ -75,6 +75,9 @@ pub enum Event {
 	/// A file that won't play, a seek that failed, a sound device that
 	/// can't be opened, or an error an open device reports.
 	Error(String),
+	/// The sound device can't be opened, so the player runs with no sound.
+	/// It comes once, at the start, before the error that says why.
+	NoDevice,
 }
 
 /// Where the sound goes.
@@ -153,6 +156,7 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 		};
 		audio.turn(audio.volume);
 		if let Some(error) = error {
+			audio.emit(Event::NoDevice);
 			audio.emit(Event::Error(error));
 		}
 		audio.run(&rx);

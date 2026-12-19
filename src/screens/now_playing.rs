@@ -32,13 +32,20 @@ pub fn key(_state: &mut State, _shared: &Shared, _key: KeyEvent) -> Vec<Action> 
 
 /// xero's mockup: the artist and the title, the playhead, and the media
 /// buttons. With no track there is only the first line, which names the
-/// screen.
+/// screen. With no sound device the first line starts with the marker.
 pub fn draw(_state: &State, shared: &Shared, cfg: &Settings, area: Rect, buf: &mut Buffer) {
 	let room = usize::from(area.width);
-	let mut lines = vec![match &shared.track {
+	let mut first = match &shared.track {
 		Some(track) => names(track, cfg),
 		None => Line::from("now playing"),
-	}];
+	};
+	// The marker is plain text. An empty one takes no cell, so it gets no
+	// space after it either.
+	let marker = &cfg.symbols.silent;
+	if shared.silent && !marker.is_empty() {
+		first.spans.insert(0, Span::raw(format!("{marker} ")));
+	}
+	let mut lines = vec![first];
 	if let Some(track) = &shared.track {
 		lines.push(playhead(shared, track, cfg, room).into());
 		lines.push(buttons(shared, cfg, room).into());

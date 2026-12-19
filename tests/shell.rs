@@ -1178,6 +1178,33 @@ fn now_playing() {
 	ui.draw();
 	assert_eq!(ui.rows()[3], "│|<     >      []     >|│");
 
+	// With no sound device the marker and one space start line 1, before
+	// the artist and the title. The marker is plain text.
+	ui.app.shared.silent = true;
+	ui.draw();
+	assert_eq!(
+		ui.rows(),
+		[
+			top,
+			"│[no sound] converge jan│",
+			"│<< |---------------- >>│",
+			"│|<     >      []     >|│",
+			bottom,
+		]
+	);
+	for x in 1..=11 {
+		assert_eq!(ui.fg(x, 1), Color::Reset, "marker cell {x}");
+	}
+	assert_eq!(ui.fg(12, 1), colors.artist);
+	// With no track they come before the placeholder, and no playhead and
+	// no buttons are drawn.
+	ui.app.shared.track = None;
+	ui.draw();
+	assert_eq!(
+		ui.rows(),
+		[top, "│[no sound] now playing │", blank, blank, bottom]
+	);
+
 	// Every glyph comes from the settings.
 	let [
 		previous,
@@ -1229,6 +1256,15 @@ fn now_playing() {
 	ui.app.shared.state = State::Playing;
 	ui.draw();
 	assert_eq!(ui.rows()[3], "│B      H      S       N│");
+
+	// These settings hold an empty marker. It draws nothing and adds no
+	// space, with a track and with none.
+	ui.app.shared.silent = true;
+	ui.draw();
+	assert_eq!(ui.rows()[1], "│jane doe               │");
+	ui.app.shared.track = None;
+	ui.draw();
+	assert_eq!(ui.rows()[1], "│now playing            │");
 }
 
 #[test]
@@ -1312,6 +1348,13 @@ fn playback_keys() {
 	// The fixture is one second long, so this is past its end.
 	hear(&mut ui, player::Event::Position(Duration::from_secs(2)));
 	assert_eq!(ui.rows()[2], "│<< ----------------| >>│");
+
+	// The player says it has no sound device. The marker starts line 1
+	// from then on, and a track that starts playing doesn't take it away.
+	hear(&mut ui, player::Event::NoDevice);
+	assert_eq!(ui.rows()[1], "│[no sound] quiet.mp3   │");
+	hear(&mut ui, player::Event::State(State::Playing));
+	assert_eq!(ui.rows()[1], "│[no sound] quiet.mp3   │");
 }
 
 #[test]
