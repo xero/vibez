@@ -16,8 +16,11 @@ use std::{
 };
 
 use rodio::{
-	Decoder, DeviceSinkBuilder, MixerDeviceSink, Source, queue::SourcesQueueOutput,
+	CpalError, Decoder, DeviceSinkBuilder, DeviceTrait, MixerDeviceSink, Source,
+	cpal::{self, traits::HostTrait},
+	queue::SourcesQueueOutput,
 	source::EmptyCallback,
+	stream::DeviceSinkError,
 };
 
 /// How far one seek command jumps.
@@ -69,8 +72,8 @@ pub enum Event {
 	Position(Duration),
 	/// From 0 to 1.
 	Volume(f32),
-	/// A file that won't play, a seek that failed, or a sound device that
-	/// can't be opened.
+	/// A file that won't play, a seek that failed, a sound device that
+	/// can't be opened, or an error an open device reports.
 	Error(String),
 }
 
@@ -88,14 +91,17 @@ enum Msg {
 	Command(Command),
 	/// The track that was the `n`th to start has run out.
 	Ended(u64),
+	/// The open sound device reported an error.
+	Device(String),
 	/// The UI dropped its sender.
 	Quit,
 }
 
 /// Starts the audio thread and returns the sender of its commands. `notify`
 /// runs on that thread, once for each event. The call returns when the
-/// output is open, so anything the sound device's driver prints comes
-/// before the caller takes the terminal.
+/// output is open, so anything the driver prints while the device opens
+/// comes before the caller takes the terminal. An error the open device
+/// reports later is an `Event::Error`.
 pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<Command> {
 	let (commands, from_ui) = mpsc::channel();
 	let (tx, rx) = mpsc::channel();
@@ -116,7 +122,7 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 		// The device handle isn't `Send` on every system, so it is made on
 		// the thread that keeps it.
 		let (sink, error) = match output {
-			Output::Default => match DeviceSinkBuilder::open_default_sink() {
+			Output::Default => match open(tx.clone()) {
 				Ok(mut sink) => {
 					sink.log_on_drop(false);
 					(Some(sink), None)
@@ -153,6 +159,40 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 	});
 	let _ = opened.recv();
 	commands
+}
+
+// The audio crate's own call for the default device writes every error the
+// open device reports to standard error, which is the TUI's screen by then.
+// This is that call, `DeviceSinkBuilder::open_default_sink` of rodio 0.23.0,
+// with a callback that sends each error to the audio thread: the default
+// device first, then any other output device.
+fn open(tx: Sender<Msg>) -> Result<MixerDeviceSink, DeviceSinkError> {
+	let report = move |e: CpalError| {
+		let _ = tx.send(Msg::Device(e.to_string()));
+	};
+	DeviceSinkBuilder::from_default_device()
+		.and_then(|builder| builder.with_error_callback(report.clone()).open_stream())
+		.or_else(|first| {
+			let Ok(devices) = cpal::default_host().output_devices() else {
+				return Err(first);
+			};
+			devices
+				.filter(|device| {
+					device
+						.description()
+						.is_ok_and(|d| d.driver().is_some_and(|driver| driver != "null"))
+				})
+				.find_map(|device| {
+					DeviceSinkBuilder::from_device(device)
+						.and_then(|builder| {
+							builder
+								.with_error_callback(report.clone())
+								.open_sink_or_fallback()
+						})
+						.ok()
+				})
+				.ok_or(first)
+		})
 }
 
 // Stands in for a sound device. It ends when the player is dropped and its
@@ -226,6 +266,7 @@ impl<F: Fn(Event)> Audio<F> {
 				Msg::Command(command) => self.obey(command),
 				Msg::Ended(n) if n == self.started && self.state == State::Playing => self.ended(),
 				Msg::Ended(_) => {}
+				Msg::Device(error) => self.emit(Event::Error(format!("sound device: {error}"))),
 				Msg::Quit => return,
 			}
 			tick = (self.state == State::Playing)
