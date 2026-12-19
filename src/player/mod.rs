@@ -244,7 +244,7 @@ impl<F: Fn(Event)> Audio<F> {
 				}
 			}
 			Command::Play => match self.state {
-				State::Stopped => self.start(),
+				State::Stopped => self.start(true),
 				State::Paused => {
 					self.rodio.play();
 					self.set(State::Playing);
@@ -289,9 +289,10 @@ impl<F: Fn(Event)> Audio<F> {
 	}
 
 	/// Plays the current track from its start. A file that won't decode is
-	/// skipped. Its error goes out after the next track has started, so the
-	/// error is still up while that track plays.
-	fn start(&mut self) {
+	/// skipped the way the player was going, and a skip that runs off an end
+	/// of the queue stops the player. An error goes out after the next track
+	/// has started, so it is still up while that track plays.
+	fn start(&mut self, forward: bool) {
 		let from = self.at;
 		let mut failed = vec![];
 		let source = loop {
@@ -302,10 +303,10 @@ impl<F: Fn(Event)> Audio<F> {
 				Ok(source) => break Some(source),
 				Err(e) => failed.push(e),
 			}
-			if self.at + 1 == self.queue.len() {
-				break None;
+			match self.beside(forward) {
+				Some(to) => self.at = to,
+				None => break None,
 			}
-			self.at += 1;
 		};
 		if self.at != from {
 			self.emit(Event::Track(self.at));
@@ -339,21 +340,26 @@ impl<F: Fn(Event)> Audio<F> {
 		if self.at + 1 < self.queue.len() {
 			self.at += 1;
 			self.emit(Event::Track(self.at));
-			self.start();
+			self.start(true);
 		} else {
 			self.halt();
 		}
 	}
 
-	fn step(&mut self, forward: bool) {
+	/// The place one step from the current one, when the queue has it.
+	fn beside(&self, forward: bool) -> Option<usize> {
 		let to = if forward {
-			self.at + 1
+			self.at.checked_add(1)
 		} else {
-			self.at.wrapping_sub(1)
-		};
-		if to >= self.queue.len() {
+			self.at.checked_sub(1)
+		}?;
+		(to < self.queue.len()).then_some(to)
+	}
+
+	fn step(&mut self, forward: bool) {
+		let Some(to) = self.beside(forward) else {
 			return;
-		}
+		};
 		let playing = self.state == State::Playing;
 		if playing {
 			self.rodio.stop();
@@ -363,7 +369,7 @@ impl<F: Fn(Event)> Audio<F> {
 		self.at = to;
 		self.emit(Event::Track(to));
 		if playing {
-			self.start();
+			self.start(forward);
 		}
 	}
 

@@ -191,6 +191,47 @@ fn controls() {
 	assert_eq!(next(&events), Event::State(State::Playing));
 	assert_eq!(next(&events), Event::Position(Duration::ZERO));
 	assert!(wait(&events, position) > Duration::ZERO);
+
+	// A file that won't decode is skipped the way the player was going, and
+	// a skip that runs off an end of the queue stops the player.
+	let queue = ["bad.m4a", "a.wav", "bad.m4a", "c.wav", "bad.m4a"].map(|name| dir.join(name));
+	fs::write(&queue[0], "not audio").unwrap();
+	send(Command::Load(queue.into()));
+	let track = |at| wait(&events, |e| (*e == Event::Track(at)).then_some(()));
+	// What comes after the place a command names: the place the skip lands
+	// on when there is one, the state, the track's start, and the error.
+	let skipped = |to: Option<usize>, state| {
+		if let Some(to) = to {
+			assert_eq!(next(&events), Event::Track(to));
+		}
+		assert_eq!(next(&events), Event::State(state));
+		assert_eq!(next(&events), Event::Position(Duration::ZERO));
+		assert!(matches!(next(&events), Event::Error(e) if e.contains("bad.m4a")));
+	};
+	track(0);
+	for _ in 0..3 {
+		send(Command::Next);
+	}
+	track(3);
+	send(Command::Play);
+	assert_eq!(next(&events), Event::State(State::Playing));
+	// Previous crosses the bad file to the track before it, and then runs
+	// off the start.
+	send(Command::Previous);
+	track(2);
+	skipped(Some(1), State::Playing);
+	send(Command::Previous);
+	track(0);
+	skipped(None, State::Stopped);
+	// Play and next cross a bad file forward, and next runs off the end.
+	send(Command::Play);
+	skipped(Some(1), State::Playing);
+	send(Command::Next);
+	track(2);
+	skipped(Some(3), State::Playing);
+	send(Command::Next);
+	track(4);
+	skipped(None, State::Stopped);
 }
 
 #[test]
