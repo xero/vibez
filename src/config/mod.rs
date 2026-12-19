@@ -57,6 +57,9 @@ pub struct Colors {
 	pub list_muted: Color,
 	/// The marker on the current track.
 	pub list_accent: Color,
+	/// A track whose file is missing. Unselected text is `list_muted`, so
+	/// this has to be dimmer than that to show.
+	pub list_missing: Color,
 }
 
 impl Default for Colors {
@@ -73,6 +76,7 @@ impl Default for Colors {
 			list_selected_bg: Color::Reset,
 			list_muted: Color::Gray,
 			list_accent: Color::Cyan,
+			list_missing: Color::DarkGray,
 		}
 	}
 }

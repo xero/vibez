@@ -156,6 +156,7 @@ fn loud() -> Colors {
 		list_selected_bg: Color::Reset,
 		list_muted: Color::Gray,
 		list_accent: Color::Cyan,
+		list_missing: Color::DarkGray,
 	}
 }
 
@@ -1038,6 +1039,7 @@ fn config() {
 			list_selected_bg: Color::Reset,
 			list_muted: Color::Gray,
 			list_accent: Color::Cyan,
+			list_missing: Color::DarkGray,
 		},
 		alert: Alert {
 			duration_ms: 1000,
@@ -1121,6 +1123,7 @@ interval_ms = 40
 				list_selected_bg: Color::Reset,
 				list_muted: Color::Gray,
 				list_accent: Color::Cyan,
+				list_missing: Color::DarkGray,
 			},
 			alert: Alert {
 				duration_ms: 250,
