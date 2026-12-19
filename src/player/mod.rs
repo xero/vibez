@@ -218,7 +218,8 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 				(None, Some(Arc::new(rig)), None)
 			}
 		};
-		let rodio = connect(sink.as_ref(), rig.as_ref());
+		// No track plays on the first rodio player, so nothing pulls it.
+		let (rodio, _) = rodio::Player::new();
 		let _ = ready.send(());
 		let mut audio = Audio {
 			rodio,
@@ -284,19 +285,6 @@ fn open(tx: Sender<Msg>) -> Result<MixerDeviceSink, DeviceSinkError> {
 fn report(tx: Sender<Msg>) -> impl Fn(CpalError) + Clone + Send + 'static {
 	move |e| {
 		let _ = tx.send(Msg::Device(e.kind(), e.to_string()));
-	}
-}
-
-// A rodio player on the device, or on a thread that stands in for one.
-fn connect(sink: Option<&MixerDeviceSink>, rig: Option<&Arc<Rig>>) -> rodio::Player {
-	match sink {
-		Some(sink) => rodio::Player::connect_new(sink.mixer()),
-		None => {
-			let (rodio, out) = rodio::Player::new();
-			let rig = rig.map(Arc::downgrade);
-			thread::spawn(move || drain(out, rig));
-			rodio
-		}
 	}
 }
 
@@ -580,20 +568,31 @@ impl<F: Fn(Event)> Audio<F> {
 	/// paused when the player is. The player before it is dropped, which
 	/// ends its sound.
 	fn play(&mut self, source: Decoder<BufReader<File>>, at: Duration) {
-		self.rodio = connect(self.sink.as_ref(), self.rig.as_ref());
-		self.rodio.set_volume(f32::from(self.volume) / 100.0);
+		let (rodio, out) = rodio::Player::new();
+		rodio.set_volume(f32::from(self.volume) / 100.0);
 		if self.state == State::Paused {
-			self.rodio.pause();
+			rodio.pause();
 		}
 		(self.base, self.seen) = (at, None);
 		self.started += 1;
 		let (tx, n) = (self.tx.clone(), self.started);
-		self.rodio.append(source);
+		rodio.append(source);
 		// The callback runs on the thread that pulls the audio, when the
 		// track before it runs out. A stop doesn't run it.
-		self.rodio.append(EmptyCallback::new(Box::new(move || {
+		rodio.append(EmptyCallback::new(Box::new(move || {
 			let _ = tx.send(Msg::Ended(n));
 		})));
+		// The track is queued before anything pulls the rodio player. The
+		// device's mixer reads the channels and the rate once, when it
+		// takes the player, and an empty queue would give it the wrong ones.
+		match &self.sink {
+			Some(sink) => sink.mixer().add(out),
+			None => {
+				let rig = self.rig.as_ref().map(Arc::downgrade);
+				thread::spawn(move || drain(out, rig));
+			}
+		}
+		self.rodio = rodio;
 	}
 
 	/// Opens the current track again and plays it from `at`. The seek is
