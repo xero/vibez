@@ -2574,6 +2574,19 @@ fn browser_refresh() {
 	assert_eq!(ui.rows()[1..5], tracks);
 	assert_eq!(stuck(&ui), Ok(vec![a.clone(), dead.clone()]));
 	assert_eq!(asked(), [a.clone(), dead.clone()]);
+	// Once the worker says the dead row's file is missing, the row is grey.
+	// `a` on a grey row of a locked list is refused at the key, with the
+	// reason `model` gives at the pick. No pick page opens, and no playlist
+	// file changes.
+	heard(&mut ui, &dead, true);
+	ui.key('j');
+	assert_eq!(ui.fg(3, 4), Color::Red);
+	let before = ["bad", "mix", "stuck", "to"].map(file);
+	ui.key('a');
+	assert!(ui.rows()[7].contains("stuck: locked, a relative entry names no file"));
+	assert_eq!(ui.rows()[1..5], tracks);
+	assert_eq!(["bad", "mix", "stuck", "to"].map(file), before);
+	ui.wait(3000);
 
 	// The file turns up under the library folder behind vibez. Opening the
 	// list again reads its file again, so the row holds the path under the

@@ -24,9 +24,9 @@ const RESERVED: [&str; 28] = [
 	"LPT9", "LPT¹", "LPT²", "LPT³",
 ];
 
-// Why a locked playlist is refused. The text follows the playlist's name, or
-// the file's name when the playlist is a PATH.
-pub(super) const LOCKED: &str = "locked, a relative entry names no file";
+/// Why a locked playlist is refused. The text follows the playlist's name, or
+/// the file's name when the playlist is a PATH.
+pub const LOCKED: &str = "locked, a relative entry names no file";
 
 /// A playlist file is a PATH that ends in `.m3u8` or `.m3u`, in any letter
 /// case.

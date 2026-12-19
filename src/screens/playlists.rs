@@ -25,6 +25,7 @@ use ratatui::{
 use crate::{
 	app::{Action, Browse, Change, Edit, Shared},
 	config::Settings,
+	model::playlist,
 	player,
 };
 
@@ -132,6 +133,12 @@ fn names<'a>(shared: &'a Shared, path: &'a Path) -> (Cow<'a, str>, Option<&'a st
 	}
 }
 
+// The worker says whether the file is there, so a row is grey only once its
+// tags arrive.
+fn missing(shared: &Shared, path: &Path) -> bool {
+	shared.tags.get(path).is_some_and(|track| track.missing)
+}
+
 impl Rows<'_> {
 	fn len(&self) -> usize {
 		match self {
@@ -194,9 +201,7 @@ impl Rows<'_> {
 					_ => Style::new().dim(),
 				};
 				let marker = current.then(|| Span::styled(sym.playing.clone(), style));
-				// The worker says whether the file is there, so a row is grey
-				// only once its tags arrive.
-				let missing = shared.tags.get(&tracks[i]).is_some_and(|t| t.missing);
+				let missing = missing(shared, &tracks[i]);
 				(marker, title, artist.map(String::from), missing)
 			}
 		};
@@ -322,12 +327,26 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 				asked.extend(name.map(|name| Action::Refresh(name.into())));
 			}
 		},
-		// The pick keeps the list the track sits in, and `app` has `model`
-		// refuse a track that a locked list found no file for.
+		// A grey row of a locked list goes into no other list, so `a` on it
+		// is refused here, with the reason `model` gives at the pick. The
+		// shared data says both, the lock as of the list's last read and the
+		// grey as of the worker's last answer. Any other row gets the pick
+		// page. The pick keeps the list the track sits in, and `app` has
+		// `model` refuse a track that a locked list found no file for.
 		(Browse::Add, Rows::Tracks(tracks), Some(i)) => {
 			if let Kind::Tracks(list) = &page.kind {
-				let pick = Kind::Pick(tracks[i].clone(), list.clone());
-				state.over.push(Page::new(pick));
+				let locked = |name: &str| {
+					let mut lists = shared.playlists.iter();
+					lists.any(|list| list.locked && list.name == name)
+				};
+				let dead = missing(shared, &tracks[i]);
+				if let Some(name) = list.as_deref().filter(|name| dead && locked(name)) {
+					let why = format!("{name}: {}", playlist::LOCKED);
+					asked.push(Action::Alert(why));
+				} else {
+					let pick = Kind::Pick(tracks[i].clone(), list.clone());
+					state.over.push(Page::new(pick));
+				}
 			}
 		}
 		// The library is read-only, so only a row with a name is renamed,
