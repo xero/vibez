@@ -2463,3 +2463,134 @@ fn browser_missing() {
 	assert_eq!((file("stuck"), file("stuckx")), (None, Some(stuck)));
 	assert_eq!(ui.rows()[6], row("┃ ▶ stuckx · 2"));
 }
+
+#[test]
+fn browser_refresh() {
+	let (music, lists) = folders(
+		"browser_refresh",
+		&[("mix", &["a.mp3", "gone.mp3", "a.mp3"]), ("to", &[])],
+	);
+	let [a, gone, far] = ["a.mp3", "gone.mp3", "far.mp3"].map(|name| music.join(name));
+	fs::write(&a, "").unwrap();
+	let line = |path: &Path| format!("{}\n", path.display());
+	let path = |name: &str| lists.join(format!("{name}.m3u8"));
+	let file = |name: &str| fs::read_to_string(path(name)).ok();
+	// `bad` isn't UTF-8, so it can't be read. `stuck` holds a relative entry
+	// that names no file, so it is locked, and the entry keeps its path beside
+	// the playlist.
+	fs::write(path("bad"), [0xff]).unwrap();
+	fs::write(path("stuck"), line(&a) + "far.mp3\n").unwrap();
+	let dead = lists.join("far.mp3");
+	let (mut ui, _) = browsing(
+		61,
+		9,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			library: config::Library {
+				path: Some(music.clone()),
+				playlists: Some(lists.clone()),
+			},
+			..quiet()
+		},
+	);
+	let row = |text: &str| format!("│{text:59}│");
+	assert_eq!(
+		ui.rows()[1..8],
+		[
+			"playlists · 5",
+			"",
+			"┃ ▶ library · 1",
+			"┃ ▶ bad",
+			"┃ ▶ mix · 3",
+			"┃ ▶ stuck · 2",
+			"┃ ▶ to · 0",
+		]
+		.map(row)
+	);
+
+	// Enter on a playlist that failed to read tries the read again. While it
+	// still fails, the alert gives the reason the file has now, and no page
+	// opens. Here the file went away, so the reason is a new one.
+	fs::remove_file(path("bad")).unwrap();
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	assert!(ui.rows()[7].contains(r#"no playlist named "bad""#));
+	assert_eq!(ui.rows()[1], row("playlists · 5"));
+	// Once the file reads, Enter opens the list.
+	fs::write(path("bad"), line(&a)).unwrap();
+	ui.wait(3000);
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[1..4], ["‹ bad  Esc", "", "┃ a.mp3"].map(row));
+	// A list that read at the start and can't be read on an open gets the
+	// same. Its row loses its count, because the shared data took the reason.
+	fs::remove_file(path("to")).unwrap();
+	ui.code(KeyCode::Esc);
+	ui.key('G');
+	ui.code(KeyCode::Enter);
+	assert!(ui.rows()[7].contains(r#"no playlist named "to""#));
+	assert_eq!(ui.rows()[1], row("playlists · 5"));
+	ui.wait(3000);
+	assert_eq!(ui.rows()[4], row("┃ ▶ bad · 1"));
+	assert_eq!(ui.rows()[7], row("┃ ▶ to"));
+	fs::write(path("to"), "").unwrap();
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[1..4], ["‹ to  Esc", "", "(empty)"].map(row));
+
+	// `stuck` is the third playlist. Its relative entry names no file, so the
+	// row holds the path beside the playlist.
+	let stuck = |ui: &Ui| ui.app.shared.playlists[2].tracks.clone();
+	ui.code(KeyCode::Esc);
+	ui.key('k');
+	ui.code(KeyCode::Enter);
+	let tracks = ["‹ stuck  Esc", "", "┃ a.mp3", "┃ far.mp3"].map(row);
+	assert_eq!(ui.rows()[1..5], tracks);
+	assert_eq!(stuck(&ui), Ok(vec![a.clone(), dead.clone()]));
+
+	// The file turns up under the library folder behind vibez. Opening the
+	// list again reads its file again, so the row holds the path under the
+	// library folder.
+	fs::write(&far, "").unwrap();
+	ui.code(KeyCode::Esc);
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[1..5], tracks);
+	assert_eq!(stuck(&ui), Ok(vec![a.clone(), far.clone()]));
+	// The row goes into another list under that path, which names a file.
+	ui.key('j');
+	ui.key('a');
+	assert_eq!(ui.rows()[1], row("‹ add to  Esc"));
+	ui.key('G');
+	ui.code(KeyCode::Enter);
+	assert_eq!(file("to"), Some(line(&far)));
+	// The first move of the row lands, and so does the first remove. Neither
+	// is refused as a change made outside vibez.
+	ui.press(KeyCode::Char('K'), KeyModifiers::SHIFT);
+	assert_eq!(file("stuck"), Some(line(&far) + &line(&a)));
+	assert_eq!(ui.rows()[7], row(""));
+	ui.key('d');
+	assert_eq!(file("stuck"), Some(line(&a)));
+	assert_eq!(ui.rows()[7], row(""));
+
+	// Two panes show `mix`, and the left one's cursor is on the last of its
+	// three rows. The file gets shorter behind vibez. An open in the right
+	// pane settles the left one too, so its cursor moves to the last row the
+	// list has now.
+	ui.code(KeyCode::Esc);
+	ui.key('k');
+	ui.code(KeyCode::Enter);
+	ui.key('G');
+	ui.leader('v');
+	fs::write(path("mix"), line(&a) + &line(&gone)).unwrap();
+	ui.key('j');
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	let pair = |text: &str| format!("│{text:29}│{text:29}│");
+	assert_eq!(
+		ui.rows()[1..6],
+		["‹ mix  Esc", "", "┃ a.mp3", "┃ gone.mp3", ""].map(pair)
+	);
+	assert_eq!((ui.fg(1, 3), ui.fg(1, 4)), (Color::DarkGray, Color::Cyan));
+	assert_eq!((ui.fg(31, 3), ui.fg(31, 4)), (Color::Cyan, Color::DarkGray));
+}

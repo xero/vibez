@@ -304,16 +304,22 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 			asked.push(Action::Play(tracks.to_vec(), i));
 		}
 		(Browse::Open, Rows::Lists(lists), Some(i)) => match (lists[i], &page.kind) {
-			((_, Err(why)), _) => asked.push(Action::Alert(why.into())),
+			((_, Err(why)), Kind::Pick(..)) => asked.push(Action::Alert(why.into())),
 			// The pick page lists only playlists, so the row has a name. The
 			// page stays up until `changed` says the track went in.
 			((Some(name), Ok(_)), Kind::Pick(track, from)) => {
 				let add = Change::Add(track.clone(), from.clone());
 				asked.push(Action::List(Edit::Track(name.into(), add)));
 			}
-			((name, Ok(_)), _) => {
+			// A playlist's page opens, and `app` reads the playlist's file
+			// again, so the page shows the file as it is now. A list that
+			// failed to read is tried again the same way, and `changed`
+			// closes its page when the read still fails. The library has no
+			// file to read.
+			((name, _), _) => {
 				let kind = Kind::Tracks(name.map(String::from));
 				state.over.push(Page::new(kind));
+				asked.extend(name.map(|name| Action::Refresh(name.into())));
 			}
 		},
 		// The pick keeps the list the track sits in, and `app` has `model`
@@ -450,7 +456,8 @@ pub fn key(state: &mut State, shared: &Shared, key: KeyEvent) -> Vec<Action> {
 /// it, and whatever that pane kept waiting for the answer happens now: a
 /// typed name is accepted, a pick page closes, and the cursor follows a
 /// moved track. A change that failed or was refused never gets here as
-/// `asked`, so all three stay as they were.
+/// `asked`, so all three stay as they were. A playlist read again on an open
+/// gets here too, with no pane marked, because no pane is waiting on it.
 pub fn changed(state: &mut State, shared: &Shared, asked: bool) {
 	let named = |prompt: &mut Prompt| asked && matches!(prompt, Prompt::Name { .. });
 	let name = state.prompt.take_if(named);

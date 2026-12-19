@@ -64,6 +64,9 @@ pub enum Action {
 	Play(Vec<PathBuf>, usize),
 	/// Change a playlist, in its file first and then in the shared data.
 	List(Edit),
+	/// Read this playlist's file again. The browser asks when it opens the
+	/// playlist's page.
+	Refresh(String),
 	/// Show this text in the alert, as an error.
 	Alert(String),
 }
@@ -141,6 +144,23 @@ pub enum Change {
 pub struct Playlist {
 	pub name: String,
 	pub tracks: Result<Vec<PathBuf>, String>,
+	/// A relative entry names no file, so `model` refuses a change to the
+	/// tracks. The lock comes from the same read of the file as the tracks.
+	pub locked: bool,
+}
+
+impl Playlist {
+	fn read(store: &Store, name: String) -> Self {
+		let (tracks, locked) = match store.load(&name) {
+			Ok((tracks, locked)) => (Ok(tracks), locked),
+			Err(e) => (Err(format!("{e:#}")), false),
+		};
+		Self {
+			name,
+			tracks,
+			locked,
+		}
+	}
 }
 
 /// The data every screen reads and no screen changes. `App` fills it from
@@ -249,10 +269,7 @@ impl App {
 		if let Some(store) = &self.store {
 			match store.names() {
 				Ok(names) => {
-					let read = |name: String| Playlist {
-						tracks: store.read(&name).map_err(|e| format!("{e:#}")),
-						name,
-					};
+					let read = |name| Playlist::read(store, name);
 					shared.playlists = names.into_iter().map(read).collect();
 				}
 				Err(e) => {
@@ -442,7 +459,13 @@ impl App {
 				let tracks = written(&name, tracks);
 				late(&tracks);
 				let tracks = Ok(tracks);
-				lists.push(Playlist { name, tracks });
+				// The file was just written, and a written list holds no
+				// relative entry.
+				lists.push(Playlist {
+					name,
+					tracks,
+					locked: false,
+				});
 			}
 			// The list is read again first. It can have changed outside vibez
 			// since the start, and a save of the list as it was read then
@@ -474,7 +497,7 @@ impl App {
 				}
 				late(&tracks);
 				if let Some(list) = lists.iter_mut().find(|list| list.name == name) {
-					list.tracks = Ok(tracks);
+					(list.tracks, list.locked) = (Ok(tracks), false);
 				}
 			}
 			Edit::Rename(from, to) => {
@@ -490,6 +513,16 @@ impl App {
 		}
 		lists.sort_by(|a, b| a.name.cmp(&b.name));
 		Ok(landed)
+	}
+
+	// Reads one playlist again and puts what its file holds now in the shared
+	// data, the lock with the tracks. A list that failed to read gets another
+	// try here. The answer is the reason, when the read fails.
+	fn refresh(&mut self, name: &str) -> Option<String> {
+		let mut lists = self.shared.playlists.iter_mut();
+		let list = lists.find(|list| list.name == name)?;
+		*list = Playlist::read(self.store.as_ref()?, name.into());
+		list.tracks.as_ref().err().cloned()
 	}
 
 	fn apply(&mut self, action: Action, now: Instant) {
@@ -540,6 +573,18 @@ impl App {
 				}
 				Err(e) => self.alert(&format!("{e:#}"), now),
 			},
+			// Every pane's browser follows the read, as it follows a change.
+			// A list that can't be read has no page, so the page the browser
+			// just opened closes again, and the alert says why.
+			Action::Refresh(name) => {
+				let failed = self.refresh(&name);
+				let shared = &self.shared;
+				let follow = |view: &mut View, _| view.changed(shared, false);
+				self.shell.panes.each_mut(follow);
+				if let Some(why) = failed {
+					self.alert(&why, now);
+				}
+			}
 			Action::Alert(text) => self.alert(&text, now),
 		}
 	}
