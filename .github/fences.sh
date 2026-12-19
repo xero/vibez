@@ -7,8 +7,35 @@ set -u
 
 fail() { echo "import fence broken: $1"; exit 1; }
 
+# A string literal that ends on its own line. A `//` inside one starts no
+# comment, so the code before a comment is a run of strings, of `"` as a
+# character literal, and of anything else that holds no `"` and no `//`.
+str='"([^"\\]|\\.)*"'
+before="([^\"/]|$str|/[^\"/]|/$str|'\\\\?\"')*"
+
+# A `use` list wrapped over several lines becomes one line in the form of a
+# short list, so each check below reads the whole import. A list is joined
+# only inside its own file.
+join='
+	{ file = $0; sub(/:.*/, "", file) }
+	held != "" && file == from {
+		sub(/^[^:]*:[0-9]*:[ \t]*/, "")
+		held = held " " $0
+		if (!/;/) next
+		gsub(/\{ /, "{", held)
+		gsub(/,? \}/, "}", held)
+		print held
+		held = ""
+		next
+	}
+	held != "" { print held; held = "" }
+	/^[^:]*:[0-9]*:[ \t]*(pub(\([^)]*\))? +)?use[ \t]/ && !/;/ { held = $0; from = file; next }
+	{ print }
+	END { if (held != "") print held }
+'
+
 # Every line under src as file:line:code.
-code=$(grep -rn --include='*.rs' '' src | sed 's|//.*||')
+code=$(grep -rn --include='*.rs' '' src | sed -E "s#^($before)//.*#\\1#" | awk "$join")
 
 # The lines of code that match an extended regular expression.
 hits() { printf '%s\n' "$code" | grep -E "$1"; }
