@@ -350,4 +350,20 @@ fn playlist_edges() {
 		assert!(store.rename("link", "Mix").is_err());
 		assert_eq!(tree(&dir), before);
 	}
+
+	// A relative PATH comes back absolute, as a file and as a folder. The
+	// tests run in the package's folder, so the fixture has a relative path.
+	// A playlist's entries come back as they were read, `..` included.
+	let hand = dir.join("hand.m3u8");
+	fs::write(&hand, "../up.mp3\n").unwrap();
+	let fixture = Path::new(common::FIXTURE);
+	let given = [
+		"tests/fixtures/quiet.mp3".into(),
+		"tests/fixtures".into(),
+		hand,
+	];
+	assert_eq!(
+		model::queue(&given, None).unwrap(),
+		[fixture, fixture, &dir.join("..").join("up.mp3")]
+	);
 }

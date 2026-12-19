@@ -11,7 +11,7 @@ pub mod playlist;
 use std::{
 	borrow::Cow,
 	fs,
-	path::{Path, PathBuf},
+	path::{self, Path, PathBuf},
 	time::Duration,
 };
 
@@ -84,10 +84,12 @@ pub fn picture(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// Every file under `dir`, subfolders included, whose extension is in
-/// `EXTENSIONS`, sorted by path. The search fails only when `dir` itself
-/// can't be read.
+/// `EXTENSIONS`, sorted by path. The paths are absolute, whether `dir` is or
+/// not. The search fails only when `dir` itself can't be read.
 pub fn search(dir: &Path) -> Result<Vec<PathBuf>> {
-	let entries = fs::read_dir(dir).with_context(|| dir.display().to_string())?;
+	let entries = path::absolute(dir)
+		.and_then(fs::read_dir)
+		.with_context(|| dir.display().to_string())?;
 	let mut found = vec![];
 	walk(entries, &mut found);
 	found.sort();
@@ -126,22 +128,27 @@ fn audio(path: &Path) -> bool {
 /// there are any, else the library folder, else nothing. A folder stands
 /// for the files a search finds in it, and a playlist file for its entries.
 /// Any other file named directly is taken whatever its extension.
+///
+/// A relative path is made absolute first, so a track has one path wherever
+/// it is listed. A playlist's entries come back as `playlist::read` gave
+/// them, because making a path absolute resolves a `..` on Windows only.
 pub fn queue(paths: &[PathBuf], library: Option<&Path>) -> Result<Vec<PathBuf>> {
 	let roots: Vec<&Path> = match paths {
 		[] => library.into_iter().collect(),
 		_ => paths.iter().map(PathBuf::as_path).collect(),
 	};
 	let mut queue = vec![];
-	for root in roots {
-		let is_dir = fs::metadata(root)
-			.with_context(|| root.display().to_string())?
-			.is_dir();
+	for given in roots {
+		// An error names the path as it was given.
+		let named = || given.display().to_string();
+		let root = &path::absolute(given).with_context(named)?;
+		let is_dir = fs::metadata(root).with_context(named)?.is_dir();
 		if is_dir {
 			queue.extend(search(root)?);
 		} else if playlist::is_file(root) {
 			queue.extend(playlist::read(root)?);
 		} else {
-			queue.push(root.to_path_buf());
+			queue.push(root.clone());
 		}
 	}
 	Ok(queue)
