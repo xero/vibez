@@ -7,6 +7,7 @@
 //     \//     \\_/    \____// \\_____X0____//
 
 use std::{
+	fmt::Display,
 	io::{self, Write},
 	path::{Path, PathBuf},
 };
@@ -155,24 +156,28 @@ pub fn parse() -> Args {
 	}
 }
 
+// Prints each item on a line of its own. `println!` panics when the reader of
+// a pipe has gone, and this doesn't. A reader that closes the pipe early, as
+// `head` does, has all it wanted, so the rest is dropped and that is no error.
+fn print(lines: impl IntoIterator<Item: Display>) -> io::Result<()> {
+	let mut out = io::stdout().lock();
+	for line in lines {
+		match writeln!(out, "{line}") {
+			Err(e) if e.kind() == io::ErrorKind::BrokenPipe => break,
+			wrote => wrote?,
+		}
+	}
+	Ok(())
+}
+
 /// Runs `op` on the playlists in the folder `dir`, and prints what it asks
 /// for. `--new` and `--add` take each PATH the way the queue does, so a
 /// folder gives the audio files under it.
 pub fn run(op: Op, paths: &[PathBuf], dir: &Path) -> Result<()> {
 	let store = Store::new(dir);
-	// `println!` panics when the reader of a pipe has gone, and this doesn't.
-	let mut out = io::stdout().lock();
 	match op {
-		Op::List => {
-			for name in store.names()? {
-				writeln!(out, "{name}")?;
-			}
-		}
-		Op::Show(name) => {
-			for path in store.read(&name)? {
-				writeln!(out, "{}", path.display())?;
-			}
-		}
+		Op::List => print(store.names()?)?,
+		Op::Show(name) => print(store.read(&name)?.iter().map(|path| path.display()))?,
 		Op::New(name) => store.create(&name, &model::queue(paths, None)?)?,
 		Op::Add(name) => store.add(&name, &model::queue(paths, None)?)?,
 		Op::Delete(name) => store.delete(&name)?,
