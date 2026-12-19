@@ -319,6 +319,10 @@ fn playlist_flags() {
 	] {
 		fails(args, 2);
 	}
+	// `--playlist nope` stopped at the missing playlist, and not at a terminal
+	// it couldn't take.
+	let (_, _, err) = run(&["--playlist", "nope"]);
+	assert!(err.contains(r#"no playlist named "nope""#), "{err}");
 	assert_eq!(state(), before);
 
 	// With no `[library] playlists` key, the folder is `vibez/playlists` in
