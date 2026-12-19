@@ -673,8 +673,9 @@ impl<F: Fn(Event)> Audio<F> {
 			let _ = tx.send(Msg::Ended(n));
 		})));
 		// The track is queued before anything pulls the rodio player. The
-		// device's mixer reads the channels and the rate once, when it
-		// takes the player, and an empty queue would give it the wrong ones.
+		// device's mixer reads the channels and the rate when it takes the
+		// player, and again only at the end of each span. An empty queue
+		// would give it the wrong ones for the first span.
 		match &self.sink {
 			Some(sink) => sink.mixer().add(out),
 			None => {
