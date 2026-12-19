@@ -27,6 +27,8 @@ pub struct Settings {
 	pub colors: Colors,
 	pub alert: Alert,
 	pub animation: Animation,
+	pub library: Library,
+	pub symbols: Symbols,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -43,6 +45,9 @@ pub struct Colors {
 	pub border_focus: Color,
 	pub alert_fg: Color,
 	pub alert_bg: Color,
+	/// The artist and the title on the now-playing screen.
+	pub artist: Color,
+	pub title: Color,
 }
 
 impl Default for Colors {
@@ -52,6 +57,8 @@ impl Default for Colors {
 			border_focus: Color::Cyan,
 			alert_fg: Color::Black,
 			alert_bg: Color::Cyan,
+			artist: Color::Reset,
+			title: Color::Reset,
 		}
 	}
 }
@@ -86,6 +93,57 @@ impl Default for Animation {
 		Self {
 			enabled: true,
 			interval_ms: NonZeroU32::new(100).unwrap(),
+		}
+	}
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Library {
+	/// The folder searched for tracks when the command line names none.
+	pub path: Option<PathBuf>,
+}
+
+/// The media glyphs. The defaults are plain ASCII, so every terminal draws
+/// each character one cell wide.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Symbols {
+	pub previous: String,
+	pub rewind: String,
+	pub play: String,
+	pub pause: String,
+	pub stop: String,
+	pub forward: String,
+	pub next: String,
+	/// The playhead, and one cell of the line it moves along.
+	pub head: String,
+	pub track: String,
+}
+
+impl Default for Symbols {
+	fn default() -> Self {
+		let [
+			previous,
+			rewind,
+			play,
+			pause,
+			stop,
+			forward,
+			next,
+			head,
+			track,
+		] = ["|<", "<<", ">", "||", "[]", ">>", ">|", "|", "-"].map(String::from);
+		Self {
+			previous,
+			rewind,
+			play,
+			pause,
+			stop,
+			forward,
+			next,
+			head,
+			track,
 		}
 	}
 }

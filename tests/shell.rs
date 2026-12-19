@@ -137,6 +137,8 @@ fn loud() -> Colors {
 		border_focus: Color::Green,
 		alert_fg: Color::Yellow,
 		alert_bg: Color::Blue,
+		artist: Color::Reset,
+		title: Color::Reset,
 	}
 }
 
@@ -873,6 +875,8 @@ fn config() {
 			border_focus: Color::Cyan,
 			alert_fg: Color::Black,
 			alert_bg: Color::Cyan,
+			artist: Color::Reset,
+			title: Color::Reset,
 		},
 		alert: Alert {
 			duration_ms: 1000,
@@ -881,6 +885,18 @@ fn config() {
 		animation: Animation {
 			enabled: true,
 			interval_ms: NonZeroU32::new(100).unwrap(),
+		},
+		library: config::Library { path: None },
+		symbols: config::Symbols {
+			previous: "|<".into(),
+			rewind: "<<".into(),
+			play: ">".into(),
+			pause: "||".into(),
+			stop: "[]".into(),
+			forward: ">>".into(),
+			next: ">|".into(),
+			head: "|".into(),
+			track: "-".into(),
 		},
 	};
 	let missing = dir.join("missing.toml");
@@ -921,6 +937,8 @@ interval_ms = 40
 				border_focus: Color::LightRed,
 				alert_fg: Color::Reset,
 				alert_bg: Color::Magenta,
+				artist: Color::Reset,
+				title: Color::Reset,
 			},
 			alert: Alert {
 				duration_ms: 250,
@@ -929,6 +947,18 @@ interval_ms = 40
 			animation: Animation {
 				enabled: false,
 				interval_ms: NonZeroU32::new(40).unwrap(),
+			},
+			library: config::Library { path: None },
+			symbols: config::Symbols {
+				previous: "|<".into(),
+				rewind: "<<".into(),
+				play: ">".into(),
+				pause: "||".into(),
+				stop: "[]".into(),
+				forward: ">>".into(),
+				next: ">|".into(),
+				head: "|".into(),
+				track: "-".into(),
 			},
 		}
 	);
