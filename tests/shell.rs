@@ -2179,4 +2179,14 @@ fn browser_faults() {
 	}
 	assert_eq!(ui.rows()[1], "│name: lmnopqrstuvwxyz0123456▏│");
 	ui.code(KeyCode::Esc);
+
+	// Enter on a rename that changes nothing closes the input, and nothing
+	// is asked, so there is no alert.
+	ui.code(KeyCode::Esc);
+	let top = ui.rows();
+	assert_eq!(top[1..4], ["playlists · 1", "", "┃ ▶ mix · 3"].map(row));
+	ui.key('r');
+	assert_eq!(ui.rows()[1], row("name: mix▏"));
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows(), top);
 }

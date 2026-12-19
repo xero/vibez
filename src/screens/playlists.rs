@@ -412,6 +412,11 @@ pub fn key(state: &mut State, shared: &Shared, key: KeyEvent) -> Vec<Action> {
 			// refused name can be fixed and tried again.
 			(KeyCode::Enter, _) => {
 				let edit = match (from, &page.kind) {
+					// A list keeps the name it has, so there is nothing to ask.
+					(Some(from), _) if from == text => {
+						state.prompt = None;
+						return Vec::new();
+					}
 					(Some(from), _) => Edit::Rename(from.clone(), text.clone()),
 					// A list named on the pick page starts with the track.
 					(None, Kind::Pick(track)) => Edit::New(text.clone(), vec![track.clone()]),
