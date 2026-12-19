@@ -2267,9 +2267,10 @@ fn tag_refresh() {
 	assert_eq!(ui.rows()[1], "│converge fault lines   │");
 	assert!(asked().is_empty());
 
-	// A track that came into a list behind vibez has no tags. A change to
-	// that list reads the file again, and the worker gets each path the
-	// cache lacks and none that it holds.
+	// A track that came into a list behind vibez has no tags. Opening the
+	// list reads the file again, and the worker gets every row, `a` and then
+	// `c`. The add reads the file again too, and the worker gets each path
+	// the cache lacks and none that it holds, which is `c` once more.
 	fs::write(&file, line(&a) + &line(&c)).unwrap();
 	ui.leader('n');
 	ui.leader('n');
@@ -2280,7 +2281,7 @@ fn tag_refresh() {
 		fs::read_to_string(&file).unwrap(),
 		line(&a) + &line(&c) + &line(&a)
 	);
-	assert_eq!(asked(), [c]);
+	assert_eq!(asked(), [a, c.clone(), c]);
 }
 
 #[test]
@@ -2481,10 +2482,16 @@ fn browser_refresh() {
 	fs::write(path("bad"), [0xff]).unwrap();
 	fs::write(path("stuck"), line(&a) + "far.mp3\n").unwrap();
 	let dead = lists.join("far.mp3");
+	let colors = Colors {
+		list_muted: Color::Yellow,
+		list_missing: Color::Red,
+		..Colors::default()
+	};
 	let (mut ui, _) = browsing(
 		61,
 		9,
 		Settings {
+			colors,
 			alert: Alert {
 				duration_ms: 0,
 				..Alert::default()
@@ -2496,6 +2503,21 @@ fn browser_refresh() {
 			..quiet()
 		},
 	);
+	// The test holds the far end of the tag worker's channel, and reads the
+	// paths `app` sent it. `heard` is the worker's answer for one file.
+	let (worker, asked) = mpsc::channel();
+	ui.app.tag(worker);
+	let asked = || asked.try_iter().collect::<Vec<PathBuf>>();
+	let heard = |ui: &mut Ui, path: &Path, missing| {
+		let track = Track {
+			path: path.into(),
+			title: path.file_name().unwrap().to_string_lossy().into(),
+			missing,
+			..Track::default()
+		};
+		ui.app.update(Event::Tags(track), ui.now);
+		ui.draw();
+	};
 	let row = |text: &str| format!("│{text:59}│");
 	assert_eq!(
 		ui.rows()[1..8],
@@ -2519,11 +2541,13 @@ fn browser_refresh() {
 	ui.code(KeyCode::Enter);
 	assert!(ui.rows()[7].contains(r#"no playlist named "bad""#));
 	assert_eq!(ui.rows()[1], row("playlists · 5"));
-	// Once the file reads, Enter opens the list.
+	assert!(asked().is_empty());
+	// Once the file reads, Enter opens the list, and the worker gets its row.
 	fs::write(path("bad"), line(&a)).unwrap();
 	ui.wait(3000);
 	ui.code(KeyCode::Enter);
 	assert_eq!(ui.rows()[1..4], ["‹ bad  Esc", "", "┃ a.mp3"].map(row));
+	assert_eq!(asked(), [&*a]);
 	// A list that read at the start and can't be read on an open gets the
 	// same. Its row loses its count, because the shared data took the reason.
 	fs::remove_file(path("to")).unwrap();
@@ -2540,7 +2564,8 @@ fn browser_refresh() {
 	assert_eq!(ui.rows()[1..4], ["‹ to  Esc", "", "(empty)"].map(row));
 
 	// `stuck` is the third playlist. Its relative entry names no file, so the
-	// row holds the path beside the playlist.
+	// row holds the path beside the playlist. The worker gets both rows, and
+	// it got nothing from the open that failed or from the empty list.
 	let stuck = |ui: &Ui| ui.app.shared.playlists[2].tracks.clone();
 	ui.code(KeyCode::Esc);
 	ui.key('k');
@@ -2548,15 +2573,17 @@ fn browser_refresh() {
 	let tracks = ["‹ stuck  Esc", "", "┃ a.mp3", "┃ far.mp3"].map(row);
 	assert_eq!(ui.rows()[1..5], tracks);
 	assert_eq!(stuck(&ui), Ok(vec![a.clone(), dead.clone()]));
+	assert_eq!(asked(), [a.clone(), dead.clone()]);
 
 	// The file turns up under the library folder behind vibez. Opening the
 	// list again reads its file again, so the row holds the path under the
-	// library folder.
+	// library folder, and that is the path the worker gets.
 	fs::write(&far, "").unwrap();
 	ui.code(KeyCode::Esc);
 	ui.code(KeyCode::Enter);
 	assert_eq!(ui.rows()[1..5], tracks);
 	assert_eq!(stuck(&ui), Ok(vec![a.clone(), far.clone()]));
+	assert_eq!(asked(), [a.clone(), far.clone()]);
 	// The row goes into another list under that path, which names a file.
 	ui.key('j');
 	ui.key('a');
@@ -2573,12 +2600,46 @@ fn browser_refresh() {
 	assert_eq!(file("stuck"), Some(line(&a)));
 	assert_eq!(ui.rows()[7], row(""));
 
+	// An open has the worker read every row again, whatever the cache holds.
+	// It gets each path once, in the list's order. `mix` holds `a` twice, and
+	// the cache holds both of its paths. The changes above sent paths of
+	// their own, and those are dropped first.
+	ui.code(KeyCode::Esc);
+	ui.key('k');
+	heard(&mut ui, &a, false);
+	heard(&mut ui, &gone, true);
+	drop(asked());
+	ui.code(KeyCode::Enter);
+	assert_eq!(
+		ui.rows()[1..6],
+		["‹ mix  Esc", "", "┃ a.mp3", "┃ gone.mp3", "┃ a.mp3"].map(row)
+	);
+	assert_eq!(asked(), [a.clone(), gone.clone()]);
+	// `gone` is an absolute entry with no file, so its row is grey. Its file
+	// turns up, and the next open asks the worker again. The row heals when
+	// the answer arrives.
+	assert_eq!(ui.fg(3, 4), Color::Red);
+	fs::write(&gone, "").unwrap();
+	ui.code(KeyCode::Esc);
+	ui.code(KeyCode::Enter);
+	assert_eq!(asked(), [a.clone(), gone.clone()]);
+	assert_eq!(ui.fg(3, 4), Color::Red);
+	heard(&mut ui, &gone, false);
+	assert_eq!(ui.fg(3, 4), Color::Yellow);
+	// The library has no file to read, so opening it sends nothing.
+	ui.code(KeyCode::Esc);
+	ui.key('g');
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[1], row("‹ library  Esc"));
+	assert!(asked().is_empty());
+
 	// Two panes show `mix`, and the left one's cursor is on the last of its
 	// three rows. The file gets shorter behind vibez. An open in the right
 	// pane settles the left one too, so its cursor moves to the last row the
 	// list has now.
 	ui.code(KeyCode::Esc);
-	ui.key('k');
+	ui.key('j');
+	ui.key('j');
 	ui.code(KeyCode::Enter);
 	ui.key('G');
 	ui.leader('v');

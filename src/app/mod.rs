@@ -522,6 +522,16 @@ impl App {
 		let mut lists = self.shared.playlists.iter_mut();
 		let list = lists.find(|list| list.name == name)?;
 		*list = Playlist::read(self.store.as_ref()?, name.into());
+		// The worker gets every row, whatever the cache holds, because the
+		// cache can be older than the files. Its answer says whether a file
+		// is there now and what its tags are now. A path the list holds
+		// twice is sent once.
+		if let (Some(worker), Ok(tracks)) = (&self.worker, &list.tracks) {
+			let mut seen = HashSet::new();
+			for path in tracks.iter().filter(|path| seen.insert(*path)) {
+				let _ = worker.send(path.clone());
+			}
+		}
 		list.tracks.as_ref().err().cloned()
 	}
 
