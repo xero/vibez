@@ -48,8 +48,8 @@ pub struct Shell {
 	leader: bool,
 	/// When the mode was set. The border animation counts its steps from here.
 	entered: Option<Instant>,
-	/// When the mode alert ends.
-	alert: Option<Instant>,
+	/// The alert's text, and when it ends.
+	alert: Option<(String, Instant)>,
 }
 
 impl Default for Shell {
@@ -97,13 +97,34 @@ impl Shell {
 		self.leader = true;
 	}
 
-	/// Sets the mode and starts its alert.
+	/// Sets the mode and starts its alert. Normal mode has one only when
+	/// the settings ask for it, and without one it takes down the alert
+	/// that is up.
 	pub fn set_mode(&mut self, mode: Mode, cfg: &Settings, now: Instant) {
 		self.mode = mode;
 		self.entered = Some(now);
-		self.alert = (mode != Mode::Normal || cfg.alert.show_normal)
-			.then(|| now.checked_add(Duration::from_millis(cfg.alert.duration_ms.into())))
-			.flatten();
+		if mode != Mode::Normal || cfg.alert.show_normal {
+			let text = match mode {
+				Mode::Normal => "normal mode",
+				Mode::Focus => "focus mode",
+				Mode::Resize => "resize mode",
+				Mode::Move => "move mode",
+			};
+			self.flash(text, cfg.alert.duration_ms, now);
+		} else {
+			self.alert = None;
+		}
+	}
+
+	/// Shows `text` in the alert for `ms`, in place of the alert that is up.
+	/// There is no queue. An alert of zero length never shows, so it
+	/// replaces nothing.
+	pub fn flash(&mut self, text: &str, ms: u32, now: Instant) {
+		if ms > 0 {
+			self.alert = now
+				.checked_add(Duration::from_millis(ms.into()))
+				.map(|end| (text.into(), end));
+		}
 	}
 
 	/// How many steps the border animation has taken, or `None` when it is
@@ -119,7 +140,7 @@ impl Shell {
 	/// When the frame next changes with no key pressed: the alert's end or
 	/// the next animation step. `None` means nothing is pending.
 	pub fn deadline(&self, cfg: &Settings, now: Instant) -> Option<Instant> {
-		let alert = self.alert.filter(|end| *end > now);
+		let alert = self.alert.as_ref().map(|a| a.1).filter(|end| *end > now);
 		let step = self.step(cfg, now).and_then(|n| {
 			let ms = u64::from(cfg.animation.interval_ms.get()).saturating_mul(n + 1);
 			self.entered?.checked_add(Duration::from_millis(ms))

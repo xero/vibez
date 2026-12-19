@@ -18,7 +18,7 @@ use ratatui::{
 	widgets::{Block, Clear, Padding, Widget},
 };
 
-use super::{Mode, Shell};
+use super::Shell;
 use crate::{app::Shared, config::Settings};
 
 const TOO_SMALL: &str = "terminal too small";
@@ -26,7 +26,7 @@ const TOO_SMALL: &str = "terminal too small";
 // `x` marks a dash. The spacing is xero's first animation frame.
 const DASHES: &[u8] = b"x-----x----x--";
 
-/// Draws one frame: the panes first, then the mode alert over them.
+/// Draws one frame: the panes first, then the alert over them.
 pub fn draw(shell: &mut Shell, shared: &Shared, cfg: &Settings, frame: &mut Frame, now: Instant) {
 	let area = frame.area();
 	shell.panes.fit(area);
@@ -63,8 +63,8 @@ pub fn draw(shell: &mut Shell, shared: &Shared, cfg: &Settings, frame: &mut Fram
 			march(buf, rect, step);
 		}
 	}
-	if shell.alert.is_some_and(|end| end > now) {
-		alert(buf, area, shell.mode, cfg);
+	if let Some((text, _)) = shell.alert.as_ref().filter(|a| a.1 > now) {
+		alert(buf, area, text, cfg);
 	}
 }
 
@@ -95,15 +95,15 @@ fn march(buf: &mut Buffer, r: Rect, step: u64) {
 	}
 }
 
-fn alert(buf: &mut Buffer, area: Rect, mode: Mode, cfg: &Settings) {
-	let text = match mode {
-		Mode::Normal => " normal mode ",
-		Mode::Focus => " focus mode ",
-		Mode::Resize => " resize mode ",
-		Mode::Move => " move mode ",
-	};
-	let width = text.len() as u16 + 2;
-	if area.width < width || area.height < 3 {
+fn alert(buf: &mut Buffer, area: Rect, text: &str, cfg: &Settings) {
+	let colors = Style::new().fg(cfg.colors.alert_fg).bg(cfg.colors.alert_bg);
+	// One blank cell pads the text on each side.
+	let line = Line::styled(format!(" {text} "), colors);
+	// The box never outgrows the frame, and a line too long for it is cut at
+	// the right. A line's width is in cells, and a file's name can fill
+	// fewer cells than it has bytes.
+	let width = line.width().saturating_add(2).min(area.width.into()) as u16;
+	if width < 2 || area.height < 3 {
 		return;
 	}
 	// The box sits in the bottom-right corner, with its right and bottom
@@ -126,8 +126,7 @@ fn alert(buf: &mut Buffer, area: Rect, mode: Mode, cfg: &Settings) {
 	for (p, style) in kept {
 		buf[p].set_style(style);
 	}
-	let colors = Style::new().fg(cfg.colors.alert_fg).bg(cfg.colors.alert_bg);
-	Line::styled(text, colors).render(Rect::new(r.x + 1, r.y + 1, width - 2, 1), buf);
+	line.render(Rect::new(r.x + 1, r.y + 1, width - 2, 1), buf);
 }
 
 // Gives each cell on the box's edge a stub toward any outside neighbour

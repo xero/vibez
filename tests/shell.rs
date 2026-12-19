@@ -746,6 +746,110 @@ fn alert() {
 }
 
 #[test]
+fn error_alert() {
+	let settings = |error_ms| Settings {
+		colors: loud(),
+		alert: Alert {
+			error_ms,
+			..Alert::default()
+		},
+		animation: Animation {
+			enabled: false,
+			..Animation::default()
+		},
+		..Settings::default()
+	};
+	let colors = loud();
+	let error = |ui: &mut Ui, text: &str| {
+		let event = player::Event::Error(text.into());
+		ui.app.update(Event::Player(event), ui.now);
+		ui.draw();
+	};
+
+	// A player error shows in the alert, in the frame's bottom-right
+	// corner, and line 1 keeps the track. The text is 10 cells and 11
+	// bytes, and the box is as wide as the cells.
+	let mut ui = Ui::new(31, 7, settings(3000));
+	ui.app.shared.track = Some(Track {
+		title: "jane doe".into(),
+		..Track::default()
+	});
+	ui.draw();
+	let plain = ui.rows();
+	assert_eq!(plain[1], "│jane doe                     │");
+	let shown = [
+		"│                ┌────────────┤",
+		"│                │ é.wav: bad │",
+		"└────────────────┴────────────┘",
+	];
+	error(&mut ui, "é.wav: bad");
+	assert_eq!(ui.rows()[..4], plain[..4]);
+	assert_eq!(ui.rows()[4..], shown);
+	for x in 18..=29 {
+		assert_eq!(
+			(ui.fg(x, 5), ui.bg(x, 5)),
+			(colors.alert_fg, colors.alert_bg)
+		);
+	}
+
+	// It lasts `error_ms`.
+	ui.wait(2999);
+	assert_eq!(ui.rows()[4..], shown);
+	ui.wait(1);
+	assert_eq!(ui.rows(), plain);
+
+	// An error replaces a mode alert and starts its own time: it is still
+	// up when the mode alert's 1000 ms have passed.
+	ui.leader('f');
+	assert_eq!(ui.rows()[5], "│                │ focus mode │");
+	ui.wait(999);
+	error(&mut ui, "é.wav: bad");
+	assert_eq!(ui.rows()[4..], shown);
+	ui.wait(1);
+	assert_eq!(ui.rows()[4..], shown);
+	// A mode alert replaces an error the same way: it is gone after its
+	// own 1000 ms, with most of the error's time left.
+	ui.leader('m');
+	assert_eq!(ui.rows()[5], "│                 │ move mode │");
+	ui.wait(1000);
+	assert_eq!(ui.rows(), plain);
+
+	// With `error_ms` at zero an error draws nothing.
+	let mut ui = Ui::new(31, 7, settings(0));
+	let before = ui.buffer();
+	error(&mut ui, "é.wav: bad");
+	assert_eq!(ui.buffer(), before);
+
+	// An error wider than the frame is cut at the right, and its box is as
+	// wide as the frame.
+	let mut ui = Ui::new(31, 7, settings(3000));
+	error(&mut ui, "abcdefghijklmnopqrstuvwxyz0123456789");
+	assert_eq!(
+		ui.rows()[4..],
+		[
+			"├─────────────────────────────┤",
+			"│ abcdefghijklmnopqrstuvwxyz01│",
+			"└─────────────────────────────┘",
+		]
+	);
+
+	// A frame of the minimum width, 14 columns, is one short of the resize
+	// alert, which shows cut to fit.
+	let mut ui = Ui::new(14, 5, settings(3000));
+	ui.leader('r');
+	assert_eq!(
+		ui.rows(),
+		[
+			"┌────────────┐",
+			"│now playing │",
+			"├────────────┤",
+			"│ resize mode│",
+			"└────────────┘",
+		]
+	);
+}
+
+#[test]
 fn border_and_padding() {
 	let no_alert = Alert {
 		duration_ms: 0,
@@ -1074,27 +1178,6 @@ fn now_playing() {
 	ui.draw();
 	assert_eq!(ui.rows()[3], "│|<     >      []     >|│");
 
-	// An error takes the place of the artist and the title.
-	ui.app.shared.error = Some("no sound".into());
-	ui.draw();
-	assert_eq!(
-		ui.rows(),
-		[
-			top,
-			"│no sound               │",
-			"│<< |---------------- >>│",
-			"│|<     >      []     >|│",
-			bottom,
-		]
-	);
-	// With an error and no track, no playhead and no buttons are drawn.
-	ui.app.shared.track = None;
-	ui.draw();
-	assert_eq!(
-		ui.rows(),
-		[top, "│no sound               │", blank, blank, bottom]
-	);
-
 	// Every glyph comes from the settings.
 	let [
 		previous,
@@ -1219,8 +1302,8 @@ fn playback_keys() {
 		]
 	);
 	hear(&mut ui, player::Event::Error("no sound".into()));
-	assert_eq!(ui.rows()[1], "│no sound               │");
-	// The error goes when a track starts playing, and Space then pauses.
+	assert_eq!(ui.rows()[1], "│quiet.mp3              │");
+	// An error never takes line 1. Once a track plays, Space pauses.
 	hear(&mut ui, player::Event::State(State::Playing));
 	assert_eq!(ui.rows()[1], "│quiet.mp3              │");
 	assert_eq!(ui.rows()[3], "│|<     ||     []     >|│");

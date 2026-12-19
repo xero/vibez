@@ -331,8 +331,8 @@ impl<F: Fn(Event)> Audio<F> {
 
 	/// Plays the current track from its start. A file that won't decode is
 	/// skipped the way the player was going, and a skip that runs off an end
-	/// of the queue stops the player. An error goes out after the next track
-	/// has started, so it is still up while that track plays.
+	/// of the queue stops the player. The errors go out last, after the
+	/// events of the track the skip lands on.
 	fn start(&mut self, forward: bool) {
 		let from = self.at;
 		let mut failed = vec![];

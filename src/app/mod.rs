@@ -82,9 +82,6 @@ pub struct Shared {
 	pub position: Duration,
 	/// From 0 to 1.
 	pub volume: f32,
-	/// A sound device or a file that failed. It shows until a track next
-	/// starts playing.
-	pub error: Option<String>,
 }
 
 /// Starts the player with `queue`, stopped on its first track, and runs the
@@ -182,7 +179,7 @@ impl App {
 	pub fn update(&mut self, event: Event, now: Instant) {
 		let key = match event {
 			Event::Key(key) => key,
-			Event::Player(event) => return self.hear(event),
+			Event::Player(event) => return self.hear(event, now),
 			Event::Quit => return self.apply(Action::Quit, now),
 			Event::Resize | Event::Hangup => return,
 		};
@@ -209,8 +206,9 @@ impl App {
 		}
 	}
 
-	// The one place the player's events change what the screens read.
-	fn hear(&mut self, event: player::Event) {
+	// The one place the player's events change what the screens read. An
+	// error changes none of it and goes to the alert.
+	fn hear(&mut self, event: player::Event, now: Instant) {
 		let shared = &mut self.shared;
 		match event {
 			// The tags are read when a track becomes current, and not for
@@ -219,15 +217,12 @@ impl App {
 				shared.at = at;
 				shared.track = shared.queue.get(at).map(|path| Track::read(path));
 			}
-			player::Event::State(state) => {
-				shared.state = state;
-				if state == State::Playing {
-					shared.error = None;
-				}
-			}
+			player::Event::State(state) => shared.state = state,
 			player::Event::Position(at) => shared.position = at,
 			player::Event::Volume(volume) => shared.volume = volume,
-			player::Event::Error(error) => shared.error = Some(error),
+			player::Event::Error(error) => {
+				self.shell.flash(&error, self.settings.alert.error_ms, now);
+			}
 		}
 	}
 

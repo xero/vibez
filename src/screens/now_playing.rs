@@ -31,14 +31,13 @@ pub fn key(_state: &mut State, _shared: &Shared, _key: KeyEvent) -> Vec<Action> 
 }
 
 /// xero's mockup: the artist and the title, the playhead, and the media
-/// buttons. An error takes the first line's place. With no track there is
-/// only the first line, which names the screen when there is no error.
+/// buttons. With no track there is only the first line, which names the
+/// screen.
 pub fn draw(_state: &State, shared: &Shared, cfg: &Settings, area: Rect, buf: &mut Buffer) {
 	let room = usize::from(area.width);
-	let mut lines = vec![match (&shared.error, &shared.track) {
-		(Some(error), _) => Line::from(error.as_str()),
-		(None, Some(track)) => names(track, cfg),
-		(None, None) => Line::from("now playing"),
+	let mut lines = vec![match &shared.track {
+		Some(track) => names(track, cfg),
+		None => Line::from("now playing"),
 	}];
 	if let Some(track) = &shared.track {
 		lines.push(playhead(shared, track, cfg, room).into());
