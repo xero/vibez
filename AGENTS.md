@@ -29,6 +29,7 @@ and Ubuntu. Nothing else needs an install step.
 | `cargo fmt` | format (before marking any task done) |
 | `cargo fmt --check` | format gate |
 | `cargo clippy --all-targets -- -D warnings` | lint gate |
+| `bash .github/fences.sh` | import fences, from the repo root |
 
 `cargo clippy -D warnings` looks right and is wrong. Cargo rejects the
 `-D` with "unexpected argument" and lints nothing. The lint flags go
@@ -113,9 +114,13 @@ it first.
   `Command` enum, and gets an `Event` enum back. Both are plain data.
   Only `player` imports the audio crates.
 - **Audio crate:** `rodio`, with its default decoders. Only `player`
-  imports it or a crate under it, and no other file under `src/` names
-  one, because the CI grep reads comments too.
-- **Tag crate:** `lofty`. Only `model` imports or names it.
+  imports it or a crate under it. A comment in any file may name one,
+  because the fence script skips comments.
+- **Tag crate:** `lofty`. Only `model` imports it.
+- **Signal crate:** `signal-hook`, a direct dependency on Unix targets
+  only, at the version crossterm already uses. Only `term.rs` imports
+  it. SIGTERM and SIGINT quit the way the quit key does. SIGHUP and
+  SIGQUIT keep their default action, and Windows has no signal code.
 - **One package:** one cargo package named `vibez`, with a library and a
   thin binary. No workspace.
 - **One loop:** a sync loop reads one `Event` channel. Nothing else
@@ -124,14 +129,15 @@ it first.
   the `Action` enum, and only `app` applies actions.
 - **Keymap type:** the default keymap has the type a config file fills
   later. Keys stay hardcoded for now.
-- **Import fences:** the fence rules are in `docs/ARCHITECTURE.md`. CI
-  greps them. In short: hypertile only in `shell`; audio crates only in
-  `player`; `lofty` only in `model`; no ratatui or crossterm in `cli`,
-  `model`, `player`, `main.rs`, or `lib.rs`; `player` imports no `app`,
-  `shell`, `screens`, or `config`; `config` uses only ratatui's color
-  type and crossterm's key types; `app` uses only the terminal handle
-  and crossterm's event types and draws nothing; `term.rs` uses both
-  freely.
+- **Import fences:** the fence rules are in `docs/ARCHITECTURE.md`.
+  `.github/fences.sh` greps them, and CI runs it. In short: hypertile
+  only in `shell`; audio crates only in `player`; `lofty` only in
+  `model`; `signal-hook` only in `term.rs`; no ratatui or crossterm in
+  `cli`, `model`, `player`, `main.rs`, or `lib.rs`; `player` imports no
+  `app`, `shell`, `screens`, or `config`; `config` uses only ratatui's
+  color type and crossterm's key types; `app` uses only the terminal
+  handle and crossterm's event types and draws nothing; `term.rs` uses
+  both freely.
 - **Config:** one TOML file. A missing file means defaults. An invalid
   file or an unknown key exits with an error before the terminal is
   touched. `main` loads the config before it starts the TUI or a CLI
