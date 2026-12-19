@@ -172,14 +172,22 @@ fn print(lines: impl IntoIterator<Item: Display>) -> io::Result<()> {
 
 /// Runs `op` on the playlists in the folder `dir`, and prints what it asks
 /// for. `--new` and `--add` take each PATH the way the queue does, so a
-/// folder gives the audio files under it.
-pub fn run(op: Op, paths: &[PathBuf], dir: &Path) -> Result<()> {
-	let store = Store::new(dir);
+/// folder gives the audio files under it. `library` is the `[library]`
+/// folder, where a relative entry of a playlist is looked for second, as it
+/// is in the TUI.
+pub fn run(op: Op, paths: &[PathBuf], dir: &Path, library: Option<&Path>) -> Result<()> {
+	let store = Store::new(dir).library(library);
+	// With no PATH the queue would be the library's files, and `--new` with
+	// no PATH makes an empty list.
+	let given = || match paths {
+		[] => Ok(vec![]),
+		_ => model::queue(paths, library),
+	};
 	match op {
 		Op::List => print(store.names()?)?,
 		Op::Show(name) => print(store.read(&name)?.iter().map(|path| path.display()))?,
-		Op::New(name) => store.create(&name, &model::queue(paths, None)?)?,
-		Op::Add(name) => store.add(&name, &model::queue(paths, None)?)?,
+		Op::New(name) => store.create(&name, &given()?)?,
+		Op::Add(name) => store.add(&name, &given()?)?,
 		Op::Delete(name) => store.delete(&name)?,
 	}
 	Ok(())

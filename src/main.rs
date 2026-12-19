@@ -19,15 +19,16 @@ fn run() -> anyhow::Result<()> {
 		let dir = settings.library.playlist_dir();
 		dir.context("no home folder for the playlists, so set [library] playlists")
 	};
+	let library = settings.library.path.as_deref();
 	// A playlist operation prints and exits. It takes neither the terminal
 	// nor the sound device.
 	if let Some(op) = args.op {
-		return cli::run(op, &args.paths, &dir()?);
+		return cli::run(op, &args.paths, &dir()?, library);
 	}
 	// A path or a playlist that can't be read exits here too.
 	let dir = args.playlist.is_some().then(dir).transpose()?;
 	let playlist = dir.as_deref().zip(args.playlist.as_deref());
-	let (queue, library) = model::pick(&args.paths, playlist, settings.library.path.as_deref())?;
+	let (queue, library) = model::pick(&args.paths, playlist, library)?;
 	app::run(settings, queue, library)
 }
 

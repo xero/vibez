@@ -350,3 +350,67 @@ fn playlist_flags() {
 	assert_eq!(pick(&[], None, Some(&music)).unwrap().0, [&*a, &*b]);
 	assert_eq!(pick(std::slice::from_ref(&z), None, None).unwrap().0, [&*z]);
 }
+
+#[test]
+fn locked_list() {
+	let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("locked_list");
+	let _ = fs::remove_dir_all(&dir);
+	let (lists, library) = (dir.join("lists"), dir.join("library"));
+	// The playlist holds one relative entry. Its file is under the library
+	// folder and not beside the playlist.
+	let mix = write(lists.join("mix.m3u8"), "far.mp3\n");
+	let far = write(library.join("far.mp3"), "");
+	let z = write(dir.join("z.mp3"), "");
+	// The settings file accepts the color key for a missing track. Only the
+	// second file names the library folder.
+	let bare = format!(
+		"[colors]\nlist_missing = 'red'\n\n[library]\nplaylists = '{}'\n",
+		lists.display()
+	);
+	let found = format!("{bare}path = '{}'\n", library.display());
+	let [bare, found] = [("bare.toml", bare), ("found.toml", found)]
+		.map(|(name, text)| write(dir.join(name), &text));
+	// The exit status, standard output, and standard error of one run.
+	let run = |config: &Path, args: &[&str]| {
+		let out = vibez()
+			.arg("--config")
+			.arg(config)
+			.args(args)
+			.output()
+			.unwrap();
+		let text = |bytes| String::from_utf8(bytes).unwrap();
+		(out.status.code(), text(out.stdout), text(out.stderr))
+	};
+	let line = |path: &Path| format!("{}\n", path.display());
+	let z_ = z.to_str().unwrap();
+
+	// With no library folder the entry names no file, so the list is locked.
+	// `--add` exits with status 1 and the reason, and writes nothing.
+	assert_eq!(
+		run(&bare, &["--add", "mix", z_]),
+		(
+			Some(1),
+			String::new(),
+			"vibez: mix: locked, a relative entry names no file\n".into()
+		)
+	);
+	assert_eq!(fs::read_to_string(&mix).unwrap(), "far.mp3\n");
+	// `--show` still prints the path vibez would play, which is the one
+	// beside the playlist.
+	assert_eq!(
+		run(&bare, &["--show", "mix"]),
+		(Some(0), line(&lists.join("far.mp3")), String::new())
+	);
+
+	// With the library folder named, the entry is found under it. `--show`
+	// prints that path, and `--add` lands and writes it as an absolute line.
+	assert_eq!(
+		run(&found, &["--show", "mix"]),
+		(Some(0), line(&far), String::new())
+	);
+	assert_eq!(
+		run(&found, &["--add", "mix", z_]),
+		(Some(0), String::new(), String::new())
+	);
+	assert_eq!(fs::read_to_string(&mix).unwrap(), line(&far) + &line(&z));
+}
