@@ -510,9 +510,11 @@ impl<F: Fn(Event)> Audio<F> {
 	/// sound comes back only when vibez starts again.
 	fn fall(&mut self, why: &str) {
 		let at = self.pos();
-		(self.sink, self.rig) = (None, None);
+		// The user is told first, in case the drop of the device's handle
+		// waits on the device.
 		self.emit(Event::NoDevice);
 		self.emit(Event::Error(format!("sound device: {why}, playing silent")));
+		(self.sink, self.rig) = (None, None);
 		// A stopped player has no track to carry on, and its next start
 		// makes a rodio player of its own.
 		if self.state != State::Stopped
