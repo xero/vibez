@@ -18,7 +18,9 @@ isn't built yet has no rules beyond that layout. Don't invent them.
 
 ## Build and Test
 
-Cargo fetches dependencies on its own, so there is no install step.
+Cargo fetches dependencies on its own. On Linux the audio crate needs
+the ALSA headers before it builds, which are `libasound2-dev` on Debian
+and Ubuntu. Nothing else needs an install step.
 
 | Command | Action |
 |---|---|
@@ -110,6 +112,10 @@ it first.
 - **Player boundary:** the UI holds a handle to `player/`, sends it a
   `Command` enum, and gets an `Event` enum back. Both are plain data.
   Only `player` imports the audio crates.
+- **Audio crate:** `rodio`, with its default decoders. Only `player`
+  imports it or a crate under it, and no other file under `src/` names
+  one, because the CI grep reads comments too.
+- **Tag crate:** `lofty`. Only `model` imports or names it.
 - **One package:** one cargo package named `vibez`, with a library and a
   thin binary. No workspace.
 - **One loop:** a sync loop reads one `Event` channel. Nothing else
@@ -120,10 +126,12 @@ it first.
   later. Keys stay hardcoded for now.
 - **Import fences:** the fence rules are in `docs/ARCHITECTURE.md`. CI
   greps them. In short: hypertile only in `shell`; audio crates only in
-  `player`; no ratatui or crossterm in `cli`, `model`, `player`,
-  `main.rs`, or `lib.rs`; `config` uses only ratatui's color type and
-  crossterm's key types; `app` uses only the terminal handle and
-  crossterm's event types and draws nothing; `term.rs` uses both freely.
+  `player`; `lofty` only in `model`; no ratatui or crossterm in `cli`,
+  `model`, `player`, `main.rs`, or `lib.rs`; `player` imports no `app`,
+  `shell`, `screens`, or `config`; `config` uses only ratatui's color
+  type and crossterm's key types; `app` uses only the terminal handle
+  and crossterm's event types and draws nothing; `term.rs` uses both
+  freely.
 - **Config:** one TOML file. A missing file means defaults. An invalid
   file or an unknown key exits with an error before the terminal is
   touched. `main` loads the config before it starts the TUI or a CLI
@@ -157,7 +165,8 @@ proves a behavior someone asked for, and stop there. The full suite must
 run in under one minute.
 
 UI tests draw into ratatui's `TestBackend` and never open a real
-terminal.
+terminal. No test opens a sound device or plays a sound. The player
+tests run on the player's silent output.
 
 ---
 

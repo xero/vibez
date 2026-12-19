@@ -9,7 +9,7 @@
 
 vibez plays mp3s in a terminal. It splits the screen into panes the way tmux does, and you drive it with modes the way you drive vim. Each pane shows one of five screens: now playing, track metadata, playlist browser, visualizer, and album art. Any pane can show any screen.
 
-vibez is built in slices, and only the first one exists. The panes, the modes, the mode alert, the border animation, and the settings file all work. The five screens are placeholders that show their names, and nothing plays yet.
+vibez is built in slices, and the first two exist. The panes, the modes, the mode alert, the border animation, and the settings file all work, and the now-playing screen plays your files. The other four screens are placeholders that show their names.
 
 The design and the order of the slices are in [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
 
@@ -17,13 +17,27 @@ The design and the order of the slices are in [docs/ARCHITECTURE.md](./docs/ARCH
 
 ## Getting started
 
-You need Rust 1.89 or newer. Cargo fetches everything else.
+You need Rust 1.89 or newer. Cargo fetches everything else. On Linux you also need the ALSA development files to build, which are `libasound2-dev` on Debian and Ubuntu and `alsa-lib-devel` on Fedora.
 
 ```sh
-cargo run
+cargo run -- PATH...
 ```
 
-Every command starts with the leader, `ctrl-w`. Press it, then one of these keys:
+Each `PATH` is a file or a folder of files to play. A folder is searched through its subfolders for audio files. With no `PATH`, vibez plays the folder that `path` under `[library]` names in the settings file. With neither, it starts with an empty queue. vibez starts stopped on the first track.
+
+The playback keys belong to the now-playing screen, so they work in normal mode while its pane has the focus:
+
+| Key | Action |
+|---|---|
+| `Space` | play or pause |
+| `s` | stop and go back to the start of the track |
+| `h`, `Left` | rewind 5 seconds |
+| `l`, `Right` | fast-forward 5 seconds |
+| `n`, `p` | go to the next or the previous track |
+| `+`, `=` | raise the volume by 5 percent |
+| `-` | lower the volume by 5 percent |
+
+Every other command starts with the leader, `ctrl-w`. Press it, then one of these keys:
 
 | Key | Action |
 |---|---|
