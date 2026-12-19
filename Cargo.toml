@@ -18,5 +18,8 @@ rodio = "0.23.0"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.3.18"
+
 [lints.rust]
 unsafe_code = "forbid"

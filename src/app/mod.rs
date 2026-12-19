@@ -32,6 +32,8 @@ pub enum Event {
 	/// The terminal changed size. The next draw reads the new size itself.
 	Resize,
 	Player(player::Event),
+	/// A signal asked vibez to end.
+	Quit,
 	/// The input thread stopped. The player holds a sender too, so the
 	/// channel no longer closes when that thread does.
 	Hangup,
@@ -97,6 +99,11 @@ pub fn run(settings: Settings, queue: Vec<PathBuf>) -> Result<()> {
 		let _ = events.send(Event::Player(event));
 	});
 	app.load(player, queue);
+	// From here SIGTERM and SIGINT quit through the loop. Until the device
+	// is open they keep their default action, so ctrl-c still ends a start
+	// that hangs.
+	#[cfg(unix)]
+	term::signals(tx.clone());
 	let mut terminal = term::init().context("can't take the terminal")?;
 	term::input(tx);
 	let out = app.run(&mut terminal, &rx);
@@ -176,6 +183,7 @@ impl App {
 		let key = match event {
 			Event::Key(key) => key,
 			Event::Player(event) => return self.hear(event),
+			Event::Quit => return self.apply(Action::Quit, now),
 			Event::Resize | Event::Hangup => return,
 		};
 		// Windows reports a release for every press, so only presses act.

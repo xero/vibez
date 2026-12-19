@@ -34,6 +34,29 @@ pub fn restore() {
 	ratatui::restore();
 }
 
+/// Starts the thread that turns SIGTERM and SIGINT into the quit event, so
+/// either one ends vibez the way the quit key does, with the terminal
+/// restored. SIGHUP and SIGQUIT keep their default action, because a hangup
+/// leaves no terminal to restore.
+#[cfg(unix)]
+pub fn signals(events: Sender<Event>) {
+	use signal_hook::{
+		consts::{SIGINT, SIGTERM},
+		iterator::Signals,
+	};
+	// When the signals can't be taken, both keep their default action.
+	let Ok(mut signals) = Signals::new([SIGINT, SIGTERM]) else {
+		return;
+	};
+	thread::spawn(move || {
+		for _ in signals.forever() {
+			if events.send(Event::Quit).is_err() {
+				break;
+			}
+		}
+	});
+}
+
 /// Starts the input thread, which feeds the one event channel. It stops
 /// when the loop hangs up or the terminal can't be read, and it tells the
 /// loop about the second.
