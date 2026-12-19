@@ -16,6 +16,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: toolchain
         run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt
+      - name: alsa headers
+        # The audio crate builds against ALSA on Linux and needs its
+        # development files.
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - name: import fences
         shell: bash
         # docs/ARCHITECTURE.md, Import fences. A grep can't tell a terminal
@@ -26,8 +31,19 @@ jobs:
           if grep -rn 'hypertile' src --include='*.rs' | grep -v '^src/shell/'; then
             fail "hypertile outside shell"
           fi
-          if grep -rnE '(ratatui|crossterm)::' src/cli src/main.rs src/lib.rs; then
-            fail "ratatui or crossterm in cli, main.rs, or lib.rs"
+          grep -rq 'rodio' src/player || fail "player holds no audio crate"
+          if grep -rnE 'rodio|cpal|symphonia' src --include='*.rs' | grep -v '^src/player/'; then
+            fail "an audio crate outside player"
+          fi
+          grep -rq 'lofty' src/model || fail "model holds no tag crate"
+          if grep -rn 'lofty' src --include='*.rs' | grep -v '^src/model/'; then
+            fail "lofty outside model"
+          fi
+          if grep -rnE 'crate::(app|shell|screens|config)' src/player; then
+            fail "player imports a UI module or config"
+          fi
+          if grep -rnE '(ratatui|crossterm)::' src/cli src/model src/player src/main.rs src/lib.rs; then
+            fail "ratatui or crossterm in cli, model, player, main.rs, or lib.rs"
           fi
           if grep -rn 'ratatui::' src/config | grep -v 'Color'; then
             fail "config uses more of ratatui than its color type"
