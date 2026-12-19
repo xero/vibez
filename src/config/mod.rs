@@ -69,6 +69,8 @@ pub struct Alert {
 	pub duration_ms: u32,
 	/// Flash the alert on the way back to normal mode too.
 	pub show_normal: bool,
+	/// How long a player error shows. Zero shows none.
+	pub error_ms: u32,
 }
 
 impl Default for Alert {
@@ -76,6 +78,7 @@ impl Default for Alert {
 		Self {
 			duration_ms: 1000,
 			show_normal: false,
+			error_ms: 3000,
 		}
 	}
 }
@@ -104,8 +107,8 @@ pub struct Library {
 	pub path: Option<PathBuf>,
 }
 
-/// The media glyphs. The defaults are plain ASCII, so every terminal draws
-/// each character one cell wide.
+/// The media glyphs and the marker. The defaults are plain ASCII, so every
+/// terminal draws each character one cell wide.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Symbols {
@@ -119,6 +122,9 @@ pub struct Symbols {
 	/// The playhead, and one cell of the line it moves along.
 	pub head: String,
 	pub track: String,
+	/// What line 1 of now playing starts with when there is no sound
+	/// device. An empty marker draws nothing.
+	pub silent: String,
 }
 
 impl Default for Symbols {
@@ -144,6 +150,7 @@ impl Default for Symbols {
 			next,
 			head,
 			track,
+			silent: "[no sound]".into(),
 		}
 	}
 }

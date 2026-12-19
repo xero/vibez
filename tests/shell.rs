@@ -127,6 +127,7 @@ fn quiet() -> Settings {
 	Settings {
 		alert: Alert {
 			duration_ms: 0,
+			error_ms: 0,
 			..Alert::default()
 		},
 		animation: Animation {
@@ -910,6 +911,7 @@ fn config() {
 		alert: Alert {
 			duration_ms: 1000,
 			show_normal: false,
+			error_ms: 3000,
 		},
 		animation: Animation {
 			enabled: true,
@@ -926,6 +928,7 @@ fn config() {
 			next: ">|".into(),
 			head: "|".into(),
 			track: "-".into(),
+			silent: "[no sound]".into(),
 		},
 	};
 	let missing = dir.join("missing.toml");
@@ -950,6 +953,7 @@ alert_bg = "magenta"
 [alert]
 duration_ms = 250
 show_normal = true
+error_ms = 4500
 
 [animation]
 enabled = false
@@ -972,6 +976,7 @@ interval_ms = 40
 			alert: Alert {
 				duration_ms: 250,
 				show_normal: true,
+				error_ms: 4500,
 			},
 			animation: Animation {
 				enabled: false,
@@ -988,6 +993,7 @@ interval_ms = 40
 				next: ">|".into(),
 				head: "|".into(),
 				track: "-".into(),
+				silent: "[no sound]".into(),
 			},
 		}
 	);
@@ -1115,6 +1121,7 @@ fn now_playing() {
 				next,
 				head,
 				track,
+				silent: String::new(),
 			},
 			..quiet()
 		},
@@ -1256,6 +1263,7 @@ fn media_config() {
 		glyphs(&defaults.symbols),
 		["|<", "<<", ">", "||", "[]", ">>", ">|", "|", "-"]
 	);
+	assert_eq!(defaults.symbols.silent, "[no sound]");
 
 	// A file sets each one.
 	let file = dir.join("settings.toml");
@@ -1279,6 +1287,7 @@ forward = "f"
 next = "g"
 head = "h"
 track = "i"
+silent = "j"
 "##,
 	)
 	.unwrap();
@@ -1292,11 +1301,13 @@ track = "i"
 		glyphs(&set.symbols),
 		["a", "b", "c", "d", "e", "f", "g", "h", "i"]
 	);
+	assert_eq!(set.symbols.silent, "j");
 
 	// An unknown key under either new table is still an error.
 	for (text, key) in [
 		("[symbols]\npawse = \"x\"\n", "pawse"),
 		("[library]\npaths = \"/music\"\n", "paths"),
+		("[alert]\nerror_sec = 3\n", "error_sec"),
 	] {
 		fs::write(&file, text).unwrap();
 		let error = config::read(&file, true).unwrap_err().to_string();
