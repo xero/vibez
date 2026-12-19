@@ -22,6 +22,8 @@ use lofty::{
 	tag::{Accessor, Tag},
 };
 
+use playlist::Store;
+
 /// The extensions a folder search takes, compared without case. They are
 /// the names the audio crate's default decoders give their formats, less
 /// the names for video (`m4v`, `mov`, `ogv`, `ogx`, `ogm`) and for codecs
@@ -143,4 +145,18 @@ pub fn queue(paths: &[PathBuf], library: Option<&Path>) -> Result<Vec<PathBuf>> 
 		}
 	}
 	Ok(queue)
+}
+
+/// The queue vibez starts with. `playlist` is the playlist folder and the
+/// name `--playlist` gave, and that playlist's entries are the queue, in the
+/// file's order. With no playlist, `queue` picks from the other two.
+pub fn pick(
+	paths: &[PathBuf],
+	playlist: Option<(&Path, &str)>,
+	library: Option<&Path>,
+) -> Result<Vec<PathBuf>> {
+	match playlist {
+		Some((dir, name)) => Store::new(dir).read(name),
+		None => queue(paths, library),
+	}
 }

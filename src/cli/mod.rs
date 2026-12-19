@@ -6,9 +6,15 @@
 //    \  __// |    /  \      /_       :       ___:
 //     \//     \\_/    \____// \\_____X0____//
 
-use std::path::PathBuf;
+use std::{
+	io::{self, Write},
+	path::{Path, PathBuf},
+};
 
-use clap::{Arg, ArgAction, Command, value_parser};
+use anyhow::Result;
+use clap::{Arg, ArgAction, ArgGroup, Command, value_parser};
+
+use crate::model::{self, playlist::Store};
 
 // AGENTS.md, Authoritative Sources: this line replaces the copyright and
 // license lines of GNU Coding Standards §4.8.1, --version. A macro holds it
@@ -23,10 +29,25 @@ macro_rules! license {
 // of the first line. clap prints the command's name before this text.
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\n", license!());
 
+/// A playlist operation that runs without the TUI. Each one but `List`
+/// holds the playlist's name.
+pub enum Op {
+	List,
+	Show(String),
+	New(String),
+	Add(String),
+	Delete(String),
+}
+
 pub struct Args {
 	pub config: Option<PathBuf>,
-	/// The files and folders to play, in the order given.
+	/// The files and folders to play or to put in a playlist, in the order
+	/// given.
 	pub paths: Vec<PathBuf>,
+	/// The operation to run in place of the TUI.
+	pub op: Option<Op>,
+	/// The playlist the TUI starts with as its queue.
+	pub playlist: Option<String>,
 }
 
 // help2man manual, chapter 3, --help Recommendations. The synopsis holds
@@ -42,9 +63,15 @@ Play mp3s in a terminal.
 Each PATH is a file or a folder of files to play.
 
 Options:
-  -c, --config=FILE  read settings from FILE
-  -h, --help         display this help and exit
-  -V, --version      output version information and exit
+  -a, --add=NAME       add each PATH to the end of playlist NAME and exit
+  -c, --config=FILE    read settings from FILE
+  -d, --delete=NAME    delete playlist NAME and exit
+  -l, --list           list the playlists and exit
+  -n, --new=NAME       make playlist NAME from each PATH and exit
+  -p, --playlist=NAME  start with playlist NAME as the queue
+  -s, --show=NAME      list the tracks of playlist NAME and exit
+  -h, --help           display this help and exit
+  -V, --version        output version information and exit
 
 Report bugs to: https://github.com/xero/vibez/security/advisories
 vibez home page: <https://github.com/xero/vibez>
@@ -53,6 +80,11 @@ vibez home page: <https://github.com/xero/vibez>
 ",
 		license!()
 	)
+}
+
+// A playlist flag that takes the playlist's name.
+fn named(id: &'static str, short: char) -> Arg {
+	Arg::new(id).short(short).long(id).value_name("NAME")
 }
 
 pub fn command(argv0: &str) -> Command {
@@ -68,6 +100,22 @@ pub fn command(argv0: &str) -> Command {
 				.long("config")
 				.value_name("FILE")
 				.value_parser(value_parser!(PathBuf)),
+		)
+		.arg(
+			Arg::new("list")
+				.short('l')
+				.long("list")
+				.action(ArgAction::SetTrue)
+				.conflicts_with("paths"),
+		)
+		.arg(named("show", 's').conflicts_with("paths"))
+		.arg(named("new", 'n'))
+		.arg(named("add", 'a').requires("paths"))
+		.arg(named("delete", 'd').conflicts_with("paths"))
+		.arg(named("playlist", 'p').conflicts_with("paths"))
+		// One playlist flag to a run. A second one is a usage error.
+		.group(
+			ArgGroup::new("playlists").args(["list", "show", "new", "add", "delete", "playlist"]),
 		)
 		.arg(
 			Arg::new("help")
@@ -92,8 +140,42 @@ pub fn command(argv0: &str) -> Command {
 pub fn parse() -> Args {
 	let argv0 = std::env::args_os().next().unwrap_or_default();
 	let mut found = command(&argv0.to_string_lossy()).get_matches();
+	let op = found
+		.remove_one("show")
+		.map(Op::Show)
+		.or_else(|| found.remove_one("new").map(Op::New))
+		.or_else(|| found.remove_one("add").map(Op::Add))
+		.or_else(|| found.remove_one("delete").map(Op::Delete))
+		.or_else(|| found.get_flag("list").then_some(Op::List));
 	Args {
 		config: found.remove_one("config"),
 		paths: found.remove_many("paths").into_iter().flatten().collect(),
+		op,
+		playlist: found.remove_one("playlist"),
 	}
+}
+
+/// Runs `op` on the playlists in the folder `dir`, and prints what it asks
+/// for. `--new` and `--add` take each PATH the way the queue does, so a
+/// folder gives the audio files under it.
+pub fn run(op: Op, paths: &[PathBuf], dir: &Path) -> Result<()> {
+	let store = Store::new(dir);
+	// `println!` panics when the reader of a pipe has gone, and this doesn't.
+	let mut out = io::stdout().lock();
+	match op {
+		Op::List => {
+			for name in store.names()? {
+				writeln!(out, "{name}")?;
+			}
+		}
+		Op::Show(name) => {
+			for path in store.read(&name)? {
+				writeln!(out, "{}", path.display())?;
+			}
+		}
+		Op::New(name) => store.create(&name, &model::queue(paths, None)?)?,
+		Op::Add(name) => store.add(&name, &model::queue(paths, None)?)?,
+		Op::Delete(name) => store.delete(&name)?,
+	}
+	Ok(())
 }

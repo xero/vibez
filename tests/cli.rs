@@ -102,9 +102,15 @@ Play mp3s in a terminal.
 Each PATH is a file or a folder of files to play.
 
 Options:
-  -c, --config=FILE  read settings from FILE
-  -h, --help         display this help and exit
-  -V, --version      output version information and exit
+  -a, --add=NAME       add each PATH to the end of playlist NAME and exit
+  -c, --config=FILE    read settings from FILE
+  -d, --delete=NAME    delete playlist NAME and exit
+  -l, --list           list the playlists and exit
+  -n, --new=NAME       make playlist NAME from each PATH and exit
+  -p, --playlist=NAME  start with playlist NAME as the queue
+  -s, --show=NAME      list the tracks of playlist NAME and exit
+  -h, --help           display this help and exit
+  -V, --version        output version information and exit
 
 Report bugs to: https://github.com/xero/vibez/security/advisories
 vibez home page: <https://github.com/xero/vibez>
@@ -178,4 +184,160 @@ fn paths() {
 		&format!("[library]\npath = '{}'\n", library.display()),
 	);
 	fails(vibez().arg("--config").arg(&file), &library, &[]);
+}
+
+#[test]
+fn playlist_flags() {
+	let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("playlist_flags");
+	let _ = fs::remove_dir_all(&dir);
+	// Every run but one names this playlist folder in its settings. Nothing
+	// has made the folder yet.
+	let lists = dir.join("lists");
+	let config = write(
+		dir.join("settings.toml"),
+		&format!("[library]\nplaylists = '{}'\n", lists.display()),
+	);
+	let music = dir.join("music");
+	let [a, b, z] = [music.join("a.mp3"), music.join("b.mp3"), dir.join("z.mp3")];
+	for file in [&a, &b, &z] {
+		write(file.clone(), "");
+	}
+	let missing = dir.join("missing.mp3");
+	let arg = |path: &Path| path.to_str().unwrap().to_owned();
+	let (a_, b_, z_, music_, missing_) = (arg(&a), arg(&b), arg(&z), arg(&music), arg(&missing));
+	// A file outside the folder stands in for what a name must never reach.
+	let outside = write(dir.join("out.m3u8"), "kept\n");
+
+	// The exit status, standard output, and standard error of one run.
+	let run = |args: &[&str]| {
+		let out = vibez()
+			.arg("--config")
+			.arg(&config)
+			.args(args)
+			.output()
+			.unwrap();
+		let text = |bytes| String::from_utf8(bytes).unwrap();
+		(out.status.code(), text(out.stdout), text(out.stderr))
+	};
+	let ok = |args: &[&str], stdout: &str| {
+		let (code, out, err) = run(args);
+		assert_eq!((code, &*out, &*err), (Some(0), stdout, ""), "{args:?}");
+	};
+	// A failed run prints nothing to standard output. Status 1 is vibez's
+	// own error, and status 2 is a usage error in clap's own text.
+	let fails = |args: &[&str], status: i32| {
+		let (code, out, err) = run(args);
+		assert_eq!((code, &*out), (Some(status), ""), "{args:?}: {err}");
+		let start = if status == 1 { "vibez: " } else { "error: " };
+		assert!(err.starts_with(start), "{args:?}: {err}");
+	};
+	let lines = |paths: &[&Path]| -> String {
+		paths
+			.iter()
+			.map(|path| format!("{}\n", path.display()))
+			.collect()
+	};
+	// The files in the playlist folder with their text, and the file
+	// outside it.
+	let state = || {
+		let mut files: Vec<_> = fs::read_dir(&lists)
+			.unwrap()
+			.map(|entry| entry.unwrap().path())
+			.map(|path| (path.clone(), fs::read_to_string(path).unwrap()))
+			.collect();
+		files.sort();
+		(files, fs::read_to_string(&outside).unwrap())
+	};
+
+	// With no folder there are no playlists, and listing them makes none.
+	ok(&["--list"], "");
+	assert!(!lists.exists());
+
+	// `--new` makes the list from each PATH, and a folder gives the audio
+	// files under it. With no PATH the list is empty.
+	ok(&["--new", "mix", &z_, &music_], "");
+	ok(&["-n", "empty"], "");
+	assert_eq!(
+		state().0,
+		[
+			(lists.join("empty.m3u8"), String::new()),
+			(lists.join("mix.m3u8"), lines(&[&z, &a, &b])),
+		]
+	);
+	ok(&["--list"], "empty\nmix\n");
+	ok(&["-l"], "empty\nmix\n");
+	ok(&["--show", "mix"], &lines(&[&z, &a, &b]));
+	ok(&["-s", "empty"], "");
+
+	// `--add` puts each PATH at the end, and `--delete` doesn't ask.
+	ok(&["--add=mix", &a_], "");
+	ok(&["-a", "empty", &b_, &z_], "");
+	ok(&["--show=mix"], &lines(&[&z, &a, &b, &a]));
+	ok(&["-s", "empty"], &lines(&[&b, &z]));
+	ok(&["--delete", "empty"], "");
+	ok(&["-n", "gone"], "");
+	ok(&["-d", "gone"], "");
+	ok(&["--list"], "mix\n");
+
+	// From here no run changes a file.
+	let before = state();
+
+	// A missing playlist, a name that exists, a refused name, and a PATH
+	// that can't be read. `--playlist` fails before the terminal is taken.
+	for args in [
+		&["--show", "nope"][..],
+		&["--add", "nope", &z_],
+		&["--delete", "nope"],
+		&["--playlist", "nope"],
+		&["--new", "mix", &z_],
+		&["--new", "../out", &z_],
+		&["--show", "../out"],
+		&["--delete", "../out"],
+		&["--new", ""],
+		&["--new", "fresh", &missing_],
+		&["--add", "mix", &missing_],
+	] {
+		fails(args, 1);
+	}
+
+	// Two of the six flags together, `--add` with no PATH, and a PATH given
+	// to a flag that takes none.
+	for args in [
+		&["--list", "--show", "mix"][..],
+		&["--new", "fresh", "--add", "mix", &z_],
+		&["--delete", "mix", "--playlist", "mix"],
+		&["--add", "mix"],
+		&["--list", &z_],
+		&["--show", "mix", &z_],
+		&["--delete", "mix", &z_],
+		&["--playlist", "mix", &z_],
+	] {
+		fails(args, 2);
+	}
+	assert_eq!(state(), before);
+
+	// With no `[library] playlists` key, the folder is `vibez/playlists` in
+	// the data folder.
+	let data = dir.join("data");
+	write(data.join("vibez").join("playlists").join("found.m3u8"), "");
+	let mut cmd = vibez();
+	#[cfg(not(windows))]
+	cmd.env("XDG_DATA_HOME", &data)
+		.env("XDG_CONFIG_HOME", dir.join("xdg"));
+	#[cfg(windows)]
+	cmd.env("APPDATA", &data);
+	let out = cmd.arg("--list").output().unwrap();
+	assert!(out.status.success() && out.stderr.is_empty());
+	assert_eq!(String::from_utf8(out.stdout).unwrap(), "found\n");
+
+	// The queue for `--playlist NAME` is the playlist's entries, in the
+	// file's order. With no playlist the paths and the library folder pick
+	// it, as before.
+	let pick = vibez::model::pick;
+	assert_eq!(
+		pick(&[], Some((&lists, "mix")), Some(&music)).unwrap(),
+		[&*z, &*a, &*b, &*a]
+	);
+	assert_eq!(pick(&[], None, Some(&music)).unwrap(), [&*a, &*b]);
+	assert_eq!(pick(std::slice::from_ref(&z), None, None).unwrap(), [&*z]);
 }
