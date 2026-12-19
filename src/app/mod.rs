@@ -229,7 +229,11 @@ impl App {
 	pub fn scan(&mut self, library: Option<Vec<PathBuf>>, now: Instant) -> Vec<PathBuf> {
 		let shared = &mut self.shared;
 		shared.library = library;
-		self.store = self.settings.library.playlist_dir().map(Store::new);
+		// Every read of a playlist goes through this store, so each one looks
+		// for a relative entry under the library folder too.
+		let library = &self.settings.library;
+		let store = |dir| Store::new(dir).library(library.path.as_deref());
+		self.store = library.playlist_dir().map(store);
 		if let Some(store) = &self.store {
 			match store.names() {
 				Ok(names) => {
@@ -390,9 +394,10 @@ impl App {
 			}
 			// The list is read again first. It can have changed outside vibez
 			// since the start, and a save of the list as it was read then
-			// would drop that change.
+			// would drop that change. A locked list is refused here, before
+			// anything is written.
 			Edit::Track(name, change) => {
-				let mut tracks = store.read(&name)?;
+				let mut tracks = store.unlocked(&name)?;
 				landed = match change {
 					Change::Add(track) => {
 						tracks.push(track);
