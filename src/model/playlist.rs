@@ -53,7 +53,8 @@ pub fn read(file: &Path) -> Result<Vec<PathBuf>> {
 // The plain form mpd and cmus write: one absolute path to a line, `\n` line
 // ends, and no `#EXTM3U` or `#EXTINF` line. The text goes to a new file that
 // is renamed over the old one, so a failed write leaves the old list as it
-// was. The first write makes the folder.
+// was. The first write makes the folder. A playlist that is a link is written
+// through it, so the new file replaces the one the link names.
 fn write(file: &Path, entries: &[PathBuf]) -> Result<()> {
 	let mut text = String::new();
 	for entry in entries {
@@ -68,11 +69,12 @@ fn write(file: &Path, entries: &[PathBuf]) -> Result<()> {
 			_ => bail!("{}: a playlist can't hold this path", full.display()),
 		}
 	}
-	let tmp = file.with_extension(format!("{EXTENSION}.tmp"));
+	let real = fs::canonicalize(file).unwrap_or_else(|_| file.into());
+	let tmp = real.with_extension(format!("{EXTENSION}.tmp"));
 	file.parent()
 		.map_or(Ok(()), fs::create_dir_all)
 		.and_then(|()| fs::write(&tmp, text))
-		.and_then(|()| fs::rename(&tmp, file))
+		.and_then(|()| fs::rename(&tmp, &real))
 		.inspect_err(|_| {
 			let _ = fs::remove_file(&tmp);
 		})
@@ -121,8 +123,9 @@ impl Store {
 		Self { dir: dir.into() }
 	}
 
-	// Every operation goes through here, so no name reaches outside the
-	// folder.
+	// Every operation goes through here, so a name is always a file in the
+	// folder itself. A link there can name a file outside it, and a save
+	// follows the link.
 	fn file(&self, name: &str) -> Result<PathBuf> {
 		check(name)?;
 		Ok(self.dir.join(format!("{name}.{EXTENSION}")))

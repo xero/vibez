@@ -330,4 +330,24 @@ fn playlist_edges() {
 	store.rename("mix", "Mix").unwrap();
 	assert_eq!(store.names().unwrap(), ["Mix"]);
 	assert_eq!(store.read("Mix").unwrap(), one);
+
+	#[cfg(unix)]
+	{
+		// A playlist that is a link is saved through the link. The link stays
+		// a link, and the file it names holds the new list.
+		let (real, link) = (dir.join("real.m3u8"), lists.join("link.m3u8"));
+		fs::write(&real, "").unwrap();
+		std::os::unix::fs::symlink(&real, &link).unwrap();
+		store.save("link", &one).unwrap();
+		assert!(link.is_symlink());
+		let text = format!("{}\n", one[0].display());
+		assert_eq!(fs::read_to_string(&real).unwrap(), text);
+		// A link is a name of its own, even when it names another playlist's
+		// file, so a rename onto that playlist is still refused.
+		fs::remove_file(&link).unwrap();
+		std::os::unix::fs::symlink(lists.join("Mix.m3u8"), &link).unwrap();
+		let before = tree(&dir);
+		assert!(store.rename("link", "Mix").is_err());
+		assert_eq!(tree(&dir), before);
+	}
 }
