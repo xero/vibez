@@ -1,7 +1,7 @@
 # Architecture
 
 > [!NOTE]
-> The layout of vibez: the package and its modules, the rules that bind them, and the slices that add to them. No code exists yet. This doc describes the agreed design, and the code will follow it.
+> The layout of vibez: the package and its modules, the rules that bind them, and the slices that add to them. Slice 1, the pane shell, is built. For the later slices this doc describes the agreed design, and the code will follow it.
 
 ---
 

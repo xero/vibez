@@ -128,9 +128,11 @@ it first.
   file or an unknown key exits with an error before the terminal is
   touched. `main` loads the config before it starts the TUI or a CLI
   command.
-- **Config path:** `$XDG_CONFIG_HOME/vibez/settings.toml`, falling back
-  to `~/.config/vibez/` on macOS and Linux, and `%APPDATA%\vibez\` on
-  Windows. Never `~/Library` on macOS.
+- **Config path:** on macOS and Linux,
+  `$XDG_CONFIG_HOME/vibez/settings.toml`, falling back to
+  `~/.config/vibez/settings.toml`. Never `~/Library` on macOS. On
+  Windows, `%APPDATA%\vibez\settings.toml`, and `XDG_CONFIG_HOME` is
+  not read there.
 - **CI:** `.github/workflows/ci.yml` runs the gates and the tests on
   macOS, Linux, and Windows. A change that only works on one of them
   is not done.
