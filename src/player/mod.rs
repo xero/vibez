@@ -92,23 +92,29 @@ pub enum Event {
 	/// From 0 to 1.
 	Volume(f32),
 	/// A file that won't play, a seek that failed, a sound device that
-	/// can't be opened, or an error an open device reports.
+	/// can't be opened, is lost, or has stalled, or an error an open device
+	/// reports. The same error of a device comes at most once in five
+	/// seconds, and a change of the default output is no error.
 	Error(String),
-	/// The sound device can't be opened, so the player runs with no sound.
-	/// It comes once, at the start, before the error that says why.
+	/// The player has no sound device and runs with no sound. The device
+	/// can't be opened, or it was lost or stalled while the player ran. It
+	/// comes at most once, at the start or when the device goes, before the
+	/// error that says why.
 	NoDevice,
 }
 
 /// Where the sound goes.
 pub enum Output {
 	/// The default sound device. When it can't be opened the player reports
-	/// that and runs as `Silent`.
+	/// that and runs as `Silent`. It does the same when the open device is
+	/// lost or stalls, and then the sound stays off until vibez starts again.
 	Default,
 	/// Nowhere. A thread pulls the audio at the speed a device would, so
 	/// the position and the end of a track come when they would with sound.
 	Silent,
 	/// `Silent` with the switches of a `Rig`, so a test can stall the output
-	/// or raise a device's error with no device.
+	/// or raise a device's error with no device. The player takes it for a
+	/// device, and gives it up for a plain `Silent` as it does a real one.
 	Rigged(Rig),
 }
 
@@ -160,7 +166,7 @@ pub enum Fault {
 
 enum Msg {
 	Command(Command),
-	/// The track that was the `n`th to start has run out.
+	/// The track on the `n`th rodio player to play one has run out.
 	Ended(u64),
 	/// The open sound device reported an error of this kind, with this text.
 	Device(CpalErrorKind, String),
@@ -172,7 +178,9 @@ enum Msg {
 /// runs on that thread, once for each event. The call returns when the
 /// output is open, so anything the driver prints while the device opens
 /// comes before the caller takes the terminal. An error the open device
-/// reports later is an `Event::Error`.
+/// reports later is an `Event::Error`, unless it only says that the default
+/// output changed. A device that is lost or stalls sends `Event::NoDevice`
+/// first.
 pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<Command> {
 	let (commands, from_ui) = mpsc::channel();
 	let (tx, rx) = mpsc::channel();
