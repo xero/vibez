@@ -120,12 +120,15 @@ impl Shell {
 
 	/// Shows `text` in the alert for `ms`, in place of the alert that is up.
 	/// There is no queue. An alert of zero length never shows, so it
-	/// replaces nothing.
+	/// replaces nothing. A control character, which a file's name can hold,
+	/// has no glyph and throws the box's width off, so each one becomes a
+	/// space.
 	pub fn flash(&mut self, text: &str, ms: u32, now: Instant) {
 		if ms > 0 {
+			let text = text.replace(char::is_control, " ");
 			self.alert = now
 				.checked_add(Duration::from_millis(ms.into()))
-				.map(|end| (text.into(), end));
+				.map(|end| (text, end));
 		}
 	}
 

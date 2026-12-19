@@ -856,6 +856,19 @@ fn error_alert() {
 			"└────────────┘",
 		]
 	);
+
+	// A control character in an error, as a file's name can hold one, shows
+	// as a space. The box is as wide as the text it shows.
+	let mut ui = Ui::new(31, 7, settings(3000));
+	error(&mut ui, "a\tb\u{1b}c\nd: bad");
+	assert_eq!(
+		ui.rows()[4..],
+		[
+			"│              ┌──────────────┤",
+			"│              │ a b c d: bad │",
+			"└──────────────┴──────────────┘",
+		]
+	);
 }
 
 #[test]
