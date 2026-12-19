@@ -340,11 +340,15 @@ impl App {
 	fn hear(&mut self, event: player::Event, now: Instant) {
 		let shared = &mut self.shared;
 		match event {
-			// The tags are read when a track becomes current, and not for
-			// every file in the queue at the start.
+			// The tags come from the cache when the worker has read them. A
+			// track from outside the lists is read here, when it becomes
+			// current, and not with every file in the queue at the start.
 			player::Event::Track(at) => {
 				shared.at = at;
-				shared.track = shared.queue.get(at).map(|path| Track::read(path));
+				shared.track = shared.queue.get(at).map(|path| {
+					let cached = shared.tags.get(path).cloned();
+					cached.unwrap_or_else(|| Track::read(path))
+				});
 			}
 			player::Event::State(state) => shared.state = state,
 			player::Event::Position(at) => shared.position = at,

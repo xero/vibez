@@ -2192,4 +2192,17 @@ fn browser_faults() {
 	assert_eq!(ui.rows()[1], row("name: mix▏"));
 	ui.code(KeyCode::Enter);
 	assert_eq!(ui.rows(), top);
+
+	// The current track's tags come from the cache once the worker has read
+	// them. No file is there to read, so only the cache holds this title.
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![a.clone()]);
+	tags(&mut ui, &a, "jane doe", "converge");
+	ui.app
+		.update(Event::Player(player::Event::Track(0)), ui.now);
+	let track = ui.app.shared.track.as_ref().unwrap();
+	assert_eq!(
+		(track.title.as_str(), track.artist.as_deref()),
+		("jane doe", Some("converge"))
+	);
 }
