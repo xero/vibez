@@ -206,7 +206,7 @@ fn controls() {
 		}
 		assert_eq!(next(&events), Event::State(state));
 		assert_eq!(next(&events), Event::Position(Duration::ZERO));
-		assert!(matches!(next(&events), Event::Error(e) if e.contains("bad.m4a")));
+		assert!(matches!(next(&events), Event::Error(e) if e.starts_with("bad.m4a")));
 	};
 	track(0);
 	for _ in 0..3 {

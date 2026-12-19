@@ -212,9 +212,13 @@ fn drain(mut out: SourcesQueueOutput) {
 	}
 }
 
+// An error starts with the file's name and leaves its folders out, so the
+// reason survives when the alert cuts the text.
 fn decode(path: &Path) -> Result<Decoder<BufReader<File>>, String> {
-	let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-	Decoder::try_from(file).map_err(|e| format!("{}: {e}", path.display()))
+	let name = path.file_name().unwrap_or(path.as_os_str());
+	let name = name.to_string_lossy();
+	let file = File::open(path).map_err(|e| format!("{name}: {e}"))?;
+	Decoder::try_from(file).map_err(|e| format!("{name}: {e}"))
 }
 
 struct Audio<F> {
