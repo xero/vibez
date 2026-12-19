@@ -14,13 +14,18 @@ use std::{
 
 const BIN: &str = env!("CARGO_BIN_EXE_vibez");
 
-/// The built binary, cut off from the settings of whoever runs the suite.
+/// The built binary, cut off from the settings and the playlists of whoever
+/// runs the suite. Removing `HOME` or `APPDATA` isn't enough, because the
+/// real folder then comes from the user's record, or on Windows from the
+/// system. So both name a folder that no test writes into.
 fn vibez() -> Command {
+	let nobody = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nobody");
 	let mut cmd = Command::new(BIN);
 	cmd.stdin(Stdio::null())
 		.env_remove("XDG_CONFIG_HOME")
-		.env_remove("HOME")
-		.env_remove("APPDATA");
+		.env_remove("XDG_DATA_HOME")
+		.env("HOME", &nobody)
+		.env("APPDATA", &nobody);
 	cmd
 }
 
