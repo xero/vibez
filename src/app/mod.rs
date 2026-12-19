@@ -34,7 +34,7 @@ pub enum Event {
 	/// The terminal changed size. The next draw reads the new size itself.
 	Resize,
 	Player(player::Event),
-	/// The tag worker read one file in a list.
+	/// The tag worker read one file.
 	Tags(Track),
 	/// A signal asked vibez to end.
 	Quit,
@@ -176,10 +176,14 @@ pub fn run(settings: Settings, queue: Vec<PathBuf>, library: Option<Vec<PathBuf>
 	});
 	app.load(player, queue);
 	// The lists' tags are read off the loop's thread, one file at a time, so
-	// a long list never holds a frame up.
+	// a long list never holds a frame up. The worker reads the lists as they
+	// are at the start, and then each path `app` sends it, for as long as
+	// `app` holds the sender.
+	let (paths, later) = mpsc::channel();
+	app.tag(paths);
 	let tags = tx.clone();
 	thread::spawn(move || {
-		for path in listed {
+		for path in listed.into_iter().chain(later) {
 			if tags.send(Event::Tags(Track::read(&path))).is_err() {
 				break;
 			}
@@ -207,6 +211,9 @@ pub struct App {
 	store: Option<Store>,
 	/// The sender of the player's commands. There is none until `load`.
 	player: Option<Sender<Command>>,
+	/// The sender of the paths the tag worker reads. There is none until
+	/// `tag`.
+	worker: Option<Sender<PathBuf>>,
 	quit: bool,
 }
 
@@ -219,6 +226,7 @@ impl App {
 			keymap: Keymap::default(),
 			store: None,
 			player: None,
+			worker: None,
 			quit: false,
 		}
 	}
@@ -262,6 +270,12 @@ impl App {
 		self.player = Some(player);
 		self.shared.queue = queue.clone();
 		self.send(Command::Load(queue));
+	}
+
+	/// Takes the sender of the paths the tag worker reads. A test holds the
+	/// other end and reads what `app` sent.
+	pub fn tag(&mut self, worker: Sender<PathBuf>) {
+		self.worker = Some(worker);
 	}
 
 	// A player that is gone has nobody to tell, so a failed send is dropped.
@@ -319,7 +333,16 @@ impl App {
 			Event::Key(key) => key,
 			Event::Player(event) => return self.hear(event, now),
 			Event::Tags(track) => {
-				self.shared.tags.insert(track.path.clone(), track);
+				let shared = &mut self.shared;
+				// The current track is a copy of the cached tags, so an answer
+				// for it replaces the copy too. A file retagged while vibez runs
+				// then shows its new tags in now playing as well as in its row.
+				if let Some(current) = &mut shared.track
+					&& current.path == track.path
+				{
+					*current = track.clone();
+				}
+				shared.tags.insert(track.path.clone(), track);
 				return;
 			}
 			Event::Quit => return self.apply(Action::Quit, now),
@@ -345,14 +368,19 @@ impl App {
 		let shared = &mut self.shared;
 		match event {
 			// The tags come from the cache when the worker has read them. A
-			// track from outside the lists is read here, when it becomes
-			// current, and not with every file in the queue at the start.
+			// track the cache lacks is read here, when it becomes current, and
+			// not with every file in the queue at the start. Either way the
+			// worker reads the file again, because the cached tags can be older
+			// than the file, and its answer replaces them.
 			player::Event::Track(at) => {
 				shared.at = at;
 				shared.track = shared.queue.get(at).map(|path| {
 					let cached = shared.tags.get(path).cloned();
 					cached.unwrap_or_else(|| Track::read(path))
 				});
+				if let (Some(worker), Some(path)) = (&self.worker, shared.queue.get(at)) {
+					let _ = worker.send(path.clone());
+				}
 			}
 			player::Event::State(state) => shared.state = state,
 			player::Event::Position(at) => shared.position = at,
@@ -381,15 +409,27 @@ impl App {
 		let store = self.store.as_ref();
 		let store =
 			store.context("no home folder for the playlists, so set [library] playlists")?;
-		let lists = &mut self.shared.playlists;
+		let (lists, tags) = (&mut self.shared.playlists, &self.shared.tags);
 		// The file holds every path made absolute. The shared data takes a
 		// written list back from its file, so the next change's path matches.
 		let written = |name: &str, tracks| store.read(name).unwrap_or(tracks);
+		// The worker read the lists as they were at the start. A track that
+		// came into one since has no tags yet, so the worker gets its path.
+		let late = |tracks: &[PathBuf]| {
+			let Some(worker) = &self.worker else { return };
+			let mut seen = HashSet::new();
+			let lacking = tracks.iter().filter(|path| !tags.contains_key(*path));
+			for path in lacking.filter(|path| seen.insert(*path)) {
+				let _ = worker.send(path.clone());
+			}
+		};
 		let mut landed = true;
 		match edit {
 			Edit::New(name, tracks) => {
 				store.create(&name, &tracks)?;
-				let tracks = Ok(written(&name, tracks));
+				let tracks = written(&name, tracks);
+				late(&tracks);
+				let tracks = Ok(tracks);
 				lists.push(Playlist { name, tracks });
 			}
 			// The list is read again first. It can have changed outside vibez
@@ -419,6 +459,7 @@ impl App {
 					store.save(&name, &tracks)?;
 					tracks = written(&name, tracks);
 				}
+				late(&tracks);
 				if let Some(list) = lists.iter_mut().find(|list| list.name == name) {
 					list.tracks = Ok(tracks);
 				}

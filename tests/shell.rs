@@ -2223,3 +2223,62 @@ fn browser_faults() {
 		("jane doe", Some("converge"))
 	);
 }
+
+#[test]
+fn tag_refresh() {
+	let (music, lists) = folders("tag_refresh", &[("mix", &["a.mp3"])]);
+	let [a, b, c] = ["a.mp3", "b.mp3", "c.mp3"].map(|name| music.join(name));
+	let line = |path: &Path| format!("{}\n", path.display());
+	let file = lists.join("mix.m3u8");
+	let mut ui = Ui::new(
+		25,
+		5,
+		Settings {
+			library: config::Library {
+				path: None,
+				playlists: Some(lists),
+			},
+			..quiet()
+		},
+	);
+	assert_eq!(ui.app.scan(None, ui.now), [&*a]);
+	// The test holds the far end of the tag worker's channel, and reads the
+	// paths `app` sent it.
+	let (worker, asked) = mpsc::channel();
+	ui.app.tag(worker);
+	let asked = || asked.try_iter().collect::<Vec<PathBuf>>();
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![a.clone(), b.clone()]);
+	tags(&mut ui, &a, "jane doe", "converge");
+	assert!(asked().is_empty());
+
+	// When the player names a track, now playing takes the cached tags at
+	// once, and the worker is asked to read the file again.
+	ui.app
+		.update(Event::Player(player::Event::Track(0)), ui.now);
+	ui.draw();
+	assert_eq!(ui.rows()[1], "│converge jane doe      │");
+	assert_eq!(asked(), [&*a]);
+	// The worker's answer for the current track replaces what now playing
+	// shows. An answer for another track doesn't.
+	tags(&mut ui, &a, "fault lines", "converge");
+	assert_eq!(ui.rows()[1], "│converge fault lines   │");
+	tags(&mut ui, &b, "dark horse", "converge");
+	assert_eq!(ui.rows()[1], "│converge fault lines   │");
+	assert!(asked().is_empty());
+
+	// A track that came into a list behind vibez has no tags. A change to
+	// that list reads the file again, and the worker gets each path the
+	// cache lacks and none that it holds.
+	fs::write(&file, line(&a) + &line(&c)).unwrap();
+	ui.leader('n');
+	ui.leader('n');
+	ui.code(KeyCode::Enter);
+	ui.key('a');
+	ui.code(KeyCode::Enter);
+	assert_eq!(
+		fs::read_to_string(&file).unwrap(),
+		line(&a) + &line(&c) + &line(&a)
+	);
+	assert_eq!(asked(), [c]);
+}
