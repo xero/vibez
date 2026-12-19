@@ -142,6 +142,11 @@ impl Rows<'_> {
 	// the row's text, in any letter case. That text is a list's name, or a
 	// track's title, artist, and file name.
 	fn shown(&self, shared: &Shared, find: &str) -> Vec<usize> {
+		// A find with no word hides nothing, and every frame asks. So a long
+		// list is spared the text of each of its rows.
+		if find.trim().is_empty() {
+			return (0..self.len()).collect();
+		}
 		let find = find.to_lowercase();
 		let text = |i: usize| match self {
 			Rows::Lists(lists) => lists[i].0.unwrap_or(LIBRARY).to_lowercase(),

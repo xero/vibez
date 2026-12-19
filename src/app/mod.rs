@@ -289,7 +289,7 @@ impl App {
 			})?;
 			// Sleep until the frame changes on its own. With nothing pending
 			// that is forever, so an idle vibez does no work.
-			let event = match self.shell.deadline(&self.settings, now) {
+			let mut event = match self.shell.deadline(&self.settings, now) {
 				Some(at) => match events.recv_timeout(at.saturating_duration_since(Instant::now()))
 				{
 					Ok(event) => Some(event),
@@ -298,10 +298,17 @@ impl App {
 				},
 				None => Some(events.recv().context(GONE)?),
 			};
-			match event {
-				Some(Event::Hangup) => bail!(GONE),
-				Some(event) => self.update(event, Instant::now()),
-				None => {}
+			// The tag worker sends an event for each file in the lists. One
+			// frame covers every tag that is waiting, so a key never waits
+			// behind a frame for each of them. Any other event still gets a
+			// frame of its own.
+			while let Some(next) = event {
+				if matches!(next, Event::Hangup) {
+					bail!(GONE);
+				}
+				let tags = matches!(next, Event::Tags(_));
+				self.update(next, Instant::now());
+				event = tags.then(|| events.try_recv().ok()).flatten();
 			}
 		}
 		Ok(())
