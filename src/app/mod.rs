@@ -434,8 +434,9 @@ impl App {
 		// The file holds every path made absolute. The shared data takes a
 		// written list back from its file, so the next change's path matches.
 		let written = |name: &str, tracks| store.read(name).unwrap_or(tracks);
-		// The worker read the lists as they were at the start. A track that
-		// came into one since has no tags yet, so the worker gets its path.
+		// The worker read the lists as they were at the start, and it reads a
+		// list's rows again at each open. A track that came into a list any
+		// other way has no tags yet, so the worker gets its path.
 		let late = |tracks: &[PathBuf]| {
 			let Some(worker) = &self.worker else { return };
 			let mut seen = HashSet::new();
@@ -468,7 +469,7 @@ impl App {
 				});
 			}
 			// The list is read again first. It can have changed outside vibez
-			// since the start, and a save of the list as it was read then
+			// since its last read, and a save of the list as it was read then
 			// would drop that change. A locked list is refused here, before
 			// anything is written.
 			Edit::Track(name, change) => {

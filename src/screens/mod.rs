@@ -91,9 +91,10 @@ impl View {
 		self.screen == Screen::Playlists && self.playlists.typing()
 	}
 
-	/// Tells this pane's browser that a playlist changed. `asked` marks the
-	/// pane that asked for the change. A pane showing another screen is told
-	/// too, because it gets its place back when it returns to the browser.
+	/// Tells this pane's browser that a playlist changed, or that `app` read
+	/// one again. `asked` marks the pane that asked for a change. A pane
+	/// showing another screen is told too, because it gets its place back
+	/// when it returns to the browser.
 	pub fn changed(&mut self, shared: &Shared, asked: bool) {
 		playlists::changed(&mut self.playlists, shared, asked);
 	}
