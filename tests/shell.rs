@@ -2047,6 +2047,27 @@ fn browser_edit() {
 	let one = [row("┃ ▶ library · 2", "┃ a.mp3"), row("┃ ▶ max · 1", "")];
 	assert_eq!(tracks(&ui), one);
 
+	// A change is made in the list as its file holds it now. Here a track
+	// is added behind vibez, as `--add` does it, and the next change keeps
+	// that track. Both panes then show the file's list.
+	fs::write(path("max"), line(&a) + &line(&b)).unwrap();
+	ui.key('d');
+	assert_eq!(file("max"), Some(line(&b)));
+	let other = [row("┃ ▶ library · 2", "┃ b.mp3"), row("┃ ▶ max · 1", "")];
+	assert_eq!(tracks(&ui), other);
+	// When the row no longer holds the track the browser showed there,
+	// nothing is written. The alert says the list changed, and both panes
+	// show the file's list.
+	fs::write(path("max"), line(&a) + &line(&b)).unwrap();
+	ui.key('d');
+	assert!(ui.rows()[7].contains("the list changed outside vibez"));
+	assert_eq!(file("max"), Some(line(&a) + &line(&b)));
+	assert_eq!(tracks(&ui), max(2, "┃ a.mp3", "┃ b.mp3"));
+	ui.wait(3000);
+	ui.key('j');
+	ui.key('d');
+	assert_eq!((file("max"), tracks(&ui)), (Some(line(&a)), one.clone()));
+
 	// A write that fails raises the error alert and changes nothing. Here
 	// the file went away behind vibez.
 	fs::remove_file(path("max")).unwrap();

@@ -106,15 +106,29 @@ pub enum Browse {
 	MoveUp,
 }
 
-/// One change to a playlist. A playlist's tracks change as a whole, so one
-/// track added, removed, or moved is a save of the new list.
+/// One change to a playlist.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
 	New(String, Vec<PathBuf>),
-	Save(String, Vec<PathBuf>),
+	/// One track of this playlist added, removed, or moved.
+	Track(String, Change),
 	/// From the first name to the second.
 	Rename(String, String),
 	Delete(String),
+}
+
+/// One change to a playlist's tracks. `App` makes it in the list as the file
+/// holds it now, which can be newer than the list the browser showed. So a
+/// change to a row carries the path the browser showed there, and it lands
+/// only while the file's row still holds that path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+	/// Put this track at the end.
+	Add(PathBuf),
+	/// Take out the track at this row.
+	Remove(usize, PathBuf),
+	/// Trade the track at the first row with the one at the second.
+	Move(usize, usize, PathBuf),
 }
 
 /// One playlist as the browser lists it. A file that can't be read keeps its
@@ -348,20 +362,51 @@ impl App {
 	}
 
 	// Writes one change to the playlist folder and then makes the same change
-	// in the shared data. A write that fails changes nothing.
-	fn edit(&mut self, edit: Edit) -> Result<()> {
+	// in the shared data. A write that fails changes nothing. The answer is
+	// whether the change landed. It doesn't when a playlist's file no longer
+	// holds the track the change names. Nothing is written then, and the
+	// shared data takes the list as the file has it.
+	fn edit(&mut self, edit: Edit) -> Result<bool> {
 		let store = self.store.as_ref();
 		let store =
 			store.context("no home folder for the playlists, so set [library] playlists")?;
 		let lists = &mut self.shared.playlists;
+		// The file holds every path made absolute. The shared data takes a
+		// written list back from its file, so the next change's path matches.
+		let written = |name: &str, tracks| store.read(name).unwrap_or(tracks);
+		let mut landed = true;
 		match edit {
 			Edit::New(name, tracks) => {
 				store.create(&name, &tracks)?;
-				let tracks = Ok(tracks);
+				let tracks = Ok(written(&name, tracks));
 				lists.push(Playlist { name, tracks });
 			}
-			Edit::Save(name, tracks) => {
-				store.save(&name, &tracks)?;
+			// The list is read again first. It can have changed outside vibez
+			// since the start, and a save of the list as it was read then
+			// would drop that change.
+			Edit::Track(name, change) => {
+				let mut tracks = store.read(&name)?;
+				landed = match change {
+					Change::Add(track) => {
+						tracks.push(track);
+						true
+					}
+					Change::Remove(at, track) if tracks.get(at) == Some(&track) => {
+						tracks.remove(at);
+						true
+					}
+					Change::Move(from, to, track)
+						if tracks.get(from) == Some(&track) && to < tracks.len() =>
+					{
+						tracks.swap(from, to);
+						true
+					}
+					_ => false,
+				};
+				if landed {
+					store.save(&name, &tracks)?;
+					tracks = written(&name, tracks);
+				}
 				if let Some(list) = lists.iter_mut().find(|list| list.name == name) {
 					list.tracks = Ok(tracks);
 				}
@@ -378,7 +423,7 @@ impl App {
 			}
 		}
 		lists.sort_by(|a, b| a.name.cmp(&b.name));
-		Ok(())
+		Ok(landed)
 	}
 
 	fn apply(&mut self, action: Action, now: Instant) {
@@ -417,11 +462,15 @@ impl App {
 			}
 			Action::List(edit) => match self.edit(edit) {
 				// Every pane's browser follows the change, and the one that
-				// asked for it learns that it landed.
-				Ok(()) => {
+				// asked for it learns that it landed. A list that changed
+				// outside vibez is followed too.
+				Ok(landed) => {
 					let shared = &self.shared;
-					let follow = |view: &mut View, asked| view.changed(shared, asked);
+					let follow = |view: &mut View, asked| view.changed(shared, asked && landed);
 					self.shell.panes.each_mut(follow);
+					if !landed {
+						self.alert("the list changed outside vibez, so try that again", now);
+					}
 				}
 				Err(e) => self.alert(&format!("{e:#}"), now),
 			},

@@ -23,7 +23,7 @@ use ratatui::{
 };
 
 use crate::{
-	app::{Action, Browse, Edit, Shared},
+	app::{Action, Browse, Change, Edit, Shared},
 	config::Settings,
 	player,
 };
@@ -287,9 +287,9 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 		(Browse::Open, Rows::Lists(lists), Some(i)) => match (lists[i], &page.kind) {
 			((_, Err(why)), _) => asked.push(Action::Alert(why.into())),
 			// The pick page lists only playlists, so the row has a name.
-			((Some(name), Ok(tracks)), Kind::Pick(track)) => {
-				let all = tracks.iter().chain([track]).cloned().collect();
-				asked.push(Action::List(Edit::Save(name.into(), all)));
+			((Some(name), Ok(_)), Kind::Pick(track)) => {
+				let add = Change::Add(track.clone());
+				asked.push(Action::List(Edit::Track(name.into(), add)));
 				state.over.pop();
 			}
 			((name, Ok(_)), _) => {
@@ -317,23 +317,23 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 		}
 		(Browse::Delete | Browse::MoveDown | Browse::MoveUp, Rows::Tracks(tracks), Some(i)) => {
 			if let Kind::Tracks(Some(name)) = &page.kind {
-				let mut all = tracks.to_vec();
 				let moved = match key {
-					Browse::Delete => {
-						all.remove(i);
-						Some(i)
-					}
+					Browse::Delete => Some(i),
 					// A find hides rows, so there is no next row to trade
 					// places with while one is on.
 					_ if !page.find.is_empty() => None,
-					Browse::MoveDown => Some(i + 1).filter(|to| *to < all.len()),
+					Browse::MoveDown => Some(i + 1).filter(|to| *to < tracks.len()),
 					_ => i.checked_sub(1),
 				};
 				if let Some(to) = moved {
-					if key != Browse::Delete {
-						all.swap(i, to);
-					}
-					asked.push(Action::List(Edit::Save(name.clone(), all)));
+					// The change names the track as well as its row, and
+					// `app` makes it in the list as the file holds it now.
+					let track = tracks[i].clone();
+					let change = match key {
+						Browse::Delete => Change::Remove(i, track),
+						_ => Change::Move(i, to, track),
+					};
+					asked.push(Action::List(Edit::Track(name.clone(), change)));
 					// The cursor follows a moved track.
 					page.cursor = to;
 				}
