@@ -1167,7 +1167,7 @@ fn now_playing() {
 	let blank = "│                       │";
 	let bottom = "└───────────────────────┘";
 
-	// With no track and no error the pane holds the placeholder.
+	// With no track the pane holds the placeholder.
 	assert_eq!(
 		ui.rows(),
 		[top, "│now playing            │", blank, blank, bottom]
@@ -1483,7 +1483,7 @@ silent = "j"
 	);
 	assert_eq!(set.symbols.silent, "j");
 
-	// An unknown key under either new table is still an error.
+	// An unknown key under each of these tables is still an error.
 	for (text, key) in [
 		("[symbols]\npawse = \"x\"\n", "pawse"),
 		("[library]\npaths = \"/music\"\n", "paths"),
