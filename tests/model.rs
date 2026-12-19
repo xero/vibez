@@ -98,4 +98,24 @@ fn search() {
 	let missing = paths(&["music/b.mp3", "music/nope.mp3"]);
 	let error = format!("{:#}", model::queue(&missing, None).unwrap_err());
 	assert!(error.contains(&missing[1].display().to_string()), "{error}");
+
+	// A subfolder that can't be read is skipped, and the search goes on. The
+	// folder the search was given still fails with an error that names it.
+	// File modes are Unix's, and root reads past them, so this part needs
+	// Unix and a user who isn't root.
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		let locked = music.join("a/locked");
+		fs::create_dir(&locked).unwrap();
+		let mode = |mode| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+		mode(0o000);
+		let (around, into) = (model::search(&music), model::search(&locked));
+		// The mode goes back before anything can fail, so the next run can
+		// clear the folder.
+		mode(0o755);
+		assert_eq!(around.unwrap(), found);
+		let error = format!("{:#}", into.unwrap_err());
+		assert!(error.contains(&locked.display().to_string()), "{error}");
+	}
 }

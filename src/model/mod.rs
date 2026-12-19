@@ -80,28 +80,32 @@ pub fn picture(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// Every file under `dir`, subfolders included, whose extension is in
-/// `EXTENSIONS`, sorted by path.
+/// `EXTENSIONS`, sorted by path. The search fails only when `dir` itself
+/// can't be read.
 pub fn search(dir: &Path) -> Result<Vec<PathBuf>> {
+	let entries = fs::read_dir(dir).with_context(|| dir.display().to_string())?;
 	let mut found = vec![];
-	walk(dir, &mut found)?;
+	walk(entries, &mut found);
 	found.sort();
 	Ok(found)
 }
 
-fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
-	let named = || dir.display().to_string();
-	for entry in fs::read_dir(dir).with_context(named)? {
-		let entry = entry.with_context(named)?;
+// A subfolder or an entry that can't be read is skipped. The user named the
+// folder above it, and one locked folder under that shouldn't cost every
+// file beside it.
+fn walk(entries: fs::ReadDir, found: &mut Vec<PathBuf>) {
+	for entry in entries.flatten() {
 		let path = entry.path();
 		// A link to a folder isn't followed, so a loop of links can't hang
 		// the search. A link to a file is.
-		if entry.file_type().with_context(named)?.is_dir() {
-			walk(&path, found)?;
+		if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+			if let Ok(entries) = fs::read_dir(&path) {
+				walk(entries, found);
+			}
 		} else if path.is_file() && audio(&path) {
 			found.push(path);
 		}
 	}
-	Ok(())
 }
 
 fn audio(path: &Path) -> bool {
