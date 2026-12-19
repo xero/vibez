@@ -2282,3 +2282,154 @@ fn tag_refresh() {
 	);
 	assert_eq!(asked(), [c]);
 }
+
+#[test]
+fn browser_missing() {
+	let (music, lists) = folders("browser_missing", &[("mix", &["a.mp3", "gone.mp3"])]);
+	let [a, gone] = ["a.mp3", "gone.mp3"].map(|name| music.join(name));
+	fs::write(&a, "").unwrap();
+	// The one entry of `far` is relative, and its file is under the library
+	// folder only. `stuck` holds a relative entry that names no file.
+	let path = |name: &str| lists.join(format!("{name}.m3u8"));
+	let file = |name: &str| fs::read_to_string(path(name)).ok();
+	fs::write(path("far"), "a.mp3\n").unwrap();
+	let stuck = format!("{}\nnowhere.mp3\n", a.display());
+	fs::write(path("stuck"), &stuck).unwrap();
+	let colors = Colors {
+		list_selected_bg: Color::Blue,
+		list_muted: Color::Yellow,
+		list_missing: Color::Red,
+		..Colors::default()
+	};
+	let (mut ui, _) = browsing(
+		61,
+		9,
+		Settings {
+			colors,
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			library: config::Library {
+				path: Some(music.clone()),
+				playlists: Some(lists.clone()),
+			},
+			..quiet()
+		},
+	);
+	let (player, sent) = mpsc::channel();
+	ui.app.load(player, vec![]);
+	let sent = || sent.try_iter().collect::<Vec<_>>();
+	assert_eq!(sent(), [Command::Load(vec![])]);
+	let row = |text: &str| format!("│{text:59}│");
+	let cell = |ui: &Ui, x: u16, y: u16| {
+		let buf = ui.buffer();
+		(buf[(x, y)].fg, buf[(x, y)].modifier)
+	};
+	let plain = Modifier::empty();
+	assert_eq!(
+		ui.rows()[1..7],
+		[
+			"playlists · 4",
+			"",
+			"┃ ▶ library · 1",
+			"┃ ▶ far · 1",
+			"┃ ▶ mix · 2",
+			"┃ ▶ stuck · 2",
+		]
+		.map(row)
+	);
+
+	// The entry of `far` was found under the library folder, so the list
+	// holds that path. The list isn't locked, and a change to it lands.
+	let far = &ui.app.shared.playlists[0];
+	assert_eq!((&*far.name, &far.tracks), ("far", &Ok(vec![a.clone()])));
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[1..4], ["‹ far  Esc", "", "┃ a.mp3"].map(row));
+	ui.key('d');
+	assert_eq!(file("far").as_deref(), Some(""));
+	assert_eq!(ui.rows()[3..8], ["(empty)", "", "", "", ""].map(row));
+
+	// A track is muted until the worker says its file is missing. From then
+	// on its label has the missing color, and a track with a file stays as
+	// it was.
+	let heard = |ui: &mut Ui, path: &Path, missing| {
+		let track = Track {
+			path: path.into(),
+			title: path.file_name().unwrap().to_string_lossy().into(),
+			missing,
+			..Track::default()
+		};
+		ui.app.update(Event::Tags(track), ui.now);
+		ui.draw();
+	};
+	ui.code(KeyCode::Esc);
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	let mix = ["‹ mix  Esc", "", "┃ a.mp3", "┃ gone.mp3"].map(row);
+	assert_eq!(ui.rows()[1..5], mix);
+	assert_eq!(cell(&ui, 3, 4), (Color::Yellow, plain));
+	heard(&mut ui, &a, false);
+	heard(&mut ui, &gone, true);
+	assert_eq!(ui.rows()[1..5], mix);
+	assert_eq!(cell(&ui, 3, 3), (Color::Reset, Modifier::BOLD));
+	for x in 3..=10 {
+		assert_eq!(cell(&ui, x, 4), (Color::Red, plain), "label cell {x}");
+	}
+	// A selected row keeps the selection's background. A missing track's
+	// label has the missing color there too, and isn't bold.
+	ui.key('j');
+	assert_eq!(cell(&ui, 3, 3), (Color::Yellow, plain));
+	for x in 3..=10 {
+		assert_eq!(cell(&ui, x, 4), (Color::Red, plain), "label cell {x}");
+		assert_eq!(ui.bg(x, 4), Color::Blue, "selected cell {x}");
+	}
+	// Enter on it still hands the player the list. The player skips the file
+	// and says why.
+	ui.code(KeyCode::Enter);
+	assert_eq!(
+		sent(),
+		[Command::Load(vec![a.clone(), gone]), Command::Jump(1)]
+	);
+
+	// `stuck` is locked. A remove, a reorder, and an add each write nothing,
+	// and the alert gives the reason.
+	ui.code(KeyCode::Esc);
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	let tracks = ["‹ stuck  Esc", "", "┃ a.mp3", "┃ nowhere.mp3"].map(row);
+	assert_eq!(ui.rows()[1..5], tracks);
+	let refused = |ui: &mut Ui| {
+		let alert = &ui.rows()[7];
+		assert!(
+			alert.contains("stuck: locked, a relative entry names no file"),
+			"{alert}"
+		);
+		assert_eq!(file("stuck").as_deref(), Some(&*stuck));
+		ui.wait(3000);
+		assert_eq!(ui.rows()[7], row(""));
+	};
+	ui.key('d');
+	refused(&mut ui);
+	ui.press(KeyCode::Char('J'), KeyModifiers::SHIFT);
+	refused(&mut ui);
+	assert_eq!(ui.rows()[1..5], tracks);
+	ui.key('a');
+	ui.key('j');
+	ui.key('j');
+	assert_eq!(ui.rows()[1], row("‹ add to  Esc"));
+	assert_eq!(ui.rows()[5], row("┃ ▶ stuck · 2"));
+	ui.code(KeyCode::Enter);
+	refused(&mut ui);
+	assert_eq!(ui.rows()[1], row("‹ add to  Esc"));
+
+	// A rename rewrites no entry, so it still lands.
+	ui.code(KeyCode::Esc);
+	ui.code(KeyCode::Esc);
+	ui.key('r');
+	ui.key('x');
+	ui.code(KeyCode::Enter);
+	assert_eq!((file("stuck"), file("stuckx")), (None, Some(stuck)));
+	assert_eq!(ui.rows()[6], row("┃ ▶ stuckx · 2"));
+}

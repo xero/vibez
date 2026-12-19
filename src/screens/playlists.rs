@@ -178,12 +178,12 @@ impl Rows<'_> {
 	) -> Line<'_> {
 		let (sym, colors) = (&cfg.symbols, &cfg.colors);
 		let muted = Style::new().fg(colors.list_muted);
-		let (marker, label, subtitle) = match self {
+		let (marker, label, subtitle, missing) = match self {
 			Rows::Lists(lists) => {
 				let (name, tracks) = lists[i];
 				let marker = Span::styled(sym.list.clone(), Style::new().fg(colors.list_bar));
 				let count = tracks.ok().map(|tracks| tracks.len().to_string());
-				(Some(marker), name.unwrap_or(LIBRARY).into(), count)
+				(Some(marker), name.unwrap_or(LIBRARY).into(), count, false)
 			}
 			Rows::Tracks(tracks) => {
 				let (title, artist) = names(shared, &tracks[i]);
@@ -193,13 +193,21 @@ impl Rows<'_> {
 					_ => Style::new().dim(),
 				};
 				let marker = current.then(|| Span::styled(sym.playing.clone(), style));
-				(marker, title, artist.map(String::from))
+				// The worker says whether the file is there, so a row is grey
+				// only once its tags arrive.
+				let missing = shared.tags.get(&tracks[i]).is_some_and(|t| t.missing);
+				(marker, title, artist.map(String::from), missing)
 			}
 		};
-		// The selected row's text is bold in the terminal's own color.
+		// The selected row's text is bold in the terminal's own color. A track
+		// whose file is missing has its own color on either row, and no bold.
 		let (bar, text) = match selected {
 			true => (colors.list_bar_selected, Style::new().bold()),
 			false => (colors.list_bar, muted),
+		};
+		let text = match missing {
+			true => Style::new().fg(colors.list_missing),
+			false => text,
 		};
 		let mut max = max.saturating_sub(width(&sym.bar) + 1);
 		let mut spans = vec![Span::styled(sym.bar.clone(), Style::new().fg(bar))];
