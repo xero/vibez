@@ -96,8 +96,10 @@ fn help_and_version() {
 	// The synopsis holds the path the binary was run by.
 	let help = format!(
 		"\
-Usage: {BIN} [OPTION]...
+Usage: {BIN} [OPTION]... [PATH]...
 Play mp3s in a terminal.
+
+Each PATH is a file or a folder of files to play.
 
 Options:
   -c, --config=FILE  read settings from FILE
@@ -128,7 +130,10 @@ Licensed MIT . MMXXVI . xero harrison . https://x-e.ro
 
 	// The help text is written by hand, so every option clap parses must
 	// have its row there.
-	for arg in vibez::cli::command(BIN).get_arguments() {
+	for arg in vibez::cli::command(BIN)
+		.get_arguments()
+		.filter(|arg| !arg.is_positional())
+	{
 		let (short, long) = (arg.get_short().unwrap(), arg.get_long().unwrap());
 		let mut row = format!("\n  -{short}, --{long}");
 		if arg.get_action().takes_values() {

@@ -8,12 +8,14 @@
 
 use std::process::ExitCode;
 
-use vibez::{app, cli, config};
+use vibez::{app, cli, config, model};
 
 fn run() -> anyhow::Result<()> {
 	let args = cli::parse();
 	// The config loads first, so a bad file exits before the terminal is taken.
 	let settings = config::load(args.config.as_deref())?;
+	// A path that can't be read exits here too.
+	model::queue(&args.paths, settings.library.path.as_deref())?;
 	app::run(settings)
 }
 

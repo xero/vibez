@@ -25,6 +25,8 @@ const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\n", license!());
 
 pub struct Args {
 	pub config: Option<PathBuf>,
+	/// The files and folders to play, in the order given.
+	pub paths: Vec<PathBuf>,
 }
 
 // help2man manual, chapter 3, --help Recommendations. The synopsis holds
@@ -34,8 +36,10 @@ pub struct Args {
 fn help(argv0: &str) -> String {
 	format!(
 		"\
-Usage: {argv0} [OPTION]...
+Usage: {argv0} [OPTION]... [PATH]...
 Play mp3s in a terminal.
+
+Each PATH is a file or a folder of files to play.
 
 Options:
   -c, --config=FILE  read settings from FILE
@@ -54,7 +58,7 @@ vibez home page: <https://github.com/xero/vibez>
 pub fn command(argv0: &str) -> Command {
 	Command::new("vibez")
 		.version(VERSION)
-		.override_usage(format!("{argv0} [OPTION]..."))
+		.override_usage(format!("{argv0} [OPTION]... [PATH]..."))
 		.override_help(help(argv0))
 		.disable_help_flag(true)
 		.disable_version_flag(true)
@@ -77,6 +81,12 @@ pub fn command(argv0: &str) -> Command {
 				.long("version")
 				.action(ArgAction::Version),
 		)
+		.arg(
+			Arg::new("paths")
+				.value_name("PATH")
+				.action(ArgAction::Append)
+				.value_parser(value_parser!(PathBuf)),
+		)
 }
 
 pub fn parse() -> Args {
@@ -84,5 +94,6 @@ pub fn parse() -> Args {
 	let mut found = command(&argv0.to_string_lossy()).get_matches();
 	Args {
 		config: found.remove_one("config"),
+		paths: found.remove_many("paths").into_iter().flatten().collect(),
 	}
 }
