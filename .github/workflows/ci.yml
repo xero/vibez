@@ -23,34 +23,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - name: import fences
         shell: bash
-        # docs/ARCHITECTURE.md, Import fences. A grep can't tell a terminal
-        # handle from a widget, so the fences on app are checked by reading.
-        run: |
-          fail() { echo "import fence broken: $1"; exit 1; }
-          grep -rq 'hypertile' src/shell || fail "shell holds no hypertile wrapper"
-          if grep -rn 'hypertile' src --include='*.rs' | grep -v '^src/shell/'; then
-            fail "hypertile outside shell"
-          fi
-          grep -rq 'rodio' src/player || fail "player holds no audio crate"
-          if grep -rnE 'rodio|cpal|symphonia' src --include='*.rs' | grep -v '^src/player/'; then
-            fail "an audio crate outside player"
-          fi
-          grep -rq 'lofty' src/model || fail "model holds no tag crate"
-          if grep -rn 'lofty' src --include='*.rs' | grep -v '^src/model/'; then
-            fail "lofty outside model"
-          fi
-          if grep -rnE 'crate::(app|shell|screens|config)' src/player; then
-            fail "player imports a UI module or config"
-          fi
-          if grep -rnE '(ratatui|crossterm)::' src/cli src/model src/player src/main.rs src/lib.rs; then
-            fail "ratatui or crossterm in cli, model, player, main.rs, or lib.rs"
-          fi
-          if grep -rn 'ratatui::' src/config | grep -v 'Color'; then
-            fail "config uses more of ratatui than its color type"
-          fi
-          if grep -rn 'crossterm::' src/config | grep -v 'Key'; then
-            fail "config uses more of crossterm than its key types"
-          fi
+        # docs/ARCHITECTURE.md, Import fences. The script runs from a checkout
+        # too, before a push.
+        run: bash .github/fences.sh
       - name: format
         run: cargo fmt --check
       - name: lint
