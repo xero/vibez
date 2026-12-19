@@ -2590,12 +2590,14 @@ fn browser_refresh() {
 
 	// The file turns up under the library folder behind vibez. Opening the
 	// list again reads its file again, so the row holds the path under the
-	// library folder, and that is the path the worker gets.
+	// library folder, the copy's lock lifts with it, and that is the path the
+	// worker gets.
 	fs::write(&far, "").unwrap();
 	ui.code(KeyCode::Esc);
 	ui.code(KeyCode::Enter);
 	assert_eq!(ui.rows()[1..5], tracks);
 	assert_eq!(stuck(&ui), Ok(vec![a.clone(), far.clone()]));
+	assert!(!ui.app.shared.playlists[2].locked);
 	assert_eq!(asked(), [a.clone(), far.clone()]);
 	// The row goes into another list under that path, which names a file.
 	ui.key('j');
