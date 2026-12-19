@@ -24,6 +24,10 @@ const RESERVED: [&str; 28] = [
 	"LPT9", "LPT¹", "LPT²", "LPT³",
 ];
 
+// Why a locked playlist is refused. The text follows the playlist's name, or
+// the file's name when the playlist is a PATH.
+pub(super) const LOCKED: &str = "locked, a relative entry names no file";
+
 /// A playlist file is a PATH that ends in `.m3u8` or `.m3u`, in any letter
 /// case.
 pub fn is_file(path: &Path) -> bool {
@@ -218,7 +222,7 @@ impl Store {
 	/// the cause survives when the alert cuts it.
 	pub fn unlocked(&self, name: &str) -> Result<Vec<PathBuf>> {
 		let (entries, locked) = load(&self.found(name)?, self.library.as_deref())?;
-		ensure!(!locked, "{name}: locked, a relative entry names no file");
+		ensure!(!locked, "{name}: {LOCKED}");
 		Ok(entries)
 	}
 

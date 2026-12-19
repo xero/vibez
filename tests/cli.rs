@@ -413,4 +413,31 @@ fn locked_list() {
 		(Some(0), String::new(), String::new())
 	);
 	assert_eq!(fs::read_to_string(&mix).unwrap(), line(&far) + &line(&z));
+
+	// A playlist file given as a PATH is locked the same way. Its one entry
+	// names no file beside it or under the library folder. `--new` and `--add`
+	// refuse the whole run with the file's name, though `z` came first: no
+	// list is made, and `mix` keeps its bytes.
+	let fav = write(dir.join("mpd").join("fav.m3u"), "artist/song.mp3\n");
+	let fav_ = fav.to_str().unwrap();
+	for args in [["--new", "fresh", z_, fav_], ["--add", "mix", z_, fav_]] {
+		assert_eq!(
+			run(&found, &args),
+			(
+				Some(1),
+				String::new(),
+				"vibez: fav.m3u: locked, a relative entry names no file\n".into()
+			)
+		);
+	}
+	assert!(!lists.join("fresh.m3u8").exists());
+	assert_eq!(fs::read_to_string(&mix).unwrap(), line(&far) + &line(&z));
+
+	// `--new` with no PATH makes an empty list, and never takes the library
+	// folder's files.
+	assert_eq!(
+		run(&found, &["--new", "empty"]),
+		(Some(0), String::new(), String::new())
+	);
+	assert_eq!(fs::read_to_string(lists.join("empty.m3u8")).unwrap(), "");
 }

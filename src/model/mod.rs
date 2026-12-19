@@ -15,7 +15,7 @@ use std::{
 	time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use lofty::{
 	file::{AudioFile, TaggedFile, TaggedFileExt},
 	probe::Probe,
@@ -139,6 +139,21 @@ fn audio(path: &Path) -> bool {
 /// relative entry with no file beside the playlist is looked for under
 /// `library`.
 pub fn queue(paths: &[PathBuf], library: Option<&Path>) -> Result<Vec<PathBuf>> {
+	taken(paths, library, false)
+}
+
+/// The paths `--new` and `--add` write to a playlist. They are the queue's
+/// paths, unless a playlist file among them is locked. Its unfound entries
+/// would go into the other list as absolute paths that name nothing, so that
+/// file is refused, and every path given with it. The reason starts with the
+/// file's name and not its path, as a locked playlist's does.
+pub fn unlocked(paths: &[PathBuf], library: Option<&Path>) -> Result<Vec<PathBuf>> {
+	taken(paths, library, true)
+}
+
+// The paths `queue` and `unlocked` both give. `strict` refuses a locked
+// playlist file.
+fn taken(paths: &[PathBuf], library: Option<&Path>, strict: bool) -> Result<Vec<PathBuf>> {
 	let roots: Vec<&Path> = match paths {
 		[] => library.into_iter().collect(),
 		_ => paths.iter().map(PathBuf::as_path).collect(),
@@ -152,7 +167,11 @@ pub fn queue(paths: &[PathBuf], library: Option<&Path>) -> Result<Vec<PathBuf>> 
 		if is_dir {
 			queue.extend(search(root)?);
 		} else if playlist::is_file(root) {
-			queue.extend(playlist::load(root, library)?.0);
+			let (entries, locked) = playlist::load(root, library)?;
+			let name = root.file_name().unwrap_or(root.as_os_str());
+			let name = name.to_string_lossy();
+			ensure!(!(strict && locked), "{name}: {}", playlist::LOCKED);
+			queue.extend(entries);
 		} else {
 			queue.push(root.clone());
 		}
