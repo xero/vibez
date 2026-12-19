@@ -48,6 +48,10 @@ pub enum Command {
 	/// load the track, stopped. Both do nothing at the queue's ends.
 	Next,
 	Previous,
+	/// Makes the track at this place in the queue the current one and plays
+	/// it from its start, whatever the state was. A place past the end of
+	/// the queue does nothing.
+	Jump(usize),
 	VolumeUp,
 	VolumeDown,
 }
@@ -309,6 +313,7 @@ impl<F: Fn(Event)> Audio<F> {
 			Command::Stop => self.halt(),
 			Command::Rewind | Command::Forward => self.seek(command == Command::Forward),
 			Command::Next | Command::Previous => self.step(command == Command::Next),
+			Command::Jump(to) => self.jump(to),
 			Command::VolumeUp => self.turn(self.volume.saturating_add(VOLUME_STEP).min(100)),
 			Command::VolumeDown => self.turn(self.volume.saturating_sub(VOLUME_STEP)),
 		}
@@ -420,6 +425,21 @@ impl<F: Fn(Event)> Audio<F> {
 		if playing {
 			self.start(forward);
 		}
+	}
+
+	/// The events are the track, the state, and the track's start, in that
+	/// order, from any state. A paused or playing track is cut off with no
+	/// stop event of its own.
+	fn jump(&mut self, to: usize) {
+		if to >= self.queue.len() {
+			return;
+		}
+		if self.state != State::Stopped {
+			self.rodio.stop();
+		}
+		self.at = to;
+		self.emit(Event::Track(to));
+		self.start(true);
 	}
 
 	// The audio crate seeks to an absolute position and holds a seek past

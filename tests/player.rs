@@ -270,3 +270,59 @@ fn track_end() {
 	assert_eq!(next(&events), Event::Position(Duration::ZERO));
 	quiet(&events);
 }
+
+#[test]
+fn jump() {
+	let dir = common::tmp("jump");
+	// The last file is short, so its end comes inside the test.
+	let queue: Vec<_> = [("a.wav", 2_000), ("b.wav", 2_000), ("c.wav", 300)]
+		.map(|(name, ms)| wav(dir.join(name), ms))
+		.into();
+	let (player, events) = silent();
+	let send = |command| player.send(command).unwrap();
+	assert_eq!(next(&events), Event::Volume(1.0));
+	send(Command::Load(queue));
+	assert_eq!(next(&events), Event::Track(0));
+	// What follows the place a jump names: the state and the track's start.
+	let started = || {
+		assert_eq!(next(&events), Event::State(State::Playing));
+		assert_eq!(next(&events), Event::Position(Duration::ZERO));
+	};
+
+	// A place past the end sends nothing, so the next event belongs to the
+	// command after.
+	send(Command::Jump(3));
+	send(Command::VolumeDown);
+	assert!(matches!(next(&events), Event::Volume(_)));
+
+	// A jump from stopped plays the track it names.
+	send(Command::Jump(1));
+	assert_eq!(next(&events), Event::Track(1));
+	started();
+	assert!(wait(&events, position) > Duration::ZERO);
+
+	// A jump from paused plays too, and one to the current track starts it
+	// again.
+	send(Command::Pause);
+	wait(&events, |e| {
+		(*e == Event::State(State::Paused)).then_some(())
+	});
+	wait(&events, position);
+	send(Command::Jump(1));
+	assert_eq!(next(&events), Event::Track(1));
+	started();
+
+	// A jump while a track plays cuts it off. The last track is now the
+	// current one, so its end stops the player and starts no other track.
+	send(Command::Jump(2));
+	wait(&events, |e| (*e == Event::Track(2)).then_some(()));
+	started();
+	loop {
+		match next(&events) {
+			Event::State(State::Stopped) => break,
+			Event::Position(_) => {}
+			other => panic!("{other:?}"),
+		}
+	}
+	assert_eq!(next(&events), Event::Position(Duration::ZERO));
+}
