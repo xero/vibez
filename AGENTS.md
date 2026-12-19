@@ -4,7 +4,7 @@
 
 vibez is a terminal mp3 player written in Rust for macOS, Linux, and
 Windows. One person runs it in a terminal. The pane shell (`shell/`) owns the pane
-tree, the four modes, the mode alert, and the border animation, and it
+tree, the four modes, the alert, and the border animation, and it
 must never know what a screen draws. A screen (`screens/`) draws inside the rectangle
 the shell hands it and reads shared app data, and it must never touch
 the pane tree. Config code (`config/`) loads and checks the settings file. It may
