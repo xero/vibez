@@ -15,6 +15,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use vibez::player::Rig;
 use vibez::player::{self, Command, Event, Output, State};
 
 // The plan's steps: a seek jumps 5 seconds, and a volume key moves 5 percent.
@@ -31,6 +32,16 @@ fn silent() -> (Sender<Command>, Receiver<Event>) {
 		let _ = tx.send(event);
 	});
 	(commands, rx)
+}
+
+/// A player on a rigged output, with the rig's switches.
+fn rigged() -> (Rig, Sender<Command>, Receiver<Event>) {
+	let (tx, rx) = mpsc::channel();
+	let rig = Rig::default();
+	let commands = player::spawn(Output::Rigged(rig.clone()), move |event| {
+		let _ = tx.send(event);
+	});
+	(rig, commands, rx)
 }
 
 /// Writes `ms` of silence as a WAV file: 16-bit PCM, mono, 8000 Hz.
@@ -344,4 +355,48 @@ fn missing_file() {
 	assert_eq!(next(&events), Event::State(State::Playing));
 	assert_eq!(next(&events), Event::Position(Duration::ZERO));
 	assert!(matches!(next(&events), Event::Error(e) if e.starts_with("gone.mp3")));
+}
+
+#[test]
+fn stall() {
+	let dir = common::tmp("stall");
+	let queue: Vec<_> = ["a.wav", "b.wav"]
+		.map(|name| wav(dir.join(name), 12_000))
+		.into();
+	let (rig, player, events) = rigged();
+	player.send(Command::Load(queue)).unwrap();
+	player.send(Command::Play).unwrap();
+	let moving = |e: &Event| position(e).filter(|at| *at > Duration::ZERO);
+	let before = wait(&events, moving);
+
+	// The output stops pulling. Each command that used to wait for the
+	// output is answered, and so is the volume key sent behind it.
+	rig.stall(true);
+	let answers = |commands: &[Command]| {
+		for command in commands.iter().cloned().chain([Command::VolumeDown]) {
+			player.send(command).unwrap();
+		}
+		let mut got = vec![];
+		loop {
+			match next(&events) {
+				Event::Volume(_) => return got,
+				event => got.push(event),
+			}
+		}
+	};
+	let seeked = answers(&[Command::Forward]);
+	assert!(
+		seeked
+			.iter()
+			.filter_map(position)
+			.any(|at| at >= before + SEEK),
+		"{seeked:?}"
+	);
+	assert!(answers(&[Command::Next]).contains(&Event::Track(1)));
+	let again = answers(&[Command::Stop, Command::Play]);
+	assert!(again.contains(&Event::State(State::Stopped)), "{again:?}");
+	assert!(again.ends_with(&[
+		Event::State(State::Playing),
+		Event::Position(Duration::ZERO)
+	]));
 }

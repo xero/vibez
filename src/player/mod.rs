@@ -199,20 +199,12 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 				(None, Some(Arc::new(rig)), None)
 			}
 		};
-		let rodio = match &sink {
-			Some(sink) => rodio::Player::connect_new(sink.mixer()),
-			None => {
-				let (rodio, out) = rodio::Player::new();
-				let rig = rig.as_ref().map(Arc::downgrade);
-				thread::spawn(move || drain(out, rig));
-				rodio
-			}
-		};
+		let rodio = connect(sink.as_ref(), rig.as_ref());
 		let _ = ready.send(());
 		let mut audio = Audio {
 			rodio,
-			_sink: sink,
-			_rig: rig,
+			sink,
+			rig,
 			notify,
 			tx,
 			queue: vec![],
@@ -220,6 +212,7 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 			state: State::Stopped,
 			volume: 100,
 			started: 0,
+			base: Duration::ZERO,
 		};
 		audio.turn(audio.volume);
 		if let Some(error) = error {
@@ -272,6 +265,19 @@ fn report(tx: Sender<Msg>) -> impl Fn(CpalError) + Clone + Send + 'static {
 	}
 }
 
+// A rodio player on the device, or on a thread that stands in for one.
+fn connect(sink: Option<&MixerDeviceSink>, rig: Option<&Arc<Rig>>) -> rodio::Player {
+	match sink {
+		Some(sink) => rodio::Player::connect_new(sink.mixer()),
+		None => {
+			let (rodio, out) = rodio::Player::new();
+			let rig = rig.map(Arc::downgrade);
+			thread::spawn(move || drain(out, rig));
+			rodio
+		}
+	}
+}
+
 // Stands in for a sound device. It ends when the player is dropped and its
 // queue runs dry. On a rigged output it pulls nothing while the stall switch
 // is on, and it ends when the audio thread drops the rig, as a device's
@@ -308,13 +314,17 @@ fn decode(path: &Path) -> Result<Decoder<BufReader<File>>, String> {
 }
 
 struct Audio<F> {
+	/// A new one plays each start of a track and each seek. The audio
+	/// crate's seek, and its append after a stop, wait for the thread that
+	/// pulls the audio, and a stalled device never pulls. A new player
+	/// needs neither call.
 	rodio: rodio::Player,
 	/// Dropping the device handle ends the sound, so it lives as long as
 	/// the thread.
-	_sink: Option<MixerDeviceSink>,
+	sink: Option<MixerDeviceSink>,
 	/// The rig of a rigged output. The threads that drain the audio end when
 	/// it is dropped.
-	_rig: Option<Arc<Rig>>,
+	rig: Option<Arc<Rig>>,
 	notify: F,
 	/// The sender each track's end callback gets a clone of.
 	tx: Sender<Msg>,
@@ -323,15 +333,22 @@ struct Audio<F> {
 	state: State,
 	/// In percent, so twenty steps down from full are exactly zero.
 	volume: u8,
-	/// How many tracks have started. An end callback carries the count it
-	/// was made at, so one from a track that is no longer current is
-	/// ignored.
+	/// How many rodio players have played a track. An end callback carries
+	/// the count it was made at, so one from a player that is no longer the
+	/// current one is ignored.
 	started: u64,
+	/// Where in the track the rodio player began. Its own position counts
+	/// from there.
+	base: Duration,
 }
 
 impl<F: Fn(Event)> Audio<F> {
 	fn emit(&self, event: Event) {
 		(self.notify)(event);
+	}
+
+	fn pos(&self) -> Duration {
+		self.base + self.rodio.get_pos()
 	}
 
 	fn run(&mut self, rx: &Receiver<Msg>) {
@@ -344,7 +361,7 @@ impl<F: Fn(Event)> Audio<F> {
 				Some(due) => match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
 					Ok(msg) => msg,
 					Err(RecvTimeoutError::Timeout) => {
-						self.emit(Event::Position(self.rodio.get_pos()));
+						self.emit(Event::Position(self.pos()));
 						tick = Some(Instant::now() + TICK);
 						continue;
 					}
@@ -388,7 +405,7 @@ impl<F: Fn(Event)> Audio<F> {
 			Command::Pause if self.state == State::Playing => {
 				self.rodio.pause();
 				self.set(State::Paused);
-				self.emit(Event::Position(self.rodio.get_pos()));
+				self.emit(Event::Position(self.pos()));
 			}
 			Command::Pause => {}
 			Command::Stop => self.halt(),
@@ -448,17 +465,8 @@ impl<F: Fn(Event)> Audio<F> {
 		}
 		match source {
 			Some(source) => {
-				self.started += 1;
-				let (tx, n) = (self.tx.clone(), self.started);
-				// A stop while paused leaves the pause set.
-				self.rodio.play();
-				self.rodio.append(source);
-				// The callback runs on the thread that pulls the audio, when
-				// the track before it runs out. A stop doesn't run it.
-				self.rodio.append(EmptyCallback::new(Box::new(move || {
-					let _ = tx.send(Msg::Ended(n));
-				})));
 				self.state = State::Playing;
+				self.play(source, Duration::ZERO);
 				self.emit(Event::State(State::Playing));
 				self.emit(Event::Position(Duration::ZERO));
 			}
@@ -467,6 +475,42 @@ impl<F: Fn(Event)> Audio<F> {
 		for error in failed {
 			self.emit(Event::Error(error));
 		}
+	}
+
+	/// Plays `source` on a new rodio player as the current track from `at`,
+	/// paused when the player is. The player before it is dropped, which
+	/// ends its sound.
+	fn play(&mut self, source: Decoder<BufReader<File>>, at: Duration) {
+		self.rodio = connect(self.sink.as_ref(), self.rig.as_ref());
+		self.rodio.set_volume(f32::from(self.volume) / 100.0);
+		if self.state == State::Paused {
+			self.rodio.pause();
+		}
+		self.base = at;
+		self.started += 1;
+		let (tx, n) = (self.tx.clone(), self.started);
+		self.rodio.append(source);
+		// The callback runs on the thread that pulls the audio, when the
+		// track before it runs out. A stop doesn't run it.
+		self.rodio.append(EmptyCallback::new(Box::new(move || {
+			let _ = tx.send(Msg::Ended(n));
+		})));
+	}
+
+	/// Opens the current track again and plays it from `at`. The seek is
+	/// made in the file before anything pulls it, so it waits on no output.
+	/// On an error the track plays on as it was.
+	fn cue(&mut self, at: Duration) -> Result<(), String> {
+		// A player that isn't stopped has a current track.
+		let Some(path) = self.queue.get(self.at) else {
+			return Ok(());
+		};
+		let mut source = decode(path)?;
+		source
+			.try_seek(at)
+			.map_err(|e| format!("can't seek: {e}"))?;
+		self.play(source, at);
+		Ok(())
 	}
 
 	/// The current track ran out. The next one plays, and at the end of the
@@ -530,15 +574,15 @@ impl<F: Fn(Event)> Audio<F> {
 		if self.state == State::Stopped {
 			return;
 		}
-		let pos = self.rodio.get_pos();
+		let pos = self.pos();
 		let to = if forward {
 			pos + SEEK_STEP
 		} else {
 			pos.saturating_sub(SEEK_STEP)
 		};
-		match self.rodio.try_seek(to) {
+		match self.cue(to) {
 			Ok(()) => self.emit(Event::Position(to)),
-			Err(e) => self.emit(Event::Error(format!("can't seek: {e}"))),
+			Err(e) => self.emit(Event::Error(e)),
 		}
 	}
 }
