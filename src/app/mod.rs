@@ -7,8 +7,9 @@
 //     \//     \\_/    \____// \\_____X0____//
 
 use std::{
-	sync::mpsc::{self, Receiver, RecvTimeoutError},
-	time::Instant,
+	path::PathBuf,
+	sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+	time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -17,17 +18,23 @@ use ratatui::DefaultTerminal;
 
 use crate::{
 	config::{Keymap, Settings},
+	model::Track,
+	player::{self, Command, Output, State},
 	screens::View,
 	shell::{self, Dir, Lookup, Mode, Shell, Split},
 	term,
 };
 
 /// Everything the loop wakes for. One channel carries them all.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Event {
 	Key(KeyEvent),
 	/// The terminal changed size. The next draw reads the new size itself.
 	Resize,
+	Player(player::Event),
+	/// The input thread stopped. The player holds a sender too, so the
+	/// channel no longer closes when that thread does.
+	Hangup,
 }
 
 /// What a key asks for. Only `App` applies one.
@@ -44,19 +51,55 @@ pub enum Action {
 	Resize(Dir),
 	NextScreen,
 	PrevScreen,
+	Playback(Playback),
 }
 
-/// The data every screen reads and no screen changes. Nothing fills it
-/// before the player slice.
-#[derive(Default)]
-pub struct Shared;
+/// What a playback key asks of the player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Playback {
+	/// Play, or pause while a track plays.
+	Toggle,
+	Stop,
+	Rewind,
+	Forward,
+	Next,
+	Previous,
+	VolumeUp,
+	VolumeDown,
+}
 
-/// Runs the TUI until the user quits. Nothing here needs the main thread.
-pub fn run(settings: Settings) -> Result<()> {
+/// The data every screen reads and no screen changes. `App` fills it from
+/// the player's events.
+#[derive(Default)]
+pub struct Shared {
+	/// The queue the player was given, and the current track's place in it.
+	pub queue: Vec<PathBuf>,
+	pub at: usize,
+	pub track: Option<Track>,
+	pub state: State,
+	pub position: Duration,
+	/// From 0 to 1.
+	pub volume: f32,
+	/// A sound device or a file that failed. It shows until a track next
+	/// starts playing.
+	pub error: Option<String>,
+}
+
+/// Starts the player with `queue`, stopped on its first track, and runs the
+/// TUI until the user quits. Nothing here needs the main thread.
+pub fn run(settings: Settings, queue: Vec<PathBuf>) -> Result<()> {
 	let (tx, rx) = mpsc::channel();
+	let mut app = App::new(settings);
+	// The player comes first. Opening the sound device can print, and that
+	// has to land before the terminal is taken.
+	let events = tx.clone();
+	let player = player::spawn(Output::Default, move |event| {
+		let _ = events.send(Event::Player(event));
+	});
+	app.load(player, queue);
 	let mut terminal = term::init().context("can't take the terminal")?;
 	term::input(tx);
-	let out = App::new(settings).run(&mut terminal, &rx);
+	let out = app.run(&mut terminal, &rx);
 	term::restore();
 	out
 }
@@ -66,6 +109,8 @@ pub struct App {
 	pub shared: Shared,
 	pub shell: Shell,
 	keymap: Keymap,
+	/// The sender of the player's commands. There is none until `load`.
+	player: Option<Sender<Command>>,
 	quit: bool,
 }
 
@@ -73,10 +118,25 @@ impl App {
 	pub fn new(settings: Settings) -> Self {
 		Self {
 			settings,
-			shared: Shared,
+			shared: Shared::default(),
 			shell: Shell::default(),
 			keymap: Keymap::default(),
+			player: None,
 			quit: false,
+		}
+	}
+
+	/// Takes the player's command sender and hands the player its queue.
+	pub fn load(&mut self, player: Sender<Command>, queue: Vec<PathBuf>) {
+		self.player = Some(player);
+		self.shared.queue = queue.clone();
+		self.send(Command::Load(queue));
+	}
+
+	// A player that is gone has nobody to tell, so a failed send is dropped.
+	fn send(&self, command: Command) {
+		if let Some(player) = &self.player {
+			let _ = player.send(command);
 		}
 	}
 
@@ -103,16 +163,20 @@ impl App {
 				},
 				None => Some(events.recv().context(GONE)?),
 			};
-			if let Some(event) = event {
-				self.update(event, Instant::now());
+			match event {
+				Some(Event::Hangup) => bail!(GONE),
+				Some(event) => self.update(event, Instant::now()),
+				None => {}
 			}
 		}
 		Ok(())
 	}
 
 	pub fn update(&mut self, event: Event, now: Instant) {
-		let Event::Key(key) = event else {
-			return;
+		let key = match event {
+			Event::Key(key) => key,
+			Event::Player(event) => return self.hear(event),
+			Event::Resize | Event::Hangup => return,
 		};
 		// Windows reports a release for every press, so only presses act.
 		if key.kind != KeyEventKind::Press {
@@ -137,6 +201,28 @@ impl App {
 		}
 	}
 
+	// The one place the player's events change what the screens read.
+	fn hear(&mut self, event: player::Event) {
+		let shared = &mut self.shared;
+		match event {
+			// The tags are read when a track becomes current, and not for
+			// every file in the queue at the start.
+			player::Event::Track(at) => {
+				shared.at = at;
+				shared.track = shared.queue.get(at).map(|path| Track::read(path));
+			}
+			player::Event::State(state) => {
+				shared.state = state;
+				if state == State::Playing {
+					shared.error = None;
+				}
+			}
+			player::Event::Position(at) => shared.position = at,
+			player::Event::Volume(volume) => shared.volume = volume,
+			player::Event::Error(error) => shared.error = Some(error),
+		}
+	}
+
 	fn apply(&mut self, action: Action, now: Instant) {
 		let panes = &mut self.shell.panes;
 		match action {
@@ -153,6 +239,17 @@ impl App {
 					view.screen = view.screen.step(action == Action::NextScreen);
 				}
 			}
+			Action::Playback(key) => self.send(match key {
+				Playback::Toggle if self.shared.state == State::Playing => Command::Pause,
+				Playback::Toggle => Command::Play,
+				Playback::Stop => Command::Stop,
+				Playback::Rewind => Command::Rewind,
+				Playback::Forward => Command::Forward,
+				Playback::Next => Command::Next,
+				Playback::Previous => Command::Previous,
+				Playback::VolumeUp => Command::VolumeUp,
+				Playback::VolumeDown => Command::VolumeDown,
+			}),
 		}
 	}
 }

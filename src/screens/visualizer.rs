@@ -9,7 +9,10 @@
 use crossterm::event::KeyEvent;
 use ratatui::{buffer::Buffer, layout::Rect, text::Line, widgets::Widget};
 
-use crate::app::{Action, Shared};
+use crate::{
+	app::{Action, Shared},
+	config::Settings,
+};
 
 /// One pane's cursor and scroll on this screen. The placeholder has nothing
 /// to keep yet.
@@ -20,6 +23,6 @@ pub fn key(_state: &mut State, _shared: &Shared, _key: KeyEvent) -> Vec<Action> 
 	Vec::new()
 }
 
-pub fn draw(_state: &State, _shared: &Shared, area: Rect, buf: &mut Buffer) {
+pub fn draw(_state: &State, _shared: &Shared, _cfg: &Settings, area: Rect, buf: &mut Buffer) {
 	Line::from("visualizer").render(area, buf);
 }

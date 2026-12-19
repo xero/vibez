@@ -19,7 +19,7 @@ pub use panes::{Dir, Pane, Panes, Split};
 use crate::{
 	app::Action,
 	config::{Keymap, Settings},
-	screens::View,
+	screens::{Screen, View},
 };
 
 /// The four modes the user sees. A mode holds until Esc.
@@ -33,11 +33,13 @@ pub enum Mode {
 }
 
 /// The keymap table a key is looked up in. The leader is one more table and
-/// not a fifth mode, so the mode it was pressed in stays where it is.
+/// not a fifth mode, so the mode it was pressed in stays where it is. Each
+/// screen has a table for its own keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Lookup {
 	Mode(Mode),
 	Leader,
+	Screen(Screen),
 }
 
 pub struct Shell {
@@ -77,11 +79,17 @@ impl Shell {
 	}
 
 	/// Turns a key into its action. The leader covers one key, so any lookup
-	/// ends it, bound or not.
+	/// ends it, bound or not. In normal mode a key with no row of its own is
+	/// looked up in the table of the focused pane's screen.
 	pub fn lookup(&mut self, keymap: &Keymap, key: KeyEvent) -> Option<Action> {
 		let table = self.table();
 		self.leader = false;
-		keymap.get(table, key)
+		keymap.get(table, key).or_else(|| {
+			let screen = self.panes.focused()?.screen;
+			(table == Lookup::Mode(Mode::Normal))
+				.then(|| keymap.get(Lookup::Screen(screen), key))
+				.flatten()
+		})
 	}
 
 	/// Sends the next key to the leader's table.

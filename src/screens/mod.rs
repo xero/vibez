@@ -15,9 +15,12 @@ mod visualizer;
 use crossterm::event::KeyEvent;
 use ratatui::{buffer::Buffer, layout::Rect};
 
-use crate::app::{Action, Shared};
+use crate::{
+	app::{Action, Shared},
+	config::Settings,
+};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Screen {
 	#[default]
 	NowPlaying,
@@ -79,13 +82,13 @@ impl View {
 	}
 
 	/// Draws the screen this pane shows inside `area`.
-	pub fn draw(&self, shared: &Shared, area: Rect, buf: &mut Buffer) {
+	pub fn draw(&self, shared: &Shared, cfg: &Settings, area: Rect, buf: &mut Buffer) {
 		match self.screen {
-			Screen::NowPlaying => now_playing::draw(&self.now_playing, shared, area, buf),
-			Screen::Metadata => metadata::draw(&self.metadata, shared, area, buf),
-			Screen::Playlists => playlists::draw(&self.playlists, shared, area, buf),
-			Screen::Visualizer => visualizer::draw(&self.visualizer, shared, area, buf),
-			Screen::AlbumArt => album_art::draw(&self.album_art, shared, area, buf),
+			Screen::NowPlaying => now_playing::draw(&self.now_playing, shared, cfg, area, buf),
+			Screen::Metadata => metadata::draw(&self.metadata, shared, cfg, area, buf),
+			Screen::Playlists => playlists::draw(&self.playlists, shared, cfg, area, buf),
+			Screen::Visualizer => visualizer::draw(&self.visualizer, shared, cfg, area, buf),
+			Screen::AlbumArt => album_art::draw(&self.album_art, shared, cfg, area, buf),
 		}
 	}
 }

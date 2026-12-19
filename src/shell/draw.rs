@@ -52,7 +52,7 @@ pub fn draw(shell: &mut Shell, shared: &Shared, cfg: &Settings, frame: &mut Fram
 			.padding(Padding::uniform(cfg.pane.padding));
 		let inner = block.inner(pane.rect);
 		block.render(pane.rect, buf);
-		pane.item.draw(shared, inner, buf);
+		pane.item.draw(shared, cfg, inner, buf);
 		if pane.focused {
 			focused = Some(pane.rect);
 		}

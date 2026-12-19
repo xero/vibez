@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::{
-	app::Action,
+	app::{Action, Playback},
+	screens::Screen,
 	shell::{Dir, Lookup, Mode, Split},
 };
 
@@ -28,7 +29,11 @@ impl Keymap {
 impl Default for Keymap {
 	fn default() -> Self {
 		use KeyCode::{Char, Down, Esc, Left, Right, Up};
-		let (plain, ctrl) = (KeyModifiers::NONE, KeyModifiers::CONTROL);
+		let (plain, ctrl, shift) = (
+			KeyModifiers::NONE,
+			KeyModifiers::CONTROL,
+			KeyModifiers::SHIFT,
+		);
 		let modes = [Mode::Normal, Mode::Focus, Mode::Resize, Mode::Move];
 		let mut map = HashMap::new();
 
@@ -71,6 +76,26 @@ impl Default for Keymap {
 				map.insert((mode, Char(letter), plain), act(dir));
 				map.insert((mode, arrow, plain), act(dir));
 			}
+		}
+
+		// The now-playing screen's own keys. Windows reports `+` with shift
+		// held, and other systems report it bare.
+		for (key, mods, action) in [
+			(Char(' '), plain, Playback::Toggle),
+			(Char('s'), plain, Playback::Stop),
+			(Char('h'), plain, Playback::Rewind),
+			(Left, plain, Playback::Rewind),
+			(Char('l'), plain, Playback::Forward),
+			(Right, plain, Playback::Forward),
+			(Char('n'), plain, Playback::Next),
+			(Char('p'), plain, Playback::Previous),
+			(Char('+'), plain, Playback::VolumeUp),
+			(Char('+'), shift, Playback::VolumeUp),
+			(Char('='), plain, Playback::VolumeUp),
+			(Char('-'), plain, Playback::VolumeDown),
+		] {
+			let table = Lookup::Screen(Screen::NowPlaying);
+			map.insert((table, key, mods), Action::Playback(action));
 		}
 		Self(map)
 	}

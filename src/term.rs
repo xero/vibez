@@ -25,7 +25,8 @@ pub fn restore() {
 }
 
 /// Starts the input thread, which feeds the one event channel. It stops
-/// when the loop hangs up or the terminal can't be read.
+/// when the loop hangs up or the terminal can't be read, and it tells the
+/// loop about the second.
 pub fn input(events: Sender<Event>) {
 	thread::spawn(move || {
 		loop {
@@ -33,9 +34,10 @@ pub fn input(events: Sender<Event>) {
 				Ok(Input::Key(key)) => Event::Key(key),
 				Ok(Input::Resize(..)) => Event::Resize,
 				Ok(_) => continue,
-				Err(_) => break,
+				Err(_) => Event::Hangup,
 			};
-			if events.send(event).is_err() {
+			let last = matches!(event, Event::Hangup);
+			if events.send(event).is_err() || last {
 				break;
 			}
 		}
