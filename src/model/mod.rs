@@ -1,0 +1,138 @@
+//  _____      ___ _________  _____      _______
+// _\    |____:_   \    __  \/   _//___ \\___   \_
+// \     |     /   |    !   /   _)    //    _____/
+//  \    :    /    |    |   \   |     |     |    |
+//   \       /:    |__  :    \  :     |     :    |
+//    \  __// |    /  \      /_       :       ___:
+//     \//     \\_/    \____// \\_____X0____//
+
+use std::{
+	borrow::Cow,
+	fs,
+	path::{Path, PathBuf},
+	time::Duration,
+};
+
+use anyhow::{Context, Result};
+use lofty::{
+	file::{AudioFile, TaggedFile, TaggedFileExt},
+	probe::Probe,
+	tag::{Accessor, Tag},
+};
+
+/// The extensions a folder search takes, compared without case. They are
+/// the names the audio crate's default decoders give their formats, less
+/// the names for video (`m4v`, `mov`, `ogv`, `ogx`, `ogm`) and for codecs
+/// those decoders don't cover (`spx`, `opus`, `mp1`, `mp2`).
+const EXTENSIONS: [&str; 12] = [
+	"aac", "flac", "m4a", "m4b", "m4p", "m4r", "mp3", "mp4", "oga", "ogg", "wav", "wave",
+];
+
+/// One audio file's tags and its length. The picture stays in the file, so
+/// a track is small.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Track {
+	pub path: PathBuf,
+	pub artist: Option<String>,
+	pub title: String,
+	pub album: Option<String>,
+	pub length: Duration,
+}
+
+// The file's content picks the format, and its extension only breaks a tie,
+// because a file named on the command line can have any extension.
+fn open(path: &Path) -> Result<TaggedFile> {
+	Ok(Probe::open(path)?.guess_file_type()?.read()?)
+}
+
+impl Track {
+	/// Reads the tags and the length. A file with no title, or one whose
+	/// tags can't be read, has its file name as the title. Whether such a
+	/// file plays is the player's to say.
+	pub fn read(path: &Path) -> Self {
+		let name = path.file_name().unwrap_or(path.as_os_str());
+		let mut track = Self {
+			path: path.to_path_buf(),
+			title: name.to_string_lossy().into_owned(),
+			..Self::default()
+		};
+		let Ok(file) = open(path) else {
+			return track;
+		};
+		track.length = file.properties().duration();
+		if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
+			let text = |s: Option<Cow<str>>| s.map(Cow::into_owned).filter(|s| !s.is_empty());
+			track.artist = text(tag.artist());
+			track.album = text(tag.album());
+			if let Some(title) = text(tag.title()) {
+				track.title = title;
+			}
+		}
+		track
+	}
+}
+
+/// The bytes of the first picture embedded in the file's tags.
+pub fn picture(path: &Path) -> Option<Vec<u8>> {
+	let file = open(path).ok()?;
+	let picture = file.tags().iter().flat_map(Tag::pictures).next()?;
+	Some(picture.data().to_vec())
+}
+
+/// Every file under `dir`, subfolders included, whose extension is in
+/// `EXTENSIONS`, sorted by path.
+pub fn search(dir: &Path) -> Result<Vec<PathBuf>> {
+	let mut found = vec![];
+	walk(dir, &mut found)?;
+	found.sort();
+	Ok(found)
+}
+
+fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
+	let named = || dir.display().to_string();
+	for entry in fs::read_dir(dir).with_context(named)? {
+		let entry = entry.with_context(named)?;
+		let path = entry.path();
+		// A link to a folder isn't followed, so a loop of links can't hang
+		// the search. A link to a file is.
+		if entry.file_type().with_context(named)?.is_dir() {
+			walk(&path, found)?;
+		} else if path.is_file() && audio(&path) {
+			found.push(path);
+		}
+	}
+	Ok(())
+}
+
+fn audio(path: &Path) -> bool {
+	path.extension()
+		.and_then(|ext| ext.to_str())
+		.is_some_and(|ext| {
+			EXTENSIONS
+				.iter()
+				.any(|known| ext.eq_ignore_ascii_case(known))
+		})
+}
+
+/// The paths the player's queue starts with: the command line's paths when
+/// there are any, else the library folder, else nothing. A folder stands
+/// for the files a search finds in it. A file named directly is taken
+/// whatever its extension.
+pub fn queue(paths: &[PathBuf], library: Option<&Path>) -> Result<Vec<PathBuf>> {
+	let roots: Vec<&Path> = match paths {
+		[] => library.into_iter().collect(),
+		_ => paths.iter().map(PathBuf::as_path).collect(),
+	};
+	let mut queue = vec![];
+	for root in roots {
+		let is_dir = fs::metadata(root)
+			.with_context(|| root.display().to_string())?
+			.is_dir();
+		if is_dir {
+			queue.extend(search(root)?);
+		} else {
+			queue.push(root.to_path_buf());
+		}
+	}
+	Ok(queue)
+}
