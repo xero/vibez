@@ -145,3 +145,37 @@ Licensed MIT . MMXXVI . xero harrison . https://x-e.ro
 		);
 	}
 }
+
+#[test]
+fn paths() {
+	let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("paths");
+	let _ = fs::remove_dir_all(&dir);
+
+	// The synopsis holds the path the binary was run by and the operand,
+	// and one paragraph before the options says what a PATH is.
+	let out = vibez().arg("--help").output().unwrap();
+	let help = String::from_utf8(out.stdout).unwrap();
+	assert_eq!(
+		help.lines().take(6).collect::<Vec<_>>(),
+		[
+			&*format!("Usage: {BIN} [OPTION]... [PATH]..."),
+			"Play mp3s in a terminal.",
+			"",
+			"Each PATH is a file or a folder of files to play.",
+			"",
+			"Options:",
+		]
+	);
+
+	// A path that doesn't exist is an error before the terminal is taken,
+	// whether the command line names it or the settings do.
+	let missing = dir.join("missing.mp3");
+	fails(vibez().arg(&missing), &missing, &[]);
+	fails(vibez().arg(&dir).arg(&missing), &dir, &[]);
+	let library = dir.join("library");
+	let file = write(
+		dir.join("settings.toml"),
+		&format!("[library]\npath = '{}'\n", library.display()),
+	);
+	fails(vibez().arg("--config").arg(&file), &library, &[]);
+}

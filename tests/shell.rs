@@ -21,6 +21,13 @@ use vibez::{
 	shell::{self, Mode},
 };
 
+// The player slice's tests use these.
+use std::sync::mpsc;
+use vibez::{
+	model::Track,
+	player::{self, Command, State},
+};
+
 // The default colors.
 const BORDER: Color = Color::Reset;
 const FOCUS: Color = Color::Cyan;
@@ -962,4 +969,315 @@ interval_ms = 40
 			},
 		}
 	);
+}
+
+#[test]
+fn now_playing() {
+	let colors = Colors {
+		artist: Color::Magenta,
+		title: Color::Yellow,
+		..Colors::default()
+	};
+	let mut ui = Ui::new(
+		25,
+		5,
+		Settings {
+			colors: colors.clone(),
+			..quiet()
+		},
+	);
+	let top = "┌───────────────────────┐";
+	let blank = "│                       │";
+	let bottom = "└───────────────────────┘";
+
+	// With no track and no error the pane holds the placeholder.
+	assert_eq!(
+		ui.rows(),
+		[top, "│now playing            │", blank, blank, bottom]
+	);
+
+	// xero's mockup: the artist and the title, the playhead between the
+	// rewind and fast-forward glyphs, and the four buttons spread out.
+	ui.app.shared.track = Some(Track {
+		path: "jane doe.mp3".into(),
+		artist: Some("converge".into()),
+		title: "jane doe".into(),
+		album: None,
+		length: Duration::from_secs(100),
+	});
+	ui.draw();
+	assert_eq!(
+		ui.rows(),
+		[
+			top,
+			"│converge jane doe      │",
+			"│<< |---------------- >>│",
+			"│|<     >      []     >|│",
+			bottom,
+		]
+	);
+	for x in 1..=8 {
+		assert_eq!(ui.fg(x, 1), colors.artist, "artist cell {x}");
+	}
+	for x in 10..=17 {
+		assert_eq!(ui.fg(x, 1), colors.title, "title cell {x}");
+	}
+
+	// The head's column follows the position over the length: the first
+	// of its 17 cells at the start, the ninth at the middle, and the last
+	// at the end and past it.
+	for (seconds, row) in [
+		(50, "│<< --------|-------- >>│"),
+		(100, "│<< ----------------| >>│"),
+		(105, "│<< ----------------| >>│"),
+		(0, "│<< |---------------- >>│"),
+	] {
+		ui.app.shared.position = Duration::from_secs(seconds);
+		ui.draw();
+		assert_eq!(ui.rows()[2], row, "at {seconds} s");
+	}
+
+	// The second button is the pause glyph only while a track plays. Play
+	// and pause share a slot two cells wide, so the other buttons stay put.
+	ui.app.shared.state = State::Playing;
+	ui.draw();
+	assert_eq!(ui.rows()[3], "│|<     ||     []     >|│");
+	ui.app.shared.state = State::Paused;
+	ui.draw();
+	assert_eq!(ui.rows()[3], "│|<     >      []     >|│");
+
+	// An error takes the place of the artist and the title.
+	ui.app.shared.error = Some("no sound".into());
+	ui.draw();
+	assert_eq!(
+		ui.rows(),
+		[
+			top,
+			"│no sound               │",
+			"│<< |---------------- >>│",
+			"│|<     >      []     >|│",
+			bottom,
+		]
+	);
+	// With an error and no track, no playhead and no buttons are drawn.
+	ui.app.shared.track = None;
+	ui.draw();
+	assert_eq!(
+		ui.rows(),
+		[top, "│no sound               │", blank, blank, bottom]
+	);
+
+	// Every glyph comes from the settings.
+	let [
+		previous,
+		rewind,
+		play,
+		pause,
+		stop,
+		forward,
+		next,
+		head,
+		track,
+	] = ["B", "R", "P", "H", "S", "F", "N", "o", "="].map(String::from);
+	let mut ui = Ui::new(
+		25,
+		5,
+		Settings {
+			symbols: config::Symbols {
+				previous,
+				rewind,
+				play,
+				pause,
+				stop,
+				forward,
+				next,
+				head,
+				track,
+			},
+			..quiet()
+		},
+	);
+	ui.app.shared.track = Some(Track {
+		title: "jane doe".into(),
+		length: Duration::from_secs(100),
+		..Track::default()
+	});
+	ui.app.shared.position = Duration::from_secs(50);
+	ui.draw();
+	assert_eq!(
+		ui.rows(),
+		[
+			top,
+			"│jane doe               │",
+			"│R =========o========= F│",
+			"│B      P      S       N│",
+			bottom,
+		]
+	);
+	ui.app.shared.state = State::Playing;
+	ui.draw();
+	assert_eq!(ui.rows()[3], "│B      H      S       N│");
+}
+
+#[test]
+fn playback_keys() {
+	use KeyCode::{Char, Left, Right};
+	let (plain, shift) = (KeyModifiers::NONE, KeyModifiers::SHIFT);
+	let keys = [
+		(Char(' '), plain, Command::Play),
+		(Char('s'), plain, Command::Stop),
+		(Char('h'), plain, Command::Rewind),
+		(Left, plain, Command::Rewind),
+		(Char('l'), plain, Command::Forward),
+		(Right, plain, Command::Forward),
+		(Char('n'), plain, Command::Next),
+		(Char('p'), plain, Command::Previous),
+		(Char('+'), plain, Command::VolumeUp),
+		(Char('+'), shift, Command::VolumeUp),
+		(Char('='), plain, Command::VolumeUp),
+		(Char('-'), plain, Command::VolumeDown),
+	];
+
+	// The test holds the far end of the app's player handle. The queue is
+	// the fixture, which has no tag.
+	let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/quiet.mp3");
+	let mut ui = Ui::new(25, 5, quiet());
+	let (player, sent) = mpsc::channel();
+	ui.app.load(player, vec![fixture.into()]);
+	let sent = || sent.try_iter().collect::<Vec<_>>();
+	assert_eq!(sent(), [Command::Load(vec![fixture.into()])]);
+
+	// With the now-playing pane focused in normal mode, each key sends its
+	// command.
+	for (code, modifiers, command) in &keys {
+		ui.press(*code, *modifiers);
+		assert_eq!(sent(), std::slice::from_ref(command), "{code:?}");
+	}
+
+	// With another screen focused, none of them sends anything. The leader
+	// and `n` or `p` still step through the screens.
+	ui.leader('n');
+	for (code, modifiers, _) in &keys {
+		ui.press(*code, *modifiers);
+	}
+	ui.leader('p');
+	assert_eq!(sent(), []);
+
+	// Nor do they in focus, resize, and move mode.
+	for mode in ['f', 'r', 'm'] {
+		ui.leader(mode);
+		for (code, modifiers, _) in &keys {
+			ui.press(*code, *modifiers);
+		}
+		ui.code(KeyCode::Esc);
+	}
+	assert_eq!(sent(), []);
+	assert_eq!(ui.rows()[1], "│now playing            │");
+
+	// A player event changes what the next frame shows. The current
+	// track's tags are read when the player names it.
+	let hear = |ui: &mut Ui, event| {
+		ui.app.update(Event::Player(event), ui.now);
+		ui.draw();
+	};
+	hear(&mut ui, player::Event::Track(0));
+	assert_eq!(
+		ui.rows()[1..4],
+		[
+			"│quiet.mp3              │",
+			"│<< |---------------- >>│",
+			"│|<     >      []     >|│",
+		]
+	);
+	hear(&mut ui, player::Event::Error("no sound".into()));
+	assert_eq!(ui.rows()[1], "│no sound               │");
+	// The error goes when a track starts playing, and Space then pauses.
+	hear(&mut ui, player::Event::State(State::Playing));
+	assert_eq!(ui.rows()[1], "│quiet.mp3              │");
+	assert_eq!(ui.rows()[3], "│|<     ||     []     >|│");
+	ui.key(' ');
+	assert_eq!(sent(), [Command::Pause]);
+	// The fixture is one second long, so this is past its end.
+	hear(&mut ui, player::Event::Position(Duration::from_secs(2)));
+	assert_eq!(ui.rows()[2], "│<< ----------------| >>│");
+}
+
+#[test]
+fn media_config() {
+	let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("media_config");
+	fs::create_dir_all(&dir).unwrap();
+	let glyphs = |s: &config::Symbols| {
+		[
+			&s.previous,
+			&s.rewind,
+			&s.play,
+			&s.pause,
+			&s.stop,
+			&s.forward,
+			&s.next,
+			&s.head,
+			&s.track,
+		]
+		.map(String::clone)
+	};
+
+	// With no file, each new key takes its default.
+	let missing = dir.join("missing.toml");
+	let _ = fs::remove_file(&missing);
+	let defaults = config::read(&missing, false).unwrap();
+	assert_eq!(defaults.library.path, None);
+	assert_eq!(
+		(defaults.colors.artist, defaults.colors.title),
+		(Color::Reset, Color::Reset)
+	);
+	assert_eq!(
+		glyphs(&defaults.symbols),
+		["|<", "<<", ">", "||", "[]", ">>", ">|", "|", "-"]
+	);
+
+	// A file sets each one.
+	let file = dir.join("settings.toml");
+	fs::write(
+		&file,
+		r##"
+[library]
+path = "/music"
+
+[colors]
+artist = "#102030"
+title = "light-red"
+
+[symbols]
+previous = "a"
+rewind = "b"
+play = "c"
+pause = "d"
+stop = "e"
+forward = "f"
+next = "g"
+head = "h"
+track = "i"
+"##,
+	)
+	.unwrap();
+	let set = config::read(&file, true).unwrap();
+	assert_eq!(set.library.path.as_deref(), Some(Path::new("/music")));
+	assert_eq!(
+		(set.colors.artist, set.colors.title),
+		(Color::Rgb(0x10, 0x20, 0x30), Color::LightRed)
+	);
+	assert_eq!(
+		glyphs(&set.symbols),
+		["a", "b", "c", "d", "e", "f", "g", "h", "i"]
+	);
+
+	// An unknown key under either new table is still an error.
+	for (text, key) in [
+		("[symbols]\npawse = \"x\"\n", "pawse"),
+		("[library]\npaths = \"/music\"\n", "paths"),
+	] {
+		fs::write(&file, text).unwrap();
+		let error = config::read(&file, true).unwrap_err().to_string();
+		assert!(error.contains("line 2") && error.contains(key), "{error}");
+	}
 }

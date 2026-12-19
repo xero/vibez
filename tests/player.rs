@@ -1,0 +1,231 @@
+//  _____      ___ _________  _____      _______
+// _\    |____:_   \    __  \/   _//___ \\___   \_
+// \     |     /   |    !   /   _)    //    _____/
+//  \    :    /    |    |   \   |     |     |    |
+//   \       /:    |__  :    \  :     |     :    |
+//    \  __// |    /  \      /_       :       ___:
+//     \//     \\_/    \____// \\_____X0____//
+
+mod common;
+
+use std::{
+	fs,
+	path::PathBuf,
+	sync::mpsc::{self, Receiver, Sender},
+	time::{Duration, Instant},
+};
+
+use vibez::player::{self, Command, Event, Output, State};
+
+// The plan's steps: a seek jumps 5 seconds, and a volume key moves 5 percent.
+const SEEK: Duration = Duration::from_secs(5);
+const VOLUME: f32 = 0.05;
+
+/// How long a paused or stopped player must stay quiet.
+const QUIET: Duration = Duration::from_millis(600);
+
+/// A player with no sound device, the sender of its commands, and its events.
+fn silent() -> (Sender<Command>, Receiver<Event>) {
+	let (tx, rx) = mpsc::channel();
+	let commands = player::spawn(Output::Silent, move |event| {
+		let _ = tx.send(event);
+	});
+	(commands, rx)
+}
+
+/// Writes `ms` of silence as a WAV file: 16-bit PCM, mono, 8000 Hz.
+fn wav(file: PathBuf, ms: u32) -> PathBuf {
+	const RATE: u32 = 8000;
+	let data = vec![0; (RATE * 2 / 1000 * ms) as usize];
+	let size = data.len() as u32;
+	let bytes = [
+		b"RIFF",
+		&(36 + size).to_le_bytes()[..],
+		b"WAVEfmt ",
+		// The format chunk's size, then PCM, and one channel.
+		&16u32.to_le_bytes(),
+		&1u16.to_le_bytes(),
+		&1u16.to_le_bytes(),
+		&RATE.to_le_bytes(),
+		// Bytes a second, bytes a sample, and bits a sample.
+		&(RATE * 2).to_le_bytes(),
+		&2u16.to_le_bytes(),
+		&16u16.to_le_bytes(),
+		b"data",
+		&size.to_le_bytes(),
+		&data,
+	]
+	.concat();
+	fs::write(&file, bytes).unwrap();
+	file
+}
+
+/// The next event, whatever it is.
+fn next(events: &Receiver<Event>) -> Event {
+	events
+		.recv_timeout(Duration::from_secs(5))
+		.expect("no event in 5 seconds")
+}
+
+/// The next event that `pick` takes. The ones before it are dropped.
+fn wait<T>(events: &Receiver<Event>, pick: impl Fn(&Event) -> Option<T>) -> T {
+	loop {
+		if let Some(found) = pick(&next(events)) {
+			return found;
+		}
+	}
+}
+
+fn position(event: &Event) -> Option<Duration> {
+	match event {
+		Event::Position(at) => Some(*at),
+		_ => None,
+	}
+}
+
+/// No position event arrives for `QUIET`.
+fn quiet(events: &Receiver<Event>) {
+	let end = Instant::now() + QUIET;
+	while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+		assert!(position(&event).is_none(), "{event:?} from an idle player");
+	}
+}
+
+fn near(a: Duration, b: Duration) -> bool {
+	a.abs_diff(b) < Duration::from_millis(100)
+}
+
+#[test]
+fn controls() {
+	let dir = common::tmp("controls");
+	// Each file is longer than two seek steps.
+	let queue: Vec<_> = ["a.wav", "b.wav", "c.wav"]
+		.map(|name| wav(dir.join(name), 12_000))
+		.into();
+	let (player, events) = silent();
+	let send = |command| player.send(command).unwrap();
+	assert_eq!(next(&events), Event::Volume(1.0));
+	send(Command::Load(queue));
+	assert_eq!(next(&events), Event::Track(0));
+
+	// Play, and the position moves.
+	send(Command::Play);
+	assert_eq!(next(&events), Event::State(State::Playing));
+	assert_eq!(next(&events), Event::Position(Duration::ZERO));
+	assert!(wait(&events, position) > Duration::ZERO);
+
+	// Pause holds the position and sends no more of them.
+	send(Command::Pause);
+	wait(&events, |e| {
+		(*e == Event::State(State::Paused)).then_some(())
+	});
+	let paused = wait(&events, position);
+	assert!(paused > Duration::ZERO);
+	quiet(&events);
+
+	// The seeks run while paused, so the position moves by nothing but the
+	// step. The first one also shows that the pause held the position.
+	send(Command::Forward);
+	let once = wait(&events, position);
+	assert!(near(once, paused + SEEK), "{paused:?} to {once:?}");
+	send(Command::Forward);
+	let twice = wait(&events, position);
+	assert!(near(twice, once + SEEK), "{once:?} to {twice:?}");
+	send(Command::Rewind);
+	let back = wait(&events, position);
+	assert!(near(back, twice - SEEK), "{twice:?} to {back:?}");
+	send(Command::Rewind);
+	assert!(near(wait(&events, position), paused));
+	// Less than a step is left, so this one stops at zero.
+	send(Command::Rewind);
+	assert_eq!(next(&events), Event::Position(Duration::ZERO));
+
+	// Play again, then stop, which goes back to the start.
+	send(Command::Play);
+	assert_eq!(next(&events), Event::State(State::Playing));
+	assert!(wait(&events, position) > Duration::ZERO);
+	send(Command::Stop);
+	wait(&events, |e| {
+		(*e == Event::State(State::Stopped)).then_some(())
+	});
+	assert_eq!(next(&events), Event::Position(Duration::ZERO));
+	quiet(&events);
+
+	// The volume moves by the step and stays between 0 and 1.
+	let volume = |command| {
+		send(command);
+		match next(&events) {
+			Event::Volume(volume) => volume,
+			other => panic!("{other:?}"),
+		}
+	};
+	assert!((volume(Command::VolumeDown) - (1.0 - VOLUME)).abs() < 1e-6);
+	assert_eq!(volume(Command::VolumeUp), 1.0);
+	assert_eq!(volume(Command::VolumeUp), 1.0);
+	for step in 1..=20 {
+		let want = 1.0 - VOLUME * step as f32;
+		assert!((volume(Command::VolumeDown) - want).abs() < 1e-6);
+	}
+	assert_eq!(volume(Command::VolumeDown), 0.0);
+
+	// Next and previous walk the queue. At an end they send nothing, so
+	// the next event belongs to the command after.
+	send(Command::Next);
+	assert_eq!(next(&events), Event::Track(1));
+	send(Command::Next);
+	assert_eq!(next(&events), Event::Track(2));
+	send(Command::Next);
+	send(Command::Previous);
+	assert_eq!(next(&events), Event::Track(1));
+	send(Command::Previous);
+	assert_eq!(next(&events), Event::Track(0));
+	send(Command::Previous);
+	assert!((volume(Command::VolumeUp) - VOLUME).abs() < 1e-6);
+
+	// A stopped player stays stopped on the new track, and a playing one
+	// plays it.
+	send(Command::Play);
+	assert_eq!(next(&events), Event::State(State::Playing));
+	send(Command::Next);
+	wait(&events, |e| (*e == Event::Track(1)).then_some(()));
+	assert_eq!(next(&events), Event::State(State::Playing));
+	assert_eq!(next(&events), Event::Position(Duration::ZERO));
+	assert!(wait(&events, position) > Duration::ZERO);
+}
+
+#[test]
+fn track_end() {
+	let dir = common::tmp("track_end");
+	let tagged = dir.join("tagged.mp3");
+	common::tagged(&tagged, "converge", "jane doe", "the album", b"picture");
+	let short = wav(dir.join("short.wav"), 300);
+	let (player, events) = silent();
+	player.send(Command::Load(vec![tagged, short])).unwrap();
+	player.send(Command::Play).unwrap();
+	let start = Instant::now();
+
+	// The mp3 plays to its end with its tag in front, and its end starts
+	// the second track. No command asks for that.
+	let mut moved = false;
+	loop {
+		match next(&events) {
+			Event::Track(1) => break,
+			Event::Position(at) => moved |= at > Duration::ZERO,
+			Event::Error(error) => panic!("{error}"),
+			_ => {}
+		}
+	}
+	assert!(moved, "no position event while the first track played");
+	// The audio is pulled no faster than a device would pull it, so an end
+	// before the fixture's one second means the track was cut short.
+	assert!(start.elapsed() >= Duration::from_millis(900));
+	assert_eq!(next(&events), Event::State(State::Playing));
+	assert_eq!(next(&events), Event::Position(Duration::ZERO));
+
+	// The end of the last track leaves the player stopped at zero.
+	wait(&events, |e| {
+		(*e == Event::State(State::Stopped)).then_some(())
+	});
+	assert_eq!(next(&events), Event::Position(Duration::ZERO));
+	quiet(&events);
+}
