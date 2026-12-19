@@ -28,6 +28,7 @@ pub struct Settings {
 	pub alert: Alert,
 	pub animation: Animation,
 	pub library: Library,
+	pub list: List,
 	pub symbols: Symbols,
 }
 
@@ -48,6 +49,14 @@ pub struct Colors {
 	/// The artist and the title on the now-playing screen.
 	pub artist: Color,
 	pub title: Color,
+	/// An unselected list row's bar, and the scrollbar's track.
+	pub list_bar: Color,
+	pub list_bar_selected: Color,
+	pub list_selected_bg: Color,
+	/// Unselected text, subtitles, and the scrollbar's thumb.
+	pub list_muted: Color,
+	/// The marker on the current track.
+	pub list_accent: Color,
 }
 
 impl Default for Colors {
@@ -59,6 +68,11 @@ impl Default for Colors {
 			alert_bg: Color::Cyan,
 			artist: Color::Reset,
 			title: Color::Reset,
+			list_bar: Color::DarkGray,
+			list_bar_selected: Color::Cyan,
+			list_selected_bg: Color::Reset,
+			list_muted: Color::Gray,
+			list_accent: Color::Cyan,
 		}
 	}
 }
@@ -105,10 +119,40 @@ impl Default for Animation {
 pub struct Library {
 	/// The folder searched for tracks when the command line names none.
 	pub path: Option<PathBuf>,
+	/// The folder that holds the playlists, when it isn't the default one.
+	pub playlists: Option<PathBuf>,
 }
 
-/// The media glyphs and the marker. The defaults are plain ASCII, so every
-/// terminal draws each character one cell wide.
+impl Library {
+	/// The folder that holds the playlists: `playlists` as written, or else
+	/// `vibez/playlists` in the base strategy's data folder. That folder is
+	/// `$XDG_DATA_HOME`, falling back to `~/.local/share`, on macOS and
+	/// Linux. On Windows it is `%APPDATA%`, so the playlists sit beside the
+	/// settings file. No home directory means no default folder.
+	pub fn playlist_dir(&self) -> Option<PathBuf> {
+		self.playlists.clone().or_else(|| {
+			let dirs = etcetera::choose_base_strategy().ok()?;
+			Some(dirs.data_dir().join("vibez").join("playlists"))
+		})
+	}
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct List {
+	/// Rows kept between the cursor and an edge of a list.
+	pub scrolloff: u16,
+}
+
+impl Default for List {
+	fn default() -> Self {
+		Self { scrolloff: 3 }
+	}
+}
+
+/// The media glyphs, the marker, and the list glyphs. The media glyphs and
+/// the marker default to plain ASCII, so every terminal draws each character
+/// one cell wide. The list glyphs don't.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Symbols {
@@ -125,6 +169,21 @@ pub struct Symbols {
 	/// What line 1 of now playing starts with when there is no sound
 	/// device. An empty marker draws nothing.
 	pub silent: String,
+	/// A list row's left bar.
+	pub bar: String,
+	/// The markers on a list's row and on the current track's row.
+	pub list: String,
+	pub playing: String,
+	pub scroll_track: String,
+	pub scroll_thumb: String,
+	/// The end of a text that was cut to fit.
+	pub ellipsis: String,
+	/// Sits before a subtitle, and in the header of the top page.
+	pub separator: String,
+	/// Starts the header of an open list.
+	pub back: String,
+	/// The cursor in a name that is being typed.
+	pub cursor: String,
 }
 
 impl Default for Symbols {
@@ -151,6 +210,15 @@ impl Default for Symbols {
 			head,
 			track,
 			silent: "[no sound]".into(),
+			bar: "┃".into(),
+			list: "▶".into(),
+			playing: "●".into(),
+			scroll_track: "▏".into(),
+			scroll_thumb: "▎".into(),
+			ellipsis: "…".into(),
+			separator: "·".into(),
+			back: "‹".into(),
+			cursor: "▏".into(),
 		}
 	}
 }

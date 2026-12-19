@@ -147,6 +147,11 @@ fn loud() -> Colors {
 		alert_bg: Color::Blue,
 		artist: Color::Reset,
 		title: Color::Reset,
+		list_bar: Color::DarkGray,
+		list_bar_selected: Color::Cyan,
+		list_selected_bg: Color::Reset,
+		list_muted: Color::Gray,
+		list_accent: Color::Cyan,
 	}
 }
 
@@ -1011,6 +1016,11 @@ fn config() {
 			alert_bg: Color::Cyan,
 			artist: Color::Reset,
 			title: Color::Reset,
+			list_bar: Color::DarkGray,
+			list_bar_selected: Color::Cyan,
+			list_selected_bg: Color::Reset,
+			list_muted: Color::Gray,
+			list_accent: Color::Cyan,
 		},
 		alert: Alert {
 			duration_ms: 1000,
@@ -1021,7 +1031,11 @@ fn config() {
 			enabled: true,
 			interval_ms: NonZeroU32::new(100).unwrap(),
 		},
-		library: config::Library { path: None },
+		library: config::Library {
+			path: None,
+			playlists: None,
+		},
+		list: config::List { scrolloff: 3 },
 		symbols: config::Symbols {
 			previous: "|<".into(),
 			rewind: "<<".into(),
@@ -1033,6 +1047,15 @@ fn config() {
 			head: "|".into(),
 			track: "-".into(),
 			silent: "[no sound]".into(),
+			bar: "┃".into(),
+			list: "▶".into(),
+			playing: "●".into(),
+			scroll_track: "▏".into(),
+			scroll_thumb: "▎".into(),
+			ellipsis: "…".into(),
+			separator: "·".into(),
+			back: "‹".into(),
+			cursor: "▏".into(),
 		},
 	};
 	let missing = dir.join("missing.toml");
@@ -1076,6 +1099,11 @@ interval_ms = 40
 				alert_bg: Color::Magenta,
 				artist: Color::Reset,
 				title: Color::Reset,
+				list_bar: Color::DarkGray,
+				list_bar_selected: Color::Cyan,
+				list_selected_bg: Color::Reset,
+				list_muted: Color::Gray,
+				list_accent: Color::Cyan,
 			},
 			alert: Alert {
 				duration_ms: 250,
@@ -1086,7 +1114,11 @@ interval_ms = 40
 				enabled: false,
 				interval_ms: NonZeroU32::new(40).unwrap(),
 			},
-			library: config::Library { path: None },
+			library: config::Library {
+				path: None,
+				playlists: None,
+			},
+			list: config::List { scrolloff: 3 },
 			symbols: config::Symbols {
 				previous: "|<".into(),
 				rewind: "<<".into(),
@@ -1098,6 +1130,15 @@ interval_ms = 40
 				head: "|".into(),
 				track: "-".into(),
 				silent: "[no sound]".into(),
+				bar: "┃".into(),
+				list: "▶".into(),
+				playing: "●".into(),
+				scroll_track: "▏".into(),
+				scroll_thumb: "▎".into(),
+				ellipsis: "…".into(),
+				separator: "·".into(),
+				back: "‹".into(),
+				cursor: "▏".into(),
 			},
 		}
 	);
@@ -1232,6 +1273,15 @@ fn now_playing() {
 				head,
 				track,
 				silent: String::new(),
+				bar: "┃".into(),
+				list: "▶".into(),
+				playing: "●".into(),
+				scroll_track: "▏".into(),
+				scroll_thumb: "▎".into(),
+				ellipsis: "…".into(),
+				separator: "·".into(),
+				back: "‹".into(),
+				cursor: "▏".into(),
 			},
 			..quiet()
 		},
