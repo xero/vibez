@@ -8,7 +8,7 @@
 
 use std::{
 	collections::{HashMap, HashSet},
-	path::PathBuf,
+	path::{Path, PathBuf},
 	sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
 	thread,
 	time::{Duration, Instant},
@@ -109,7 +109,10 @@ pub enum Browse {
 /// One change to a playlist.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
-	New(String, Vec<PathBuf>),
+	/// A new playlist that starts with these tracks. The last name is the
+	/// playlist the browser showed them in. Tracks from the library have
+	/// none, and neither does a list that starts empty.
+	New(String, Vec<PathBuf>, Option<String>),
 	/// One track of this playlist added, removed, or moved.
 	Track(String, Change),
 	/// From the first name to the second.
@@ -123,8 +126,9 @@ pub enum Edit {
 /// only while the file's row still holds that path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-	/// Put this track at the end.
-	Add(PathBuf),
+	/// Put this track at the end. The name is the playlist the browser showed
+	/// it in, and a track from the library has none.
+	Add(PathBuf, Option<String>),
 	/// Take out the track at this row.
 	Remove(usize, PathBuf),
 	/// Trade the track at the first row with the one at the second.
@@ -423,9 +427,17 @@ impl App {
 				let _ = worker.send(path.clone());
 			}
 		};
+		// A track on its way into a list names the playlist the browser showed
+		// it in. `model` refuses it while that playlist is locked and no file
+		// is at the track's path, so the dead path is written nowhere else.
+		let lent = |from: &Option<String>, track: &Path| match from {
+			Some(from) => store.lends(from, track),
+			None => Ok(()),
+		};
 		let mut landed = true;
 		match edit {
-			Edit::New(name, tracks) => {
+			Edit::New(name, tracks, from) => {
+				tracks.iter().try_for_each(|track| lent(&from, track))?;
 				store.create(&name, &tracks)?;
 				let tracks = written(&name, tracks);
 				late(&tracks);
@@ -439,7 +451,8 @@ impl App {
 			Edit::Track(name, change) => {
 				let mut tracks = store.unlocked(&name)?;
 				landed = match change {
-					Change::Add(track) => {
+					Change::Add(track, from) => {
+						lent(&from, &track)?;
 						tracks.push(track);
 						true
 					}

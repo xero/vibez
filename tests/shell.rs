@@ -2392,6 +2392,13 @@ fn browser_missing() {
 		sent(),
 		[Command::Load(vec![a.clone(), gone]), Command::Jump(1)]
 	);
+	// Its path is absolute and `mix` isn't locked, so it still goes into
+	// another list.
+	ui.key('a');
+	ui.code(KeyCode::Enter);
+	let dead = format!("{}\n", music.join("gone.mp3").display());
+	assert_eq!(file("far").as_deref(), Some(&*dead));
+	assert_eq!(ui.rows()[1..5], mix);
 
 	// `stuck` is locked. A remove, a reorder, and an add each write nothing,
 	// and the alert gives the reason.
@@ -2422,6 +2429,29 @@ fn browser_missing() {
 	assert_eq!(ui.rows()[5], row("┃ ▶ stuck · 2"));
 	ui.code(KeyCode::Enter);
 	refused(&mut ui);
+	assert_eq!(ui.rows()[1], row("‹ add to  Esc"));
+
+	// That track has a file, so it still goes from `stuck` into another list.
+	let mix = file("mix").unwrap() + &format!("{}\n", a.display());
+	ui.key('k');
+	ui.code(KeyCode::Enter);
+	assert_eq!(file("mix").as_deref(), Some(&*mix));
+	assert_eq!(ui.rows()[1..5], tracks);
+	// The track with no file goes nowhere while `stuck` is locked, because the
+	// other list would take a path that names nothing. A list that exists and
+	// a new one both refuse it with the reason `stuck` gives, and nothing is
+	// written.
+	ui.key('j');
+	ui.key('a');
+	assert_eq!(ui.rows()[1], row("‹ add to  Esc"));
+	ui.code(KeyCode::Enter);
+	refused(&mut ui);
+	ui.key('n');
+	ui.key('z');
+	ui.code(KeyCode::Enter);
+	refused(&mut ui);
+	assert_eq!(["far", "mix", "z"].map(file), [Some(dead), Some(mix), None]);
+	ui.code(KeyCode::Esc);
 	assert_eq!(ui.rows()[1], row("‹ add to  Esc"));
 
 	// A rename rewrites no entry, so it still lands.

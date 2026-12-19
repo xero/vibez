@@ -63,8 +63,9 @@ enum Kind {
 	Top,
 	/// One list's tracks. No name means the library.
 	Tracks(Option<String>),
-	/// The playlists, to pick the one this track is added to.
-	Pick(PathBuf),
+	/// The playlists, to pick the one this track is added to. The name is the
+	/// list the track sits in, and no name means the library.
+	Pick(PathBuf, Option<String>),
 }
 
 enum Prompt {
@@ -111,7 +112,7 @@ fn rows<'a>(kind: &Kind, shared: &'a Shared) -> Rows<'a> {
 			let library = shared.library.as_deref().map(|tracks| (None, Ok(tracks)));
 			Rows::Lists(library.into_iter().chain(playlists).collect())
 		}
-		Kind::Pick(_) => Rows::Lists(playlists.collect()),
+		Kind::Pick(..) => Rows::Lists(playlists.collect()),
 		Kind::Tracks(list) => Rows::Tracks(tracks(shared, list.as_deref()).unwrap_or_default()),
 	}
 }
@@ -306,8 +307,8 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 			((_, Err(why)), _) => asked.push(Action::Alert(why.into())),
 			// The pick page lists only playlists, so the row has a name. The
 			// page stays up until `changed` says the track went in.
-			((Some(name), Ok(_)), Kind::Pick(track)) => {
-				let add = Change::Add(track.clone());
+			((Some(name), Ok(_)), Kind::Pick(track, from)) => {
+				let add = Change::Add(track.clone(), from.clone());
 				asked.push(Action::List(Edit::Track(name.into(), add)));
 			}
 			((name, Ok(_)), _) => {
@@ -315,8 +316,13 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 				state.over.push(Page::new(kind));
 			}
 		},
+		// The pick keeps the list the track sits in, and `app` has `model`
+		// refuse a track that a locked list found no file for.
 		(Browse::Add, Rows::Tracks(tracks), Some(i)) => {
-			state.over.push(Page::new(Kind::Pick(tracks[i].clone())));
+			if let Kind::Tracks(list) = &page.kind {
+				let pick = Kind::Pick(tracks[i].clone(), list.clone());
+				state.over.push(Page::new(pick));
+			}
 		}
 		// The library is read-only, so only a row with a name is renamed,
 		// deleted, or changed.
@@ -427,8 +433,10 @@ pub fn key(state: &mut State, shared: &Shared, key: KeyEvent) -> Vec<Action> {
 					}
 					(Some(from), _) => Edit::Rename(from.clone(), text.clone()),
 					// A list named on the pick page starts with the track.
-					(None, Kind::Pick(track)) => Edit::New(text.clone(), vec![track.clone()]),
-					(None, _) => Edit::New(text.clone(), Vec::new()),
+					(None, Kind::Pick(track, from)) => {
+						Edit::New(text.clone(), vec![track.clone()], from.clone())
+					}
+					(None, _) => Edit::New(text.clone(), Vec::new(), None),
 				};
 				return vec![Action::List(edit)];
 			}
@@ -449,7 +457,7 @@ pub fn changed(state: &mut State, shared: &Shared, asked: bool) {
 	let moved = state.moved.take().filter(|_| asked);
 	match state.page().kind {
 		// The track went into the list, picked or new, so the pick is over.
-		Kind::Pick(_) if asked => {
+		Kind::Pick(..) if asked => {
 			state.over.pop();
 		}
 		// The cursor goes to the list under its new name.
@@ -466,7 +474,7 @@ pub fn changed(state: &mut State, shared: &Shared, asked: bool) {
 				page.cursor = to;
 			}
 		}
-		Kind::Pick(_) => {}
+		Kind::Pick(..) => {}
 	}
 	// A page whose playlist is gone closes, with every page over it.
 	let gone = |page: &Page| match &page.kind {

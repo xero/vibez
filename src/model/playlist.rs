@@ -226,6 +226,20 @@ impl Store {
 		Ok(entries)
 	}
 
+	/// Refuses `track`, a row of the playlist `from`, on its way into another
+	/// list, while `from` is locked and no file is at the track's path. The
+	/// other list would take the dead path as an absolute line, and nothing
+	/// would lock it. The reason is the one `from` gives for its own tracks.
+	pub fn lends(&self, from: &str, track: &Path) -> Result<()> {
+		let locked = || {
+			let file = self.found(from);
+			let read = file.and_then(|file| load(&file, self.library.as_deref()));
+			read.is_ok_and(|(_, locked)| locked)
+		};
+		ensure!(track.is_file() || !locked(), "{from}: {LOCKED}");
+		Ok(())
+	}
+
 	/// Makes the playlist `name` from `entries`. A name that exists is
 	/// refused.
 	pub fn create(&self, name: &str, entries: &[PathBuf]) -> Result<()> {
