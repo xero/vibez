@@ -193,6 +193,8 @@ fn playlist_file() {
 	// A path that can't be read back as it was is refused, and the failed
 	// save leaves the old list as it was.
 	let before = tree(&dir);
+	// Only Unix adds a second path, so elsewhere the `mut` is unused.
+	#[cfg_attr(not(unix), allow(unused_mut))]
 	let mut bad = vec![dir.join("two\nlines.mp3")];
 	#[cfg(unix)]
 	{
