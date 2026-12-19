@@ -8,16 +8,26 @@
 
 use std::{io, sync::mpsc::Sender, thread};
 
-use crossterm::event::{self, Event as Input};
+use crossterm::{
+	event::{self, Event as Input},
+	terminal::is_raw_mode_enabled,
+};
 use ratatui::DefaultTerminal;
 
 use crate::app::Event;
 
 /// Takes the terminal: raw mode and the alternate screen. ratatui's init
 /// also installs the panic hook, which restores the terminal before a panic
-/// prints.
+/// prints. A setup that fails part way is undone before the error returns.
 pub fn init() -> io::Result<DefaultTerminal> {
-	ratatui::try_init()
+	ratatui::try_init().inspect_err(|_| {
+		// Raw mode is taken first, so with it off there is nothing to undo.
+		// An error from the undo is dropped, so the caller prints one
+		// error, the setup's.
+		if is_raw_mode_enabled().unwrap_or(false) {
+			let _ = ratatui::try_restore();
+		}
+	})
 }
 
 pub fn restore() {
