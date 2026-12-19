@@ -502,7 +502,8 @@ pub fn changed(state: &mut State, shared: &Shared, asked: bool) {
 		}
 		Kind::Pick(..) => {}
 	}
-	// A page whose playlist is gone closes, with every page over it.
+	// A page whose playlist is gone, or can no longer be read, closes, with
+	// every page over it.
 	let gone = |page: &Page| match &page.kind {
 		Kind::Tracks(Some(name)) => tracks(shared, Some(name)).is_none(),
 		_ => false,
