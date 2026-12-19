@@ -41,6 +41,8 @@ pub struct Track {
 	pub title: String,
 	pub album: Option<String>,
 	pub length: Duration,
+	/// No file is at the path. A folder there is no file.
+	pub missing: bool,
 }
 
 // The file's content picks the format, and its extension only breaks a tie,
@@ -52,7 +54,8 @@ fn open(path: &Path) -> Result<TaggedFile> {
 impl Track {
 	/// Reads the tags and the length. A file with no title, or one whose
 	/// tags can't be read, has its file name as the title. Whether such a
-	/// file plays is the player's to say.
+	/// file plays is the player's to say. A file that isn't there is marked
+	/// missing, and one that is there and holds no audio is not.
 	pub fn read(path: &Path) -> Self {
 		let name = path.file_name().unwrap_or(path.as_os_str());
 		let mut track = Self {
@@ -61,6 +64,7 @@ impl Track {
 			..Self::default()
 		};
 		let Ok(file) = open(path) else {
+			track.missing = !path.is_file();
 			return track;
 		};
 		track.length = file.properties().duration();
@@ -130,8 +134,10 @@ fn audio(path: &Path) -> bool {
 /// Any other file named directly is taken whatever its extension.
 ///
 /// A relative path is made absolute first, so a track has one path wherever
-/// it is listed. A playlist's entries come back as `playlist::read` gave
-/// them, because making a path absolute resolves a `..` on Windows only.
+/// it is listed. A playlist's entries come back as the playlist's read gave
+/// them, because making a path absolute resolves a `..` on Windows only. A
+/// relative entry with no file beside the playlist is looked for under
+/// `library`.
 pub fn queue(paths: &[PathBuf], library: Option<&Path>) -> Result<Vec<PathBuf>> {
 	let roots: Vec<&Path> = match paths {
 		[] => library.into_iter().collect(),
@@ -146,7 +152,7 @@ pub fn queue(paths: &[PathBuf], library: Option<&Path>) -> Result<Vec<PathBuf>> 
 		if is_dir {
 			queue.extend(search(root)?);
 		} else if playlist::is_file(root) {
-			queue.extend(playlist::read(root)?);
+			queue.extend(playlist::load(root, library)?.0);
 		} else {
 			queue.push(root.clone());
 		}
@@ -168,7 +174,7 @@ pub fn pick(
 	library: Option<&Path>,
 ) -> Result<(Vec<PathBuf>, Option<Vec<PathBuf>>)> {
 	let queue = match playlist {
-		Some((dir, name)) => Store::new(dir).read(name)?,
+		Some((dir, name)) => Store::new(dir).library(library).read(name)?,
 		None => queue(paths, library)?,
 	};
 	let searched = playlist.is_none() && paths.is_empty();

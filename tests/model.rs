@@ -381,3 +381,75 @@ fn playlist_edges() {
 		[fixture, fixture, &dir.join("..").join("up.mp3")]
 	);
 }
+
+#[test]
+fn bad_paths() {
+	let dir = tmp("bad_paths");
+	let (lists, library) = (dir.join("lists"), dir.join("library"));
+	// `both.mp3` is beside the playlist and under the library folder, and
+	// `far.mp3` is under the library folder only. Neither holds audio.
+	let [beside, shadowed, far] = [
+		lists.join("both.mp3"),
+		library.join("both.mp3"),
+		library.join("far.mp3"),
+	];
+	for file in [&beside, &shadowed, &far] {
+		fs::create_dir_all(file.parent().unwrap()).unwrap();
+		fs::write(file, "not audio").unwrap();
+	}
+	// An absolute entry whose file is gone.
+	let gone = dir.join("gone.mp3");
+	let mix = lists.join("mix.m3u8");
+	let text = format!("both.mp3\nfar.mp3\n{}\n", gone.display());
+	fs::write(&mix, &text).unwrap();
+
+	// With no library folder, `far.mp3` names no file. It keeps its path
+	// beside the playlist, and the list is locked: an add is refused with
+	// the reason, and nothing is written.
+	let bare = Store::new(&lists);
+	let nowhere = lists.join("far.mp3");
+	assert_eq!(bare.read("mix").unwrap(), [&*beside, &*nowhere, &*gone]);
+	let new = [dir.join("new.mp3")];
+	let before = tree(&dir);
+	let error = format!("{:#}", bare.add("mix", &new).unwrap_err());
+	assert_eq!(error, "mix: locked, a relative entry names no file");
+	assert_eq!(tree(&dir), before);
+
+	// A relative entry is looked for beside the playlist first, and then
+	// under the library folder. Through the store and as a PATH alike.
+	let store = Store::new(&lists).library(Some(&library));
+	let found = [&*beside, &*far, &*gone];
+	assert_eq!(store.read("mix").unwrap(), found);
+	assert_eq!(
+		model::queue(std::slice::from_ref(&mix), Some(&library)).unwrap(),
+		found
+	);
+	// A library folder with a relative path gives absolute entries, as its
+	// search does. The tests run in the package's folder.
+	let rel = dir.join("rel.m3u8");
+	fs::write(&rel, "quiet.mp3\n").unwrap();
+	assert_eq!(
+		model::queue(&[rel], Some(Path::new("tests/fixtures"))).unwrap(),
+		[Path::new(common::FIXTURE)]
+	);
+
+	// Every relative entry now names a file, so the list isn't locked. The
+	// dead absolute path locks nothing. The add lands, and the entry found
+	// under the library folder is written as an absolute line.
+	store.add("mix", &new).unwrap();
+	let lines: String = [&beside, &far, &gone, &new[0]]
+		.map(|path| format!("{}\n", path.display()))
+		.concat();
+	assert_eq!(fs::read_to_string(&mix).unwrap(), lines);
+	// The file holds no relative entry now, so the lock is gone without the
+	// library folder too.
+	bare.add("mix", &new).unwrap();
+
+	// A track with no file at its path is missing, and a folder there is no
+	// file. A file that is there is not missing, whether or not it holds
+	// audio.
+	assert!(Track::read(&gone).missing);
+	assert!(Track::read(&library).missing);
+	assert!(!Track::read(&far).missing);
+	assert!(!Track::read(Path::new(common::FIXTURE)).missing);
+}

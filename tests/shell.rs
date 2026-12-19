@@ -1194,6 +1194,7 @@ fn now_playing() {
 		title: "jane doe".into(),
 		album: None,
 		length: Duration::from_secs(100),
+		missing: false,
 	});
 	ui.draw();
 	assert_eq!(

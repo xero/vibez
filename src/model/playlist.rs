@@ -39,6 +39,17 @@ pub fn is_file(path: &Path) -> bool {
 /// leading one is dropped. Blank lines and lines that start with `#` are
 /// skipped.
 pub fn read(file: &Path) -> Result<Vec<PathBuf>> {
+	Ok(load(file, None)?.0)
+}
+
+// The entries as `read` gives them, and whether the list is locked. Here the
+// reading departs from RFC 8216 §4.1. A relative entry with no file beside
+// the playlist is looked for under `library`, the way mpd reads its lists
+// against its music folder. One found nowhere keeps its path beside the
+// playlist and locks the list, because a save would write that path out as
+// an absolute one that names nothing. An absolute entry is never looked
+// for, so a dead one locks nothing.
+pub(super) fn load(file: &Path, library: Option<&Path>) -> Result<(Vec<PathBuf>, bool)> {
 	let text = fs::read_to_string(file).with_context(|| file.display().to_string())?;
 	// A link's entries are relative to the file the link names, which is the
 	// file a save replaces. Only a link is resolved, because `canonicalize`
@@ -47,13 +58,28 @@ pub fn read(file: &Path) -> Result<Vec<PathBuf>> {
 	let real = fs::read_link(file).and_then(|_| fs::canonicalize(file));
 	let dir = real.as_deref().unwrap_or(file).parent();
 	let dir = dir.unwrap_or(Path::new(""));
-	Ok(text
+	// The folder search makes the library folder absolute, so the same is done
+	// here, and a file has one path wherever it is listed.
+	let library = library.and_then(|dir| path::absolute(dir).ok());
+	let mut locked = false;
+	let entries = text
 		.strip_prefix('\u{feff}')
 		.unwrap_or(&text)
 		.lines()
 		.filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
-		.map(|line| dir.join(line))
-		.collect())
+		.map(|line| {
+			let beside = dir.join(line);
+			if Path::new(line).is_absolute() || beside.is_file() {
+				return beside;
+			}
+			let found = library.as_ref().map(|dir| dir.join(line));
+			found.filter(|path| path.is_file()).unwrap_or_else(|| {
+				locked = true;
+				beside
+			})
+		})
+		.collect();
+	Ok((entries, locked))
 }
 
 // The plain form mpd and cmus write: one absolute path to a line, `\n` line
@@ -122,11 +148,22 @@ fn same(a: &Path, b: &Path) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Store {
 	dir: PathBuf,
+	library: Option<PathBuf>,
 }
 
 impl Store {
 	pub fn new(dir: impl Into<PathBuf>) -> Self {
-		Self { dir: dir.into() }
+		Self {
+			dir: dir.into(),
+			library: None,
+		}
+	}
+
+	/// Names the library folder, the second place a relative entry is looked
+	/// for.
+	pub fn library(mut self, dir: Option<&Path>) -> Self {
+		self.library = dir.map(Path::to_path_buf);
+		self
 	}
 
 	// Every operation goes through here, so a name is always a file in the
@@ -172,7 +209,17 @@ impl Store {
 
 	/// The entries of the playlist `name`, in order.
 	pub fn read(&self, name: &str) -> Result<Vec<PathBuf>> {
-		read(&self.found(name)?)
+		Ok(load(&self.found(name)?, self.library.as_deref())?.0)
+	}
+
+	/// The entries of the playlist `name`, for a change to them. A locked
+	/// playlist is refused, so no save writes out a relative entry that
+	/// names no file. The reason starts with the name and not the path, so
+	/// the cause survives when the alert cuts it.
+	pub fn unlocked(&self, name: &str) -> Result<Vec<PathBuf>> {
+		let (entries, locked) = load(&self.found(name)?, self.library.as_deref())?;
+		ensure!(!locked, "{name}: locked, a relative entry names no file");
+		Ok(entries)
 	}
 
 	/// Makes the playlist `name` from `entries`. A name that exists is
@@ -186,12 +233,12 @@ impl Store {
 		write(&self.found(name)?, entries)
 	}
 
-	/// Adds `entries` to the end of the playlist `name`.
+	/// Adds `entries` to the end of the playlist `name`. A locked playlist
+	/// is refused.
 	pub fn add(&self, name: &str, entries: &[PathBuf]) -> Result<()> {
-		let file = self.found(name)?;
-		let mut all = read(&file)?;
+		let mut all = self.unlocked(name)?;
 		all.extend_from_slice(entries);
-		write(&file, &all)
+		self.save(name, &all)
 	}
 
 	/// Gives the playlist `from` the name `to`. A name that exists is
