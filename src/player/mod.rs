@@ -1,0 +1,388 @@
+//  _____      ___ _________  _____      _______
+// _\    |____:_   \    __  \/   _//___ \\___   \_
+// \     |     /   |    !   /   _)    //    _____/
+//  \    :    /    |    |   \   |     |     |    |
+//   \       /:    |__  :    \  :     |     :    |
+//    \  __// |    /  \      /_       :       ___:
+//     \//     \\_/    \____// \\_____X0____//
+
+use std::{
+	fs::File,
+	io::BufReader,
+	path::{Path, PathBuf},
+	sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+	thread,
+	time::{Duration, Instant},
+};
+
+use rodio::{
+	Decoder, DeviceSinkBuilder, MixerDeviceSink, Source, queue::SourcesQueueOutput,
+	source::EmptyCallback,
+};
+
+/// How far one seek command jumps.
+const SEEK_STEP: Duration = Duration::from_secs(5);
+
+/// How far one volume command moves, in percent.
+const VOLUME_STEP: u8 = 5;
+
+/// The time between two position events while a track plays.
+const TICK: Duration = Duration::from_millis(250);
+
+/// What the UI asks of the player. It is plain data, so a later transport
+/// can carry it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+	/// Replaces the queue. Its first track is loaded and nothing plays.
+	Load(Vec<PathBuf>),
+	Play,
+	/// Holds the position. `Stop` goes back to the start of the track.
+	Pause,
+	Stop,
+	Rewind,
+	Forward,
+	/// `Next` and `Previous` keep playing when a track plays. Otherwise they
+	/// load the track, stopped. Both do nothing at the queue's ends.
+	Next,
+	Previous,
+	VolumeUp,
+	VolumeDown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum State {
+	#[default]
+	Stopped,
+	Playing,
+	Paused,
+}
+
+/// What the player tells the UI. Plain data, like `Command`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+	/// The track at this place in the queue is now the current one.
+	Track(usize),
+	/// Sent on every change, and again each time a track starts.
+	State(State),
+	/// Sent about four times a second while a track plays, and after any
+	/// command that moves the position.
+	Position(Duration),
+	/// From 0 to 1.
+	Volume(f32),
+	/// A file that won't play, a seek that failed, or a sound device that
+	/// can't be opened.
+	Error(String),
+}
+
+/// Where the sound goes.
+pub enum Output {
+	/// The default sound device. When it can't be opened the player reports
+	/// that and runs as `Silent`.
+	Default,
+	/// Nowhere. A thread pulls the audio at the speed a device would, so
+	/// the position and the end of a track come when they would with sound.
+	Silent,
+}
+
+enum Msg {
+	Command(Command),
+	/// The track that was the `n`th to start has run out.
+	Ended(u64),
+	/// The UI dropped its sender.
+	Quit,
+}
+
+/// Starts the audio thread and returns the sender of its commands. `notify`
+/// runs on that thread, once for each event. The call returns when the
+/// output is open, so anything the sound device's driver prints comes
+/// before the caller takes the terminal.
+pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<Command> {
+	let (commands, from_ui) = mpsc::channel();
+	let (tx, rx) = mpsc::channel();
+	let (ready, opened) = mpsc::channel();
+	// The audio thread waits on one channel, and std has no way to wait on
+	// two. So this thread moves the UI's commands onto the channel that the
+	// end of a track is sent on.
+	let forward = tx.clone();
+	thread::spawn(move || {
+		for command in from_ui {
+			if forward.send(Msg::Command(command)).is_err() {
+				return;
+			}
+		}
+		let _ = forward.send(Msg::Quit);
+	});
+	thread::spawn(move || {
+		// The device handle isn't `Send` on every system, so it is made on
+		// the thread that keeps it.
+		let (sink, error) = match output {
+			Output::Default => match DeviceSinkBuilder::open_default_sink() {
+				Ok(mut sink) => {
+					sink.log_on_drop(false);
+					(Some(sink), None)
+				}
+				Err(e) => (None, Some(format!("can't open the sound device: {e}"))),
+			},
+			Output::Silent => (None, None),
+		};
+		let rodio = match &sink {
+			Some(sink) => rodio::Player::connect_new(sink.mixer()),
+			None => {
+				let (rodio, out) = rodio::Player::new();
+				thread::spawn(move || drain(out));
+				rodio
+			}
+		};
+		let _ = ready.send(());
+		let mut audio = Audio {
+			rodio,
+			_sink: sink,
+			notify,
+			tx,
+			queue: vec![],
+			at: 0,
+			state: State::Stopped,
+			volume: 100,
+			started: 0,
+		};
+		audio.turn(audio.volume);
+		if let Some(error) = error {
+			audio.emit(Event::Error(error));
+		}
+		audio.run(&rx);
+	});
+	let _ = opened.recv();
+	commands
+}
+
+// Stands in for a sound device. It ends when the player is dropped and its
+// queue runs dry.
+fn drain(mut out: SourcesQueueOutput) {
+	const CHUNK: Duration = Duration::from_millis(10);
+	let mut due = Instant::now();
+	loop {
+		let samples = out.sample_rate().get() / 100 * u32::from(out.channels().get());
+		for _ in 0..samples.max(1) {
+			if out.next().is_none() {
+				return;
+			}
+		}
+		due += CHUNK;
+		thread::sleep(due.saturating_duration_since(Instant::now()));
+	}
+}
+
+fn decode(path: &Path) -> Result<Decoder<BufReader<File>>, String> {
+	let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+	Decoder::try_from(file).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+struct Audio<F> {
+	rodio: rodio::Player,
+	/// Dropping the device handle ends the sound, so it lives as long as
+	/// the thread.
+	_sink: Option<MixerDeviceSink>,
+	notify: F,
+	/// The sender each track's end callback gets a clone of.
+	tx: Sender<Msg>,
+	queue: Vec<PathBuf>,
+	at: usize,
+	state: State,
+	/// In percent, so twenty steps down from full are exactly zero.
+	volume: u8,
+	/// How many tracks have started. An end callback carries the count it
+	/// was made at, so one from a track that is no longer current is
+	/// ignored.
+	started: u64,
+}
+
+impl<F: Fn(Event)> Audio<F> {
+	fn emit(&self, event: Event) {
+		(self.notify)(event);
+	}
+
+	fn run(&mut self, rx: &Receiver<Msg>) {
+		// When the next position event is due. Only a playing track has a
+		// position to report, so a paused or stopped player waits with no
+		// timeout and does no work.
+		let mut tick: Option<Instant> = None;
+		loop {
+			let msg = match tick {
+				Some(due) => match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
+					Ok(msg) => msg,
+					Err(RecvTimeoutError::Timeout) => {
+						self.emit(Event::Position(self.rodio.get_pos()));
+						tick = Some(Instant::now() + TICK);
+						continue;
+					}
+					Err(RecvTimeoutError::Disconnected) => return,
+				},
+				None => match rx.recv() {
+					Ok(msg) => msg,
+					Err(_) => return,
+				},
+			};
+			match msg {
+				Msg::Command(command) => self.obey(command),
+				Msg::Ended(n) if n == self.started && self.state == State::Playing => self.ended(),
+				Msg::Ended(_) => {}
+				Msg::Quit => return,
+			}
+			tick = (self.state == State::Playing)
+				.then(|| tick.unwrap_or_else(|| Instant::now() + TICK));
+		}
+	}
+
+	fn obey(&mut self, command: Command) {
+		match command {
+			Command::Load(queue) => {
+				self.halt();
+				self.queue = queue;
+				self.at = 0;
+				if !self.queue.is_empty() {
+					self.emit(Event::Track(0));
+				}
+			}
+			Command::Play => match self.state {
+				State::Stopped => self.start(),
+				State::Paused => {
+					self.rodio.play();
+					self.set(State::Playing);
+				}
+				State::Playing => {}
+			},
+			Command::Pause if self.state == State::Playing => {
+				self.rodio.pause();
+				self.set(State::Paused);
+				self.emit(Event::Position(self.rodio.get_pos()));
+			}
+			Command::Pause => {}
+			Command::Stop => self.halt(),
+			Command::Rewind | Command::Forward => self.seek(command == Command::Forward),
+			Command::Next | Command::Previous => self.step(command == Command::Next),
+			Command::VolumeUp => self.turn(self.volume.saturating_add(VOLUME_STEP).min(100)),
+			Command::VolumeDown => self.turn(self.volume.saturating_sub(VOLUME_STEP)),
+		}
+	}
+
+	fn set(&mut self, state: State) {
+		if self.state != state {
+			self.state = state;
+			self.emit(Event::State(state));
+		}
+	}
+
+	fn turn(&mut self, percent: u8) {
+		self.volume = percent;
+		let volume = f32::from(percent) / 100.0;
+		self.rodio.set_volume(volume);
+		self.emit(Event::Volume(volume));
+	}
+
+	/// Ends playback and goes back to the start of the current track.
+	fn halt(&mut self) {
+		if self.state != State::Stopped {
+			self.rodio.stop();
+			self.set(State::Stopped);
+			self.emit(Event::Position(Duration::ZERO));
+		}
+	}
+
+	/// Plays the current track from its start. A file that won't decode is
+	/// skipped. Its error goes out after the next track has started, so the
+	/// error is still up while that track plays.
+	fn start(&mut self) {
+		let from = self.at;
+		let mut failed = vec![];
+		let source = loop {
+			let Some(path) = self.queue.get(self.at) else {
+				return;
+			};
+			match decode(path) {
+				Ok(source) => break Some(source),
+				Err(e) => failed.push(e),
+			}
+			if self.at + 1 == self.queue.len() {
+				break None;
+			}
+			self.at += 1;
+		};
+		if self.at != from {
+			self.emit(Event::Track(self.at));
+		}
+		match source {
+			Some(source) => {
+				self.started += 1;
+				let (tx, n) = (self.tx.clone(), self.started);
+				// A stop while paused leaves the pause set.
+				self.rodio.play();
+				self.rodio.append(source);
+				// The callback runs on the thread that pulls the audio, when
+				// the track before it runs out. A stop doesn't run it.
+				self.rodio.append(EmptyCallback::new(Box::new(move || {
+					let _ = tx.send(Msg::Ended(n));
+				})));
+				self.state = State::Playing;
+				self.emit(Event::State(State::Playing));
+				self.emit(Event::Position(Duration::ZERO));
+			}
+			None => self.halt(),
+		}
+		for error in failed {
+			self.emit(Event::Error(error));
+		}
+	}
+
+	/// The current track ran out. The next one plays, and at the end of the
+	/// queue the player stops.
+	fn ended(&mut self) {
+		if self.at + 1 < self.queue.len() {
+			self.at += 1;
+			self.emit(Event::Track(self.at));
+			self.start();
+		} else {
+			self.halt();
+		}
+	}
+
+	fn step(&mut self, forward: bool) {
+		let to = if forward {
+			self.at + 1
+		} else {
+			self.at.wrapping_sub(1)
+		};
+		if to >= self.queue.len() {
+			return;
+		}
+		let playing = self.state == State::Playing;
+		if playing {
+			self.rodio.stop();
+		} else {
+			self.halt();
+		}
+		self.at = to;
+		self.emit(Event::Track(to));
+		if playing {
+			self.start();
+		}
+	}
+
+	// The audio crate seeks to an absolute position and holds a seek past
+	// the end at the end, which ends the track. A stopped player has no
+	// track to seek in.
+	fn seek(&mut self, forward: bool) {
+		if self.state == State::Stopped {
+			return;
+		}
+		let pos = self.rodio.get_pos();
+		let to = if forward {
+			pos + SEEK_STEP
+		} else {
+			pos.saturating_sub(SEEK_STEP)
+		};
+		match self.rodio.try_seek(to) {
+			Ok(()) => self.emit(Event::Position(to)),
+			Err(e) => self.emit(Event::Error(format!("can't seek: {e}"))),
+		}
+	}
+}
