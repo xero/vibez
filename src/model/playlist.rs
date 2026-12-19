@@ -216,6 +216,13 @@ impl Store {
 		Ok(load(&self.found(name)?, self.library.as_deref())?.0)
 	}
 
+	/// The entries of the playlist `name`, in order, and whether the playlist
+	/// is locked. Both come from one read of the file, so the lock is never
+	/// older or newer than the entries.
+	pub fn load(&self, name: &str) -> Result<(Vec<PathBuf>, bool)> {
+		load(&self.found(name)?, self.library.as_deref())
+	}
+
 	/// The entries of the playlist `name`, for a change to them. A locked
 	/// playlist is refused, so no save writes out a relative entry that
 	/// names no file. The reason starts with the name and not the path, so
