@@ -12,7 +12,7 @@ use std::{
 	path::{Path, PathBuf},
 	sync::{
 		Arc, Mutex, Weak,
-		atomic::{AtomicBool, Ordering},
+		atomic::{AtomicBool, AtomicUsize, Ordering},
 		mpsc::{self, Receiver, RecvTimeoutError, Sender},
 	},
 	thread,
@@ -20,10 +20,11 @@ use std::{
 };
 
 use rodio::{
-	CpalError, CpalErrorKind, Decoder, DeviceSinkBuilder, DeviceTrait, MixerDeviceSink, Source,
+	ChannelCount, CpalError, CpalErrorKind, Decoder, DeviceSinkBuilder, DeviceTrait,
+	MixerDeviceSink, Sample, SampleRate, Source,
 	cpal::{self, traits::HostTrait},
 	queue::SourcesQueueOutput,
-	source::EmptyCallback,
+	source::{EmptyCallback, SeekError},
 	stream::DeviceSinkError,
 };
 
@@ -36,11 +37,11 @@ const VOLUME_STEP: u8 = 5;
 /// The time between two position events while a track plays.
 const TICK: Duration = Duration::from_millis(250);
 
-/// How long a playing track's position may stand still before the player
-/// takes its sound device for stalled. A stall comes with no error, and a
-/// slow device takes a moment to start pulling. Giving a device up can't be
-/// undone while vibez runs, so the wait leans long. Nobody has timed a slow
-/// device here, so the number may need tuning.
+/// How long the output may pull no audio while a track plays before the
+/// player takes its sound device for stalled. A stall comes with no error,
+/// and a slow device takes a moment to start pulling. Giving a device up
+/// can't be undone while vibez runs, so the wait leans long. Nobody has timed
+/// a slow device here, so the number may need tuning.
 const STALL: Duration = Duration::from_secs(5);
 
 /// How long the same error of the sound device stays unsent after it goes
@@ -112,9 +113,10 @@ pub enum Output {
 	/// Nowhere. A thread pulls the audio at the speed a device would, so
 	/// the position and the end of a track come when they would with sound.
 	Silent,
-	/// `Silent` with the switches of a `Rig`, so a test can stall the output
-	/// or raise a device's error with no device. The player takes it for a
-	/// device, and gives it up for a plain `Silent` as it does a real one.
+	/// `Silent` with the switches of a `Rig`, so a test can stall the output,
+	/// raise a device's error, or slow a track's source with no device. The
+	/// player takes it for a device, and gives it up for a plain `Silent` as
+	/// it does a real one.
 	Rigged(Rig),
 }
 
@@ -123,6 +125,7 @@ pub enum Output {
 #[derive(Clone, Default)]
 pub struct Rig {
 	stalled: Arc<AtomicBool>,
+	slowed: Arc<AtomicBool>,
 	/// What the audio crate would call with a device's error. The audio
 	/// thread sets it when the output opens.
 	report: Arc<Mutex<Option<Report>>>,
@@ -134,6 +137,13 @@ impl Rig {
 	/// Stops the output pulling audio, or lets it pull again.
 	pub fn stall(&self, on: bool) {
 		self.stalled.store(on, Ordering::Relaxed);
+	}
+
+	/// Makes the source of a track block, or lets it go on. While it is on,
+	/// the output's pull goes into the source and doesn't return, as it
+	/// does on a read of a file that hangs. The output itself runs on.
+	pub fn slow(&self, on: bool) {
+		self.slowed.store(on, Ordering::Relaxed);
 	}
 
 	/// Raises the error a sound device reports for `fault`. It takes the
@@ -233,7 +243,8 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 			volume: 100,
 			started: 0,
 			base: Duration::ZERO,
-			seen: None,
+			pulls: Arc::default(),
+			heard: None,
 			stuck: Duration::ZERO,
 			told: vec![],
 		};
@@ -292,7 +303,7 @@ fn report(tx: Sender<Msg>) -> impl Fn(CpalError) + Clone + Send + 'static {
 // queue runs dry. On a rigged output it pulls nothing while the stall switch
 // is on, and it ends when the audio thread drops the rig, as a device's
 // stream ends with its handle.
-fn drain(mut out: SourcesQueueOutput, rig: Option<Weak<Rig>>) {
+fn drain(mut out: Pulled, rig: Option<Weak<Rig>>) {
 	const CHUNK: Duration = Duration::from_millis(10);
 	let mut due = Instant::now();
 	loop {
@@ -312,6 +323,68 @@ fn drain(mut out: SourcesQueueOutput, rig: Option<Weak<Rig>>) {
 		due += CHUNK;
 		thread::sleep(due.saturating_duration_since(Instant::now()));
 	}
+}
+
+// The queue of one rodio player, as the output pulls it. It counts the pulls,
+// so the player can tell an output that asks for no audio from a source that
+// is slow to give it.
+struct Pulled {
+	out: SourcesQueueOutput,
+	/// One more when a pull starts and one more when it returns. An odd
+	/// count is a pull that has not returned.
+	pulls: Arc<AtomicUsize>,
+}
+
+impl Iterator for Pulled {
+	type Item = Sample;
+
+	fn next(&mut self) -> Option<Sample> {
+		self.pulls.fetch_add(1, Ordering::Relaxed);
+		let sample = self.out.next();
+		self.pulls.fetch_add(1, Ordering::Relaxed);
+		sample
+	}
+
+	fn size_hint(&self) -> (usize, Option<usize>) {
+		self.out.size_hint()
+	}
+}
+
+impl Source for Pulled {
+	fn current_span_len(&self) -> Option<usize> {
+		self.out.current_span_len()
+	}
+
+	fn channels(&self) -> ChannelCount {
+		self.out.channels()
+	}
+
+	fn sample_rate(&self) -> SampleRate {
+		self.out.sample_rate()
+	}
+
+	fn total_duration(&self) -> Option<Duration> {
+		self.out.total_duration()
+	}
+
+	fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+		self.out.try_seek(pos)
+	}
+}
+
+// A track's source on a rigged output. While the rig's slow switch is on, a
+// pull of it waits and doesn't return, as a pull waits on a read of a file
+// that hangs. The wait ends when the audio thread drops the rig.
+fn slow(source: Decoder<BufReader<File>>, rig: Weak<Rig>) -> impl Source + Send + 'static {
+	const CHECK: Duration = Duration::from_millis(10);
+	source.periodic_access(CHECK, move |_| {
+		while rig
+			.upgrade()
+			.is_some_and(|rig| rig.slowed.load(Ordering::Relaxed))
+		{
+			thread::sleep(CHECK);
+		}
+	})
 }
 
 // An error starts with the file's name and leaves its folders out, so the
@@ -350,9 +423,11 @@ struct Audio<F> {
 	/// Where in the track the rodio player began. Its own position counts
 	/// from there.
 	base: Duration,
-	/// The position at the rodio player's last tick, and how long the
-	/// position has stood there while the track played.
-	seen: Option<Duration>,
+	/// The count of the output's pulls of the rodio player, what it was at
+	/// the player's last tick, and how long the output has pulled nothing
+	/// while the track played.
+	pulls: Arc<AtomicUsize>,
+	heard: Option<usize>,
 	stuck: Duration,
 	/// The device errors sent in the last `REPEAT`, and when each went out.
 	told: Vec<(String, Instant)>,
@@ -401,19 +476,24 @@ impl<F: Fn(Event)> Audio<F> {
 	}
 
 	/// Sends the position of the playing track, and takes the device for
-	/// stalled when the position has stood still for `STALL`. The time is
-	/// counted in ticks and not on the clock, so a machine that slept and
-	/// woke has stalled nothing. A new rodio player's first tick only notes
-	/// where it stands.
+	/// stalled when the output has pulled no audio for `STALL`. A standing
+	/// position doesn't show that. It also stands while a pull waits inside
+	/// the track's source, on a read of a file that hangs. The output asked
+	/// for that audio, so a slow source stalls nothing, however long it
+	/// takes. The time is counted in ticks and not on the clock, so a machine
+	/// that slept and woke has stalled nothing. A new rodio player's first
+	/// tick only notes the count.
 	fn tick(&mut self) {
-		let at = self.pos();
-		self.emit(Event::Position(at));
-		self.stuck = if self.seen == Some(at) {
+		self.emit(Event::Position(self.pos()));
+		let pulls = self.pulls.load(Ordering::Relaxed);
+		// An even count that stands is an output that asked for nothing. An
+		// odd one is a pull that waits inside the source.
+		self.stuck = if self.heard == Some(pulls) && pulls.is_multiple_of(2) {
 			self.stuck + TICK
 		} else {
 			Duration::ZERO
 		};
-		self.seen = Some(at);
+		self.heard = Some(pulls);
 		if self.stuck >= STALL && self.wired() {
 			self.fall("stalled");
 		}
@@ -573,10 +653,18 @@ impl<F: Fn(Event)> Audio<F> {
 		if self.state == State::Paused {
 			rodio.pause();
 		}
-		(self.base, self.seen) = (at, None);
+		let out = Pulled {
+			out,
+			pulls: Arc::default(),
+		};
+		(self.base, self.pulls, self.heard) = (at, out.pulls.clone(), None);
 		self.started += 1;
 		let (tx, n) = (self.tx.clone(), self.started);
-		rodio.append(source);
+		let rig = self.rig.as_ref().map(Arc::downgrade);
+		match rig.clone() {
+			Some(rig) => rodio.append(slow(source, rig)),
+			None => rodio.append(source),
+		}
 		// The callback runs on the thread that pulls the audio, when the
 		// track before it runs out. A stop doesn't run it.
 		rodio.append(EmptyCallback::new(Box::new(move || {
@@ -588,7 +676,6 @@ impl<F: Fn(Event)> Audio<F> {
 		match &self.sink {
 			Some(sink) => sink.mixer().add(out),
 			None => {
-				let rig = self.rig.as_ref().map(Arc::downgrade);
 				thread::spawn(move || drain(out, rig));
 			}
 		}

@@ -505,3 +505,57 @@ fn lost_device() {
 	rig.fail(Fault::Lost);
 	assert_eq!(heard(), []);
 }
+
+#[test]
+fn slow_source() {
+	// Longer than the 5 seconds of ticks an output may pull nothing before
+	// the player takes it for stalled.
+	const BLOCK: Duration = Duration::from_secs(6);
+	let dir = common::tmp("slow_source");
+	let (rig, player, events) = rigged();
+	let queue = vec![wav(dir.join("a.wav"), 12_000)];
+	player.send(Command::Load(queue)).unwrap();
+	player.send(Command::Play).unwrap();
+	wait(&events, |e| {
+		(*e == Event::State(State::Playing)).then_some(())
+	});
+	let mut held = past(&events, Duration::ZERO);
+
+	// The track's source blocks, and the output pulls on. A pull that was on
+	// its way can still move the position, so the source has blocked once
+	// two positions in a row are the same.
+	rig.slow(true);
+	let blocked = Instant::now();
+	let stood = (0..PATIENCE).any(|_| match next(&events) {
+		Event::Position(at) if at == held => true,
+		Event::Position(at) => {
+			held = at;
+			false
+		}
+		other => panic!("{other:?}"),
+	});
+	assert!(stood, "the position moves through a blocked source");
+
+	// The output asks for the audio all the while, so a slow source is no
+	// stall and the player keeps its device. Nothing comes but the position,
+	// and it stands.
+	while blocked.elapsed() < BLOCK {
+		assert_eq!(next(&events), Event::Position(held));
+	}
+
+	// A key is answered while the source is still blocked.
+	player.send(Command::VolumeDown).unwrap();
+	let answered = (0..PATIENCE).any(|_| match next(&events) {
+		Event::Volume(_) => true,
+		event => {
+			assert_eq!(event, Event::Position(held));
+			false
+		}
+	});
+	assert!(answered, "no answer to a key while the source is blocked");
+	assert_eq!(next(&events), Event::Position(held));
+
+	// The source gives its audio again, and the track plays on.
+	rig.slow(false);
+	past(&events, held);
+}
