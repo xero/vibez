@@ -356,9 +356,12 @@ fn byte(text: &str, at: usize) -> usize {
 /// Takes a key for the header line. Only a pane with the header line open
 /// gets a key here, because every other browser key has a row in the keymap.
 pub fn key(state: &mut State, shared: &Shared, key: KeyEvent) -> Vec<Action> {
-	// A character typed with ctrl or alt held isn't text.
+	// A character typed with ctrl or alt held isn't text. With both held it
+	// is, because Windows reports AltGr as the two together.
+	let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+	let held = key.modifiers - KeyModifiers::SHIFT;
 	let typed = match key.code {
-		KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => Some(c),
+		KeyCode::Char(c) if held.is_empty() || held == altgr => Some(c),
 		_ => None,
 	};
 	let page = state.over.last_mut().unwrap_or(&mut state.top);

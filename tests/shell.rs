@@ -1869,6 +1869,18 @@ fn browser_find() {
 	typed(&mut ui, "dune");
 	assert_eq!(ui.rows()[1], format!("│{:29}│", "find: dune  1 of 4"));
 	assert_eq!(ui.rows()[3], format!("│{:29}│", "┃ arrakis · Converge"));
+
+	// Windows reports a character typed with AltGr as one typed with ctrl
+	// and alt both held, so it is text. With one of the two held it isn't.
+	ui.code(KeyCode::Esc);
+	ui.key('/');
+	ui.press(
+		KeyCode::Char('@'),
+		KeyModifiers::CONTROL | KeyModifiers::ALT,
+	);
+	ui.press(KeyCode::Char('x'), KeyModifiers::CONTROL);
+	ui.press(KeyCode::Char('x'), KeyModifiers::ALT);
+	assert_eq!(ui.rows()[1], format!("│{:29}│", "find: @  0 of 4"));
 }
 
 #[test]
