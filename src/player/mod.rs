@@ -36,6 +36,13 @@ const VOLUME_STEP: u8 = 5;
 /// The time between two position events while a track plays.
 const TICK: Duration = Duration::from_millis(250);
 
+/// How long a playing track's position may stand still before the player
+/// takes its sound device for stalled. A stall comes with no error, and a
+/// slow device takes a moment to start pulling. Giving a device up can't be
+/// undone while vibez runs, so the wait leans long. Nobody has timed a slow
+/// device here, so the number may need tuning.
+const STALL: Duration = Duration::from_secs(5);
+
 /// How long the same error of the sound device stays unsent after it goes
 /// out once.
 const REPEAT: Duration = Duration::from_secs(5);
@@ -217,6 +224,8 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 			volume: 100,
 			started: 0,
 			base: Duration::ZERO,
+			seen: None,
+			stuck: Duration::ZERO,
 			told: vec![],
 		};
 		audio.turn(audio.volume);
@@ -324,11 +333,11 @@ struct Audio<F> {
 	/// pulls the audio, and a stalled device never pulls. A new player
 	/// needs neither call.
 	rodio: rodio::Player,
-	/// Dropping the device handle ends the sound, so it lives as long as
-	/// the thread.
+	/// Dropping the device handle ends the sound, so it lives until the
+	/// player gives the device up.
 	sink: Option<MixerDeviceSink>,
-	/// The rig of a rigged output. The threads that drain the audio end when
-	/// it is dropped.
+	/// The rig of a rigged output, which the player gives up as it does a
+	/// device. The threads that drain the audio end when it is dropped.
 	rig: Option<Arc<Rig>>,
 	notify: F,
 	/// The sender each track's end callback gets a clone of.
@@ -345,6 +354,10 @@ struct Audio<F> {
 	/// Where in the track the rodio player began. Its own position counts
 	/// from there.
 	base: Duration,
+	/// The position at the rodio player's last tick, and how long the
+	/// position has stood there while the track played.
+	seen: Option<Duration>,
+	stuck: Duration,
 	/// The device errors sent in the last `REPEAT`, and when each went out.
 	told: Vec<(String, Instant)>,
 }
@@ -368,8 +381,8 @@ impl<F: Fn(Event)> Audio<F> {
 				Some(due) => match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
 					Ok(msg) => msg,
 					Err(RecvTimeoutError::Timeout) => {
-						self.emit(Event::Position(self.pos()));
-						tick = Some(Instant::now() + TICK);
+						self.tick();
+						tick = (self.state == State::Playing).then(|| Instant::now() + TICK);
 						continue;
 					}
 					Err(RecvTimeoutError::Disconnected) => return,
@@ -391,13 +404,65 @@ impl<F: Fn(Event)> Audio<F> {
 		}
 	}
 
+	/// Sends the position of the playing track, and takes the device for
+	/// stalled when the position has stood still for `STALL`. The time is
+	/// counted in ticks and not on the clock, so a machine that slept and
+	/// woke has stalled nothing. A new rodio player's first tick only notes
+	/// where it stands.
+	fn tick(&mut self) {
+		let at = self.pos();
+		self.emit(Event::Position(at));
+		self.stuck = if self.seen == Some(at) {
+			self.stuck + TICK
+		} else {
+			Duration::ZERO
+		};
+		self.seen = Some(at);
+		if self.stuck >= STALL && self.wired() {
+			self.fall("stalled");
+		}
+	}
+
+	/// Whether a device, real or rigged, takes the audio.
+	fn wired(&self) -> bool {
+		self.sink.is_some() || self.rig.is_some()
+	}
+
+	/// Gives up a sound device that is lost or stalled, and carries on with
+	/// no sound in the state the player was in. It happens once. No device
+	/// is left after it, so no later error or stall is a device's, and the
+	/// sound comes back only when vibez starts again.
+	fn fall(&mut self, why: &str) {
+		let at = self.pos();
+		(self.sink, self.rig) = (None, None);
+		self.emit(Event::NoDevice);
+		self.emit(Event::Error(format!("sound device: {why}, playing silent")));
+		// A stopped player has no track to carry on, and its next start
+		// makes a rodio player of its own.
+		if self.state != State::Stopped
+			&& let Err(e) = self.cue(at)
+		{
+			self.halt();
+			self.emit(Event::Error(e));
+		}
+	}
+
 	/// Sorts an error of the open device by its kind. An error is sent once,
 	/// and the same text again only after `REPEAT`, so a burst of one error
 	/// is one alert.
 	fn fault(&mut self, kind: CpalErrorKind, error: String) {
+		// A device the player gave up can still have an error on its way.
+		if !self.wired() {
+			return;
+		}
 		match kind {
+			CpalErrorKind::DeviceNotAvailable => self.fall("lost"),
 			// The stream moved to the new default output and still runs.
 			CpalErrorKind::DeviceChanged => {}
+			// A stream that is no longer valid comes here too. Windows says
+			// so when the default device changes and the old stream still
+			// runs, so that kind is no loss by itself. A stream that did
+			// die stops pulling, and the stall count finds it.
 			_ => {
 				let error = format!("sound device: {error}");
 				let now = Instant::now();
@@ -512,7 +577,7 @@ impl<F: Fn(Event)> Audio<F> {
 		if self.state == State::Paused {
 			self.rodio.pause();
 		}
-		self.base = at;
+		(self.base, self.seen) = (at, None);
 		self.started += 1;
 		let (tx, n) = (self.tx.clone(), self.started);
 		self.rodio.append(source);

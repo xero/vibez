@@ -106,6 +106,21 @@ fn near(a: Duration, b: Duration) -> bool {
 	a.abs_diff(b) < Duration::from_millis(100)
 }
 
+/// How many position events a wait reads before it fails. They come while a
+/// track plays whatever else happens, so a wait that counted none of them
+/// could hang the test.
+const PATIENCE: usize = 40;
+
+/// The first position past `from`. Any other event fails the test.
+fn past(events: &Receiver<Event>, from: Duration) -> Duration {
+	(0..PATIENCE)
+		.find_map(|_| match next(events) {
+			Event::Position(at) => (at > from).then_some(at),
+			other => panic!("{other:?}"),
+		})
+		.expect("the position stands still")
+}
+
 #[test]
 fn controls() {
 	let dir = common::tmp("controls");
@@ -366,11 +381,14 @@ fn stall() {
 	let (rig, player, events) = rigged();
 	player.send(Command::Load(queue)).unwrap();
 	player.send(Command::Play).unwrap();
-	let moving = |e: &Event| position(e).filter(|at| *at > Duration::ZERO);
-	let before = wait(&events, moving);
+	wait(&events, |e| {
+		(*e == Event::State(State::Playing)).then_some(())
+	});
+	let before = past(&events, Duration::ZERO);
 
 	// The output stops pulling. Each command that used to wait for the
-	// output is answered, and so is the volume key sent behind it.
+	// output is answered, and so is the volume key sent behind it, before
+	// the player gives the device up.
 	rig.stall(true);
 	let answers = |commands: &[Command]| {
 		for command in commands.iter().cloned().chain([Command::VolumeDown]) {
@@ -380,6 +398,7 @@ fn stall() {
 		loop {
 			match next(&events) {
 				Event::Volume(_) => return got,
+				Event::NoDevice => panic!("no device after {got:?}"),
 				event => got.push(event),
 			}
 		}
@@ -393,12 +412,40 @@ fn stall() {
 		"{seeked:?}"
 	);
 	assert!(answers(&[Command::Next]).contains(&Event::Track(1)));
+	let played = Instant::now();
 	let again = answers(&[Command::Stop, Command::Play]);
 	assert!(again.contains(&Event::State(State::Stopped)), "{again:?}");
 	assert!(again.ends_with(&[
 		Event::State(State::Playing),
 		Event::Position(Duration::ZERO)
 	]));
+
+	// The position stands still, and the player gives the device up: the
+	// no-device event, and then the error that says why. The player waits
+	// for 5 seconds of its ticks from the play. The test asks for 4, which
+	// leaves room under that.
+	let gave_up = (0..PATIENCE).any(|_| match next(&events) {
+		Event::Position(at) => {
+			assert_eq!(at, Duration::ZERO);
+			false
+		}
+		Event::NoDevice => true,
+		other => panic!("{other:?}"),
+	});
+	assert!(gave_up, "the player kept a stalled device");
+	assert!(played.elapsed() >= Duration::from_secs(4));
+	let error = "sound device: stalled, playing silent";
+	assert_eq!(next(&events), Event::Error(error.into()));
+
+	// The track plays on with no sound. Nothing but the position comes, and
+	// it moves again.
+	let moved = past(&events, Duration::ZERO);
+	// The silent output has no stall switch, so the rig's stalls nothing
+	// now and no second no-device event can come. One chunk can be on its
+	// way when a switch turns, so the position has to move twice.
+	rig.stall(false);
+	rig.stall(true);
+	past(&events, past(&events, moved));
 }
 
 #[test]
@@ -408,7 +455,10 @@ fn lost_device() {
 	let queue = vec![wav(dir.join("a.wav"), 12_000)];
 	player.send(Command::Load(queue)).unwrap();
 	player.send(Command::Play).unwrap();
-	wait(&events, |e| position(e).filter(|at| *at > Duration::ZERO));
+	wait(&events, |e| {
+		(*e == Event::State(State::Playing)).then_some(())
+	});
+	past(&events, Duration::ZERO);
 	// What the player has sent by the time it answers a volume key, less the
 	// position events. A device's error is on the audio thread's channel
 	// before the key is sent, so what it brings comes first.
@@ -442,4 +492,16 @@ fn lost_device() {
 	// seconds are not up.
 	rig.fail(Fault::Invalidated);
 	assert_ne!(error(&heard()), glitch);
+
+	// A lost device: the no-device event, and then the error that says why.
+	rig.fail(Fault::Lost);
+	let lost = Event::Error("sound device: lost, playing silent".into());
+	assert_eq!(heard(), [Event::NoDevice, lost]);
+
+	// The track plays on with no sound, so the position keeps moving.
+	past(&events, past(&events, Duration::ZERO));
+
+	// No device is left, so a second loss brings nothing.
+	rig.fail(Fault::Lost);
+	assert_eq!(heard(), []);
 }
