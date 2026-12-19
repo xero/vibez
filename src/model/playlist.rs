@@ -1,0 +1,185 @@
+//  _____      ___ _________  _____      _______
+// _\    |____:_   \    __  \/   _//___ \\___   \_
+// \     |     /   |    !   /   _)    //    _____/
+//  \    :    /    |    |   \   |     |     |    |
+//   \       /:    |__  :    \  :     |     :    |
+//    \  __// |    /  \      /_       :       ___:
+//     \//     \\_/    \____// \\_____X0____//
+
+use std::{
+	fs, io,
+	path::{self, Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+
+/// The extension of the playlists vibez keeps.
+const EXTENSION: &str = "m3u8";
+
+// Microsoft, "Naming Files, Paths, and Namespaces", Naming Conventions. The
+// device names Windows reserves in every folder, compared without case.
+const RESERVED: [&str; 28] = [
+	"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+	"COM9", "COM¹", "COM²", "COM³", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8",
+	"LPT9", "LPT¹", "LPT²", "LPT³",
+];
+
+/// A playlist file is a PATH that ends in `.m3u8` or `.m3u`, in any letter
+/// case.
+pub fn is_file(path: &Path) -> bool {
+	path.extension()
+		.and_then(|ext| ext.to_str())
+		.is_some_and(|ext| ext.eq_ignore_ascii_case(EXTENSION) || ext.eq_ignore_ascii_case("m3u"))
+}
+
+/// The entries of a playlist file, in the file's order. Two rules come from
+/// RFC 8216 (HTTP Live Streaming) §4.1, Definition of a Playlist, the
+/// nearest published text: the file is UTF-8, and a relative entry is
+/// relative to the playlist. That text forbids a byte order mark, and here a
+/// leading one is dropped. Blank lines and lines that start with `#` are
+/// skipped.
+pub fn read(file: &Path) -> Result<Vec<PathBuf>> {
+	let text = fs::read_to_string(file).with_context(|| file.display().to_string())?;
+	let dir = file.parent().unwrap_or(Path::new(""));
+	Ok(text
+		.strip_prefix('\u{feff}')
+		.unwrap_or(&text)
+		.lines()
+		.filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+		.map(|line| dir.join(line))
+		.collect())
+}
+
+// The plain form mpd and cmus write: one absolute path to a line, `\n` line
+// ends, and no `#EXTM3U` or `#EXTINF` line. The text goes to a new file that
+// is renamed over the old one, so a failed write leaves the old list as it
+// was. The first write makes the folder.
+fn write(file: &Path, entries: &[PathBuf]) -> Result<()> {
+	let mut text = String::new();
+	for entry in entries {
+		let full = path::absolute(entry).with_context(|| entry.display().to_string())?;
+		// A path that isn't Unicode, or one that holds a line end, can't be
+		// read back as the path it was.
+		match full.to_str() {
+			Some(line) if !line.contains(['\n', '\r']) => {
+				text += line;
+				text.push('\n');
+			}
+			_ => bail!("{}: a playlist can't hold this path", full.display()),
+		}
+	}
+	let tmp = file.with_extension(format!("{EXTENSION}.tmp"));
+	file.parent()
+		.map_or(Ok(()), fs::create_dir_all)
+		.and_then(|()| fs::write(&tmp, text))
+		.and_then(|()| fs::rename(&tmp, file))
+		.inspect_err(|_| {
+			let _ = fs::remove_file(&tmp);
+		})
+		.with_context(|| file.display().to_string())
+}
+
+// The name is the file's name without its extension, so it has to be a file
+// name on macOS, Linux, and Windows. The Windows rules are the strictest, and
+// they are in Microsoft's "Naming Files, Paths, and Namespaces", Naming
+// Conventions. A reserved name stays reserved with an extension after it. A
+// leading period is refused too, which keeps `..` and hidden files out.
+fn check(name: &str) -> Result<()> {
+	let stem = name.split('.').next().unwrap_or(name);
+	let refused = name.is_empty()
+		|| name.starts_with('.')
+		|| name.ends_with(['.', ' '])
+		|| name.contains(|c: char| c < ' ' || r#"<>:"/\|?*"#.contains(c))
+		|| RESERVED.iter().any(|r| stem.eq_ignore_ascii_case(r));
+	ensure!(!refused, "{name:?} can't be a playlist's name");
+	Ok(())
+}
+
+/// The folder that holds the playlists. Each one is a file named
+/// `<name>.m3u8` in the folder itself, and subfolders are never searched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Store {
+	dir: PathBuf,
+}
+
+impl Store {
+	pub fn new(dir: impl Into<PathBuf>) -> Self {
+		Self { dir: dir.into() }
+	}
+
+	// Every operation goes through here, so no name reaches outside the
+	// folder.
+	fn file(&self, name: &str) -> Result<PathBuf> {
+		check(name)?;
+		Ok(self.dir.join(format!("{name}.{EXTENSION}")))
+	}
+
+	fn found(&self, name: &str) -> Result<PathBuf> {
+		let file = self.file(name)?;
+		ensure!(file.is_file(), "no playlist named {name:?}");
+		Ok(file)
+	}
+
+	fn free(&self, name: &str) -> Result<PathBuf> {
+		let file = self.file(name)?;
+		ensure!(!file.exists(), "a playlist named {name:?} already exists");
+		Ok(file)
+	}
+
+	/// The playlists' names, sorted. A folder that isn't there has none.
+	pub fn names(&self) -> Result<Vec<String>> {
+		let entries = match fs::read_dir(&self.dir) {
+			Ok(entries) => entries,
+			Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+			Err(e) => return Err(e).with_context(|| self.dir.display().to_string()),
+		};
+		let suffix = format!(".{EXTENSION}");
+		let mut names: Vec<_> = entries
+			.flatten()
+			.filter_map(|entry| {
+				let path = entry.path();
+				let name = path.file_name()?.to_str()?.strip_suffix(&suffix)?;
+				// A file whose name every other operation refuses isn't listed.
+				(check(name).is_ok() && path.is_file()).then(|| name.to_owned())
+			})
+			.collect();
+		names.sort();
+		Ok(names)
+	}
+
+	/// The entries of the playlist `name`, in order.
+	pub fn read(&self, name: &str) -> Result<Vec<PathBuf>> {
+		read(&self.found(name)?)
+	}
+
+	/// Makes the playlist `name` from `entries`. A name that exists is
+	/// refused.
+	pub fn create(&self, name: &str, entries: &[PathBuf]) -> Result<()> {
+		write(&self.free(name)?, entries)
+	}
+
+	/// Replaces the entries of the playlist `name`.
+	pub fn save(&self, name: &str, entries: &[PathBuf]) -> Result<()> {
+		write(&self.found(name)?, entries)
+	}
+
+	/// Adds `entries` to the end of the playlist `name`.
+	pub fn add(&self, name: &str, entries: &[PathBuf]) -> Result<()> {
+		let file = self.found(name)?;
+		let mut all = read(&file)?;
+		all.extend_from_slice(entries);
+		write(&file, &all)
+	}
+
+	/// Gives the playlist `from` the name `to`. A name that exists is
+	/// refused.
+	pub fn rename(&self, from: &str, to: &str) -> Result<()> {
+		let (old, new) = (self.found(from)?, self.free(to)?);
+		fs::rename(&old, &new).with_context(|| old.display().to_string())
+	}
+
+	pub fn delete(&self, name: &str) -> Result<()> {
+		let file = self.found(name)?;
+		fs::remove_file(&file).with_context(|| file.display().to_string())
+	}
+}

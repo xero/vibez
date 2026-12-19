@@ -6,6 +6,8 @@
 //    \  __// |    /  \      /_       :       ___:
 //     \//     \\_/    \____// \\_____X0____//
 
+pub mod playlist;
+
 use std::{
 	borrow::Cow,
 	fs,
@@ -120,8 +122,8 @@ fn audio(path: &Path) -> bool {
 
 /// The paths the player's queue starts with: the command line's paths when
 /// there are any, else the library folder, else nothing. A folder stands
-/// for the files a search finds in it. A file named directly is taken
-/// whatever its extension.
+/// for the files a search finds in it, and a playlist file for its entries.
+/// Any other file named directly is taken whatever its extension.
 pub fn queue(paths: &[PathBuf], library: Option<&Path>) -> Result<Vec<PathBuf>> {
 	let roots: Vec<&Path> = match paths {
 		[] => library.into_iter().collect(),
@@ -134,6 +136,8 @@ pub fn queue(paths: &[PathBuf], library: Option<&Path>) -> Result<Vec<PathBuf>> 
 			.is_dir();
 		if is_dir {
 			queue.extend(search(root)?);
+		} else if playlist::is_file(root) {
+			queue.extend(playlist::read(root)?);
 		} else {
 			queue.push(root.to_path_buf());
 		}
