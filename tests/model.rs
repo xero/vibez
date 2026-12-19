@@ -342,6 +342,20 @@ fn playlist_edges() {
 		assert!(link.is_symlink());
 		let text = format!("{}\n", one[0].display());
 		assert_eq!(fs::read_to_string(&real).unwrap(), text);
+		// A relative entry of a linked playlist is relative to the file the
+		// link names. A save through the link keeps it on the file beside
+		// that one, and not on a path in the link's folder.
+		let far = dir.join("far");
+		fs::create_dir(&far).unwrap();
+		fs::write(far.join("1.mp3"), "").unwrap();
+		fs::write(far.join("far.m3u8"), "1.mp3\n").unwrap();
+		std::os::unix::fs::symlink(far.join("far.m3u8"), lists.join("far.m3u8")).unwrap();
+		store.save("far", &store.read("far").unwrap()).unwrap();
+		let text = fs::read_to_string(far.join("far.m3u8")).unwrap();
+		assert_eq!(
+			fs::canonicalize(text.trim_end()).ok(),
+			Some(fs::canonicalize(far.join("1.mp3")).unwrap())
+		);
 		// A link is a name of its own, even when it names another playlist's
 		// file, so a rename onto that playlist is still refused.
 		fs::remove_file(&link).unwrap();

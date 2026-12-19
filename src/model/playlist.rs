@@ -40,7 +40,13 @@ pub fn is_file(path: &Path) -> bool {
 /// skipped.
 pub fn read(file: &Path) -> Result<Vec<PathBuf>> {
 	let text = fs::read_to_string(file).with_context(|| file.display().to_string())?;
-	let dir = file.parent().unwrap_or(Path::new(""));
+	// A link's entries are relative to the file the link names, which is the
+	// file a save replaces. Only a link is resolved, because `canonicalize`
+	// gives a `\\?\` path on Windows, and a plain file's entries have to come
+	// back under the path the caller gave.
+	let real = fs::read_link(file).and_then(|_| fs::canonicalize(file));
+	let dir = real.as_deref().unwrap_or(file).parent();
+	let dir = dir.unwrap_or(Path::new(""));
 	Ok(text
 		.strip_prefix('\u{feff}')
 		.unwrap_or(&text)
