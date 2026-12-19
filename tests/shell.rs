@@ -28,6 +28,10 @@ use vibez::{
 	player::{self, Command, State},
 };
 
+// The playlist slice's tests use these.
+use ratatui::style::Modifier;
+use std::path::PathBuf;
+
 // The default colors.
 const BORDER: Color = Color::Reset;
 const FOCUS: Color = Color::Cyan;
@@ -623,7 +627,7 @@ fn modes_and_screens() {
 	shows(&ui, "now playing");
 	for name in [
 		"track metadata",
-		"playlist browser",
+		"playlists · 0",
 		"visualizer",
 		"album art",
 		"now playing",
@@ -634,7 +638,7 @@ fn modes_and_screens() {
 	for name in [
 		"album art",
 		"visualizer",
-		"playlist browser",
+		"playlists · 0",
 		"track metadata",
 		"now playing",
 	] {
@@ -992,9 +996,9 @@ fn border_and_padding() {
 		[
 			"┌────────────────┐",
 			"│                │",
-			"│ playlist brows │",
+			"│ playlists · 0  │",
 			"│                │",
-			"│                │",
+			"│ (empty)        │",
 			"│                │",
 			"└────────────────┘",
 		]
@@ -1489,4 +1493,589 @@ silent = "j"
 		let error = config::read(&file, true).unwrap_err().to_string();
 		assert!(error.contains("line 2") && error.contains(key), "{error}");
 	}
+}
+
+/// A fresh folder of one test's own, as its music folder and its playlist
+/// folder. Each playlist is written with the paths of its tracks in the
+/// music folder. The playlist folder exists only once a playlist does.
+fn folders(test: &str, playlists: &[(&str, &[&str])]) -> (PathBuf, PathBuf) {
+	let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+	let _ = fs::remove_dir_all(&dir);
+	let (music, lists) = (dir.join("music"), dir.join("lists"));
+	fs::create_dir_all(&music).unwrap();
+	for (name, tracks) in playlists {
+		let line = |track: &&str| format!("{}\n", music.join(track).display());
+		fs::create_dir_all(&lists).unwrap();
+		let text: String = tracks.iter().map(line).collect();
+		fs::write(lists.join(format!("{name}.m3u8")), text).unwrap();
+	}
+	(music, lists)
+}
+
+/// A pane on the playlist browser, and the paths the tag worker would get.
+/// The folders are read through the call `app::run` makes.
+fn browsing(width: u16, height: u16, settings: Settings) -> (Ui, Vec<PathBuf>) {
+	let mut ui = Ui::new(width, height, settings);
+	let listed = ui.app.scan(ui.now);
+	ui.leader('n');
+	ui.leader('n');
+	(ui, listed)
+}
+
+/// What the tag worker sends when it has read one file.
+fn tags(ui: &mut Ui, path: &Path, title: &str, artist: &str) {
+	let track = Track {
+		path: path.into(),
+		title: title.into(),
+		artist: Some(artist.into()),
+		..Track::default()
+	};
+	ui.app.update(Event::Tags(track), ui.now);
+	ui.draw();
+}
+
+#[test]
+fn browser() {
+	let (music, lists) = folders(
+		"browser",
+		&[("loud", &["a.mp3", "b.mp3", "c.mp3"]), ("soft", &[])],
+	);
+	// Only the first two files exist, so only they are in the library.
+	let [a, b, c] = ["a.mp3", "b.mp3", "c.mp3"].map(|name| music.join(name));
+	fs::write(&a, "").unwrap();
+	fs::write(&b, "").unwrap();
+	let colors = Colors {
+		list_bar: Color::Red,
+		list_bar_selected: Color::Green,
+		list_selected_bg: Color::Blue,
+		list_muted: Color::Yellow,
+		list_accent: Color::Magenta,
+		..Colors::default()
+	};
+	let (mut ui, listed) = browsing(
+		31,
+		9,
+		Settings {
+			colors,
+			library: config::Library {
+				path: Some(music.clone()),
+				playlists: Some(lists),
+			},
+			..quiet()
+		},
+	);
+	// The tag worker gets each listed path once.
+	assert_eq!(listed, [a.clone(), b.clone(), c.clone()]);
+	let (player, sent) = mpsc::channel();
+	ui.app.load(player, vec![]);
+	let sent = || sent.try_iter().collect::<Vec<_>>();
+	assert_eq!(sent(), [Command::Load(vec![])]);
+	let page = |ui: &Ui, lines: [&str; 7]| {
+		let rows = ui.rows();
+		for (line, row) in lines.iter().zip(&rows[1..]) {
+			assert_eq!(*row, format!("│{line:29}│"));
+		}
+	};
+	let cell = |ui: &Ui, x: u16, y: u16| {
+		let buf = ui.buffer();
+		(buf[(x, y)].fg, buf[(x, y)].modifier)
+	};
+	let plain = Modifier::empty();
+
+	// The top page: the header, a blank row, the library, and then each
+	// playlist by name. A row is the bar, the list marker, the name, and
+	// the track count.
+	let top = [
+		"playlists · 3",
+		"",
+		"┃ ▶ library · 2",
+		"┃ ▶ loud · 3",
+		"┃ ▶ soft · 0",
+		"",
+		"",
+	];
+	page(&ui, top);
+	// The selected row has its own bar color and background, and its name
+	// is bold in the terminal's own color.
+	assert_eq!(cell(&ui, 1, 3), (Color::Green, plain));
+	assert_eq!(cell(&ui, 3, 3), (Color::Red, plain));
+	assert_eq!(cell(&ui, 5, 3), (Color::Reset, Modifier::BOLD));
+	assert_eq!(cell(&ui, 13, 3), (Color::Red, plain));
+	assert_eq!(cell(&ui, 15, 3), (Color::Yellow, Modifier::DIM));
+	for x in 1..=29 {
+		assert_eq!(ui.bg(x, 3), Color::Blue, "selected cell {x}");
+	}
+	// Any other row is muted.
+	assert_eq!(cell(&ui, 1, 4), (Color::Red, plain));
+	assert_eq!(cell(&ui, 5, 4), (Color::Yellow, plain));
+	assert_eq!(ui.bg(1, 4), Color::Reset);
+
+	// Enter opens the list under the cursor. A track shows its file name
+	// until its tags arrive, and then its title and its artist.
+	ui.key('j');
+	assert_eq!((ui.fg(1, 3), ui.fg(1, 4)), (Color::Red, Color::Green));
+	ui.code(KeyCode::Enter);
+	page(
+		&ui,
+		["‹ loud  Esc", "", "┃ a.mp3", "┃ b.mp3", "┃ c.mp3", "", ""],
+	);
+	tags(&mut ui, &b, "jane doe", "converge");
+	assert_eq!(ui.rows()[3], format!("│{:29}│", "┃ a.mp3"));
+	assert_eq!(ui.rows()[4], format!("│{:29}│", "┃ jane doe · converge"));
+	assert_eq!(cell(&ui, 12, 4), (Color::Red, plain));
+	assert_eq!(cell(&ui, 14, 4), (Color::Yellow, Modifier::DIM));
+
+	// Enter on a track makes the whole list the queue and jumps to the
+	// track.
+	ui.key('j');
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	assert_eq!(
+		sent(),
+		[
+			Command::Load(vec![a.clone(), b.clone(), c.clone()]),
+			Command::Jump(2)
+		]
+	);
+	// The current track's row has the playing marker. It is dim until the
+	// track plays, and then bold in the accent color.
+	let hear = |ui: &mut Ui, event| {
+		ui.app.update(Event::Player(event), ui.now);
+		ui.draw();
+	};
+	hear(&mut ui, player::Event::Track(2));
+	assert_eq!(ui.rows()[5], format!("│{:29}│", "┃ ● c.mp3"));
+	assert_eq!(cell(&ui, 3, 5), (Color::Reset, Modifier::DIM));
+	hear(&mut ui, player::Event::State(State::Playing));
+	assert_eq!(cell(&ui, 3, 5), (Color::Magenta, Modifier::BOLD));
+
+	// Esc goes back, and the cursor is where it was. `l` opens and `h`
+	// goes back too. The library's rows have the tags that arrived.
+	ui.code(KeyCode::Esc);
+	page(&ui, top);
+	assert_eq!((ui.fg(1, 3), ui.fg(1, 4)), (Color::Red, Color::Green));
+	ui.key('k');
+	ui.key('l');
+	page(
+		&ui,
+		[
+			"‹ library  Esc",
+			"",
+			"┃ a.mp3",
+			"┃ jane doe · converge",
+			"",
+			"",
+			"",
+		],
+	);
+	ui.key('h');
+	page(&ui, top);
+	assert_eq!((ui.fg(1, 3), ui.fg(1, 4)), (Color::Green, Color::Red));
+
+	// A subtitle too long for the row is cut and ends in the ellipsis. In
+	// a narrower pane the title is cut, and the subtitle has no room.
+	tags(
+		&mut ui,
+		&a,
+		"the saddest day",
+		"converge with a long name here",
+	);
+	ui.key('l');
+	assert_eq!(
+		ui.rows()[3],
+		format!("│{:29}│", "┃ the saddest day · converg…")
+	);
+	ui.resize(16, 9);
+	assert_eq!(ui.rows()[3], "│┃ the saddest…│");
+}
+
+#[test]
+fn browser_scroll() {
+	let names: Vec<String> = (1..=12).map(|n| format!("{n:02}.mp3")).collect();
+	let tracks: Vec<&str> = names.iter().map(String::as_str).collect();
+	let (_, lists) = folders("browser_scroll", &[("long", &tracks)]);
+	let (mut ui, _) = browsing(
+		20,
+		9,
+		Settings {
+			library: config::Library {
+				path: None,
+				playlists: Some(lists),
+			},
+			list: config::List { scrolloff: 1 },
+			..quiet()
+		},
+	);
+	ui.code(KeyCode::Enter);
+
+	// Twelve tracks in five rows. The list gives its last column to the
+	// scrollbar. The thumb is 5 * 5 / 12 rows, rounded up to three.
+	assert_eq!(
+		ui.rows(),
+		[
+			"┌──────────────────┐",
+			"│‹ long  Esc       │",
+			"│                  │",
+			"│┃ 01.mp3         ▎│",
+			"│┃ 02.mp3         ▎│",
+			"│┃ 03.mp3         ▎│",
+			"│┃ 04.mp3         ▏│",
+			"│┃ 05.mp3         ▏│",
+			"└──────────────────┘",
+		]
+	);
+	// The thumb is muted, and the track has the bar's color.
+	assert_eq!((ui.fg(18, 3), ui.fg(18, 7)), (Color::Gray, Color::DarkGray));
+
+	// The first shown track, the scrollbar's five cells, and the row the
+	// cursor is on.
+	let seen = |ui: &Ui| {
+		let rows = ui.rows();
+		let first: String = rows[3].chars().skip(3).take(2).collect();
+		let bar: String = rows[3..8].iter().flat_map(|r| r.chars().nth(18)).collect();
+		let cursor = (3..8).find(|y| ui.fg(1, *y) == Color::Cyan);
+		(first, bar, cursor)
+	};
+	let is = |first: &str, bar: &str, cursor| (first.to_owned(), bar.to_owned(), Some(cursor));
+	let shift = |ui: &mut Ui, key| ui.press(KeyCode::Char(key), KeyModifiers::SHIFT);
+
+	// With a scrolloff of 1 the cursor moves freely down to the fourth row.
+	// One step more and the window follows it, a row at a time.
+	for _ in 0..3 {
+		ui.key('j');
+	}
+	assert_eq!(seen(&ui), is("01", "▎▎▎▏▏", 6));
+	ui.key('j');
+	assert_eq!(seen(&ui), is("02", "▎▎▎▏▏", 6));
+	ui.key('j');
+	assert_eq!(seen(&ui), is("03", "▏▎▎▎▏", 6));
+	// On the way back up the window stays until the cursor is one row from
+	// its top.
+	ui.key('k');
+	ui.key('k');
+	assert_eq!(seen(&ui), is("03", "▏▎▎▎▏", 4));
+	ui.key('k');
+	assert_eq!(seen(&ui), is("02", "▎▎▎▏▏", 4));
+	// The ends, and a page each way.
+	shift(&mut ui, 'G');
+	assert_eq!(seen(&ui), is("08", "▏▏▎▎▎", 7));
+	ui.key('g');
+	assert_eq!(seen(&ui), is("01", "▎▎▎▏▏", 3));
+	ui.code(KeyCode::PageDown);
+	assert_eq!(seen(&ui), is("03", "▏▎▎▎▏", 6));
+	ui.code(KeyCode::PageUp);
+	assert_eq!(seen(&ui), is("01", "▎▎▎▏▏", 3));
+
+	// A list that fits has no scrollbar, and its rows keep the column.
+	ui.resize(20, 16);
+	let rows = ui.rows();
+	for (name, row) in names.iter().zip(&rows[3..]) {
+		assert_eq!(*row, format!("│┃ {name:16}│"));
+	}
+}
+
+#[test]
+fn browser_find() {
+	let names = ["jade.mp3", "dune.mp3", "jane.mp3", "raja.mp3"];
+	let (music, lists) = folders("browser_find", &[("mix", &names)]);
+	let queue = names.map(|name| music.join(name)).to_vec();
+	let (mut ui, _) = browsing(
+		31,
+		9,
+		Settings {
+			library: config::Library {
+				path: None,
+				playlists: Some(lists),
+			},
+			..quiet()
+		},
+	);
+	let (player, sent) = mpsc::channel();
+	ui.app.load(player, vec![]);
+	let sent = || sent.try_iter().collect::<Vec<_>>();
+	assert_eq!(sent(), [Command::Load(vec![])]);
+	let page = |ui: &Ui, lines: [&str; 7]| {
+		let rows = ui.rows();
+		for (line, row) in lines.iter().zip(&rows[1..]) {
+			assert_eq!(*row, format!("│{line:29}│"));
+		}
+	};
+	let all = ["┃ jade.mp3", "┃ dune.mp3", "┃ jane.mp3", "┃ raja.mp3"];
+	let typed = |ui: &mut Ui, text: &str| text.chars().for_each(|c| ui.key(c));
+	ui.code(KeyCode::Enter);
+
+	// `/` starts a find in the header line. The counts are the rows found
+	// and the rows in the list.
+	ui.key('/');
+	page(
+		&ui,
+		["find:   4 of 4", "", all[0], all[1], all[2], all[3], ""],
+	);
+	// `j` and `a` are browser keys, and here they are text. The cursor
+	// stays, and nothing opens.
+	typed(&mut ui, "ja");
+	page(
+		&ui,
+		["find: ja  3 of 4", "", all[0], all[2], all[3], "", ""],
+	);
+	assert_eq!(ui.fg(1, 3), Color::Cyan);
+
+	// Enter keeps the find, and the keys are browser keys again. A track
+	// picked under a find plays from the whole list, at its place in it.
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[1], format!("│{:29}│", "find: ja  3 of 4  Esc"));
+	ui.key('j');
+	assert_eq!(ui.fg(1, 4), Color::Cyan);
+	ui.code(KeyCode::Enter);
+	assert_eq!(sent(), [Command::Load(queue), Command::Jump(2)]);
+
+	// Esc clears the find. The cursor stays on its track.
+	ui.code(KeyCode::Esc);
+	page(&ui, ["‹ mix  Esc", "", all[0], all[1], all[2], all[3], ""]);
+	assert_eq!(ui.fg(1, 5), Color::Cyan);
+
+	// A find with no rows says so. Esc while typing clears it too.
+	ui.key('/');
+	ui.key('z');
+	page(&ui, ["find: z  0 of 4", "", "no matches", "", "", "", ""]);
+	ui.code(KeyCode::Backspace);
+	page(
+		&ui,
+		["find:   4 of 4", "", all[0], all[1], all[2], all[3], ""],
+	);
+	ui.code(KeyCode::Esc);
+	assert_eq!(ui.rows()[1], format!("│{:29}│", "‹ mix  Esc"));
+
+	// A find reads a track's artist and title in any letter case, and its
+	// file name as well. The cursor goes to the first row found.
+	tags(&mut ui, &music.join("dune.mp3"), "arrakis", "Converge");
+	ui.key('/');
+	typed(&mut ui, "conv");
+	page(
+		&ui,
+		[
+			"find: conv  1 of 4",
+			"",
+			"┃ arrakis · Converge",
+			"",
+			"",
+			"",
+			"",
+		],
+	);
+	assert_eq!(ui.fg(1, 3), Color::Cyan);
+	ui.code(KeyCode::Esc);
+	ui.key('/');
+	typed(&mut ui, "dune");
+	assert_eq!(ui.rows()[1], format!("│{:29}│", "find: dune  1 of 4"));
+	assert_eq!(ui.rows()[3], format!("│{:29}│", "┃ arrakis · Converge"));
+}
+
+#[test]
+fn browser_edit() {
+	let (music, lists) = folders("browser_edit", &[]);
+	let [a, b] = ["a.mp3", "b.mp3"].map(|name| music.join(name));
+	fs::write(&a, "").unwrap();
+	fs::write(&b, "").unwrap();
+	let line = |path: &Path| format!("{}\n", path.display());
+	let path = |name: &str| lists.join(format!("{name}.m3u8"));
+	let file = |name: &str| fs::read_to_string(path(name)).ok();
+	let (mut ui, _) = browsing(
+		61,
+		9,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			library: config::Library {
+				path: Some(music.clone()),
+				playlists: Some(lists.clone()),
+			},
+			..quiet()
+		},
+	);
+	// Two browser panes. The right one has the focus, and the left one
+	// stays on the top page.
+	ui.leader('v');
+	let row = |left: &str, right: &str| format!("│{left:29}│{right:29}│");
+	let shows = |ui: &Ui, lines: [(&str, &str); 5]| {
+		let rows = ui.rows();
+		for ((left, right), found) in lines.iter().zip(&rows[1..]) {
+			assert_eq!(*found, row(left, right));
+		}
+	};
+	let typed = |ui: &mut Ui, text: &str| text.chars().for_each(|c| ui.key(c));
+	let shift = |ui: &mut Ui, key| ui.press(KeyCode::Char(key), KeyModifiers::SHIFT);
+	let none = ("", "");
+	let library = ("┃ ▶ library · 2", "┃ ▶ library · 2");
+	shows(
+		&ui,
+		[
+			("playlists · 1", "playlists · 1"),
+			none,
+			library,
+			none,
+			none,
+		],
+	);
+	assert!(!lists.exists());
+
+	// `n` names a new, empty list in the header line. Enter writes its
+	// file at once. Both panes show it, and the cursor goes to it.
+	ui.key('n');
+	typed(&mut ui, "mix");
+	assert_eq!(ui.rows()[1], row("playlists · 1", "name: mix▏"));
+	ui.code(KeyCode::Enter);
+	assert_eq!(file("mix").as_deref(), Some(""));
+	let mix = ("┃ ▶ mix · 0", "┃ ▶ mix · 0");
+	shows(
+		&ui,
+		[("playlists · 2", "playlists · 2"), none, library, mix, none],
+	);
+	assert_eq!((ui.fg(1, 3), ui.fg(31, 4)), (Color::Cyan, Color::Cyan));
+
+	// A name that is taken raises the error alert. Nothing changes, and
+	// the name stays in the header line.
+	ui.key('n');
+	typed(&mut ui, "mix");
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[1], row("playlists · 2", "name: mix▏"));
+	assert!(ui.rows()[7].contains(r#"a playlist named "mix" already exists"#));
+	ui.code(KeyCode::Esc);
+	ui.wait(3000);
+	shows(
+		&ui,
+		[("playlists · 2", "playlists · 2"), none, library, mix, none],
+	);
+
+	// `r` renames. The name starts as the list's own, and the keys edit it
+	// at the cursor.
+	ui.key('r');
+	assert_eq!(ui.rows()[1], row("playlists · 2", "name: mix▏"));
+	ui.code(KeyCode::Left);
+	assert_eq!(ui.rows()[1], row("playlists · 2", "name: mi▏x"));
+	ui.code(KeyCode::Backspace);
+	ui.key('a');
+	assert_eq!(ui.rows()[1], row("playlists · 2", "name: ma▏x"));
+	ui.code(KeyCode::Enter);
+	assert_eq!((file("mix"), file("max").as_deref()), (None, Some("")));
+	shows(
+		&ui,
+		[
+			("playlists · 2", "playlists · 2"),
+			none,
+			library,
+			("┃ ▶ max · 0", "┃ ▶ max · 0"),
+			none,
+		],
+	);
+	assert_eq!(ui.fg(31, 4), Color::Cyan);
+
+	// The library is read-only. `r` and `d` do nothing on its row.
+	ui.key('k');
+	ui.key('r');
+	ui.key('d');
+	assert_eq!(ui.rows()[1], row("playlists · 2", "playlists · 2"));
+
+	// `a` on a track opens the pick page, and Enter adds the track to the
+	// end of the picked list.
+	ui.code(KeyCode::Enter);
+	ui.key('j');
+	ui.key('a');
+	shows(
+		&ui,
+		[
+			("playlists · 2", "‹ add to  Esc"),
+			none,
+			("┃ ▶ library · 2", "┃ ▶ max · 0"),
+			("┃ ▶ max · 0", ""),
+			none,
+		],
+	);
+	ui.code(KeyCode::Enter);
+	assert_eq!(file("max"), Some(line(&b)));
+	// `n` on the pick page names a new list that starts with the track.
+	ui.key('a');
+	ui.key('n');
+	typed(&mut ui, "zed");
+	ui.code(KeyCode::Enter);
+	assert_eq!(file("zed"), Some(line(&b)));
+	let inside = [
+		("playlists · 3", "‹ library  Esc"),
+		none,
+		("┃ ▶ library · 2", "┃ a.mp3"),
+		("┃ ▶ max · 1", "┃ b.mp3"),
+		("┃ ▶ zed · 1", ""),
+	];
+	shows(&ui, inside);
+	// Inside the library `d`, `J`, and `K` do nothing.
+	ui.key('d');
+	shift(&mut ui, 'J');
+	ui.key('k');
+	shift(&mut ui, 'K');
+	shows(&ui, inside);
+	ui.key('a');
+	ui.code(KeyCode::Enter);
+	assert_eq!(file("max"), Some(line(&b) + &line(&a)));
+
+	// `J` and `K` move a track down and up in a playlist, and the cursor
+	// follows it.
+	ui.code(KeyCode::Esc);
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	let tracks = |ui: &Ui| [ui.rows()[3].clone(), ui.rows()[4].clone()];
+	let max = |count: u8, first: &str, second: &str| {
+		[
+			row(&format!("┃ ▶ library · {count}"), first),
+			row(&format!("┃ ▶ max · {count}"), second),
+		]
+	};
+	assert_eq!(ui.rows()[1], row("playlists · 3", "‹ max  Esc"));
+	assert_eq!(tracks(&ui), max(2, "┃ b.mp3", "┃ a.mp3"));
+	shift(&mut ui, 'J');
+	assert_eq!(file("max"), Some(line(&a) + &line(&b)));
+	assert_eq!(tracks(&ui), max(2, "┃ a.mp3", "┃ b.mp3"));
+	assert_eq!(ui.fg(31, 4), Color::Cyan);
+	shift(&mut ui, 'K');
+	assert_eq!(file("max"), Some(line(&b) + &line(&a)));
+	assert_eq!(ui.fg(31, 3), Color::Cyan);
+
+	// `d` removes the track under the cursor and asks nothing.
+	ui.key('d');
+	assert_eq!(file("max"), Some(line(&a)));
+	let one = [row("┃ ▶ library · 2", "┃ a.mp3"), row("┃ ▶ max · 1", "")];
+	assert_eq!(tracks(&ui), one);
+
+	// A write that fails raises the error alert and changes nothing. Here
+	// the file went away behind vibez.
+	fs::remove_file(path("max")).unwrap();
+	ui.key('d');
+	assert!(ui.rows()[7].contains(r#"no playlist named "max""#));
+	assert_eq!(tracks(&ui), one);
+	assert_eq!(file("max"), None);
+	fs::write(path("max"), line(&a)).unwrap();
+	ui.wait(3000);
+
+	// On the top page `d` asks first. Any key but `y` takes the question
+	// away, and `n` here doesn't name a new list.
+	ui.leader('f');
+	ui.key('h');
+	ui.code(KeyCode::Esc);
+	ui.key('j');
+	ui.key('d');
+	assert_eq!(ui.rows()[1], row("delete max? y/n", "‹ max  Esc"));
+	ui.key('n');
+	assert_eq!(ui.rows()[1], row("playlists · 3", "‹ max  Esc"));
+	assert_eq!(file("max"), Some(line(&a)));
+	// `y` deletes the file. The pane that had the list open goes back to
+	// the top page.
+	ui.key('d');
+	ui.key('y');
+	assert_eq!(file("max"), None);
+	let zed = ("┃ ▶ zed · 1", "┃ ▶ zed · 1");
+	shows(
+		&ui,
+		[("playlists · 2", "playlists · 2"), none, library, zed, none],
+	);
 }
