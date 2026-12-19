@@ -10,13 +10,17 @@ use std::{
 	fs::File,
 	io::BufReader,
 	path::{Path, PathBuf},
-	sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+	sync::{
+		Arc, Mutex, Weak,
+		atomic::{AtomicBool, Ordering},
+		mpsc::{self, Receiver, RecvTimeoutError, Sender},
+	},
 	thread,
 	time::{Duration, Instant},
 };
 
 use rodio::{
-	CpalError, Decoder, DeviceSinkBuilder, DeviceTrait, MixerDeviceSink, Source,
+	CpalError, CpalErrorKind, Decoder, DeviceSinkBuilder, DeviceTrait, MixerDeviceSink, Source,
 	cpal::{self, traits::HostTrait},
 	queue::SourcesQueueOutput,
 	source::EmptyCallback,
@@ -92,6 +96,55 @@ pub enum Output {
 	/// Nowhere. A thread pulls the audio at the speed a device would, so
 	/// the position and the end of a track come when they would with sound.
 	Silent,
+	/// `Silent` with the switches of a `Rig`, so a test can stall the output
+	/// or raise a device's error with no device.
+	Rigged(Rig),
+}
+
+/// The switches of a rigged output. A test keeps a clone and works them
+/// while the player runs.
+#[derive(Clone, Default)]
+pub struct Rig {
+	stalled: Arc<AtomicBool>,
+	/// What the audio crate would call with a device's error. The audio
+	/// thread sets it when the output opens.
+	report: Arc<Mutex<Option<Report>>>,
+}
+
+type Report = Box<dyn Fn(CpalError) + Send>;
+
+impl Rig {
+	/// Stops the output pulling audio, or lets it pull again.
+	pub fn stall(&self, on: bool) {
+		self.stalled.store(on, Ordering::Relaxed);
+	}
+
+	/// Raises the error a sound device reports for `fault`. It takes the
+	/// path a real device's error takes.
+	pub fn fail(&self, fault: Fault) {
+		let kind = match fault {
+			Fault::Lost => CpalErrorKind::DeviceNotAvailable,
+			Fault::Invalidated => CpalErrorKind::StreamInvalidated,
+			Fault::Changed => CpalErrorKind::DeviceChanged,
+			Fault::Glitch => CpalErrorKind::Xrun,
+		};
+		if let Some(report) = &*self.report.lock().unwrap() {
+			report(kind.into());
+		}
+	}
+}
+
+/// The errors of a sound device that a `Rig` can raise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+	/// The device is not available.
+	Lost,
+	/// The stream is no longer valid.
+	Invalidated,
+	/// The default output changed, and the stream moved to it.
+	Changed,
+	/// A buffer ran dry or ran over.
+	Glitch,
 }
 
 enum Msg {
@@ -128,21 +181,30 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 	thread::spawn(move || {
 		// The device handle isn't `Send` on every system, so it is made on
 		// the thread that keeps it.
-		let (sink, error) = match output {
+		let (sink, rig, error) = match output {
 			Output::Default => match open(tx.clone()) {
 				Ok(mut sink) => {
 					sink.log_on_drop(false);
-					(Some(sink), None)
+					(Some(sink), None, None)
 				}
-				Err(e) => (None, Some(format!("can't open the sound device: {e}"))),
+				Err(e) => (
+					None,
+					None,
+					Some(format!("can't open the sound device: {e}")),
+				),
 			},
-			Output::Silent => (None, None),
+			Output::Silent => (None, None, None),
+			Output::Rigged(rig) => {
+				*rig.report.lock().unwrap() = Some(Box::new(report(tx.clone())));
+				(None, Some(Arc::new(rig)), None)
+			}
 		};
 		let rodio = match &sink {
 			Some(sink) => rodio::Player::connect_new(sink.mixer()),
 			None => {
 				let (rodio, out) = rodio::Player::new();
-				thread::spawn(move || drain(out));
+				let rig = rig.as_ref().map(Arc::downgrade);
+				thread::spawn(move || drain(out, rig));
 				rodio
 			}
 		};
@@ -150,6 +212,7 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 		let mut audio = Audio {
 			rodio,
 			_sink: sink,
+			_rig: rig,
 			notify,
 			tx,
 			queue: vec![],
@@ -175,9 +238,7 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 // with a callback that sends each error to the audio thread: the default
 // device first, then any other output device.
 fn open(tx: Sender<Msg>) -> Result<MixerDeviceSink, DeviceSinkError> {
-	let report = move |e: CpalError| {
-		let _ = tx.send(Msg::Device(e.to_string()));
-	};
+	let report = report(tx);
 	DeviceSinkBuilder::from_default_device()
 		.and_then(|builder| builder.with_error_callback(report.clone()).open_stream())
 		.or_else(|first| {
@@ -203,16 +264,33 @@ fn open(tx: Sender<Msg>) -> Result<MixerDeviceSink, DeviceSinkError> {
 		})
 }
 
+// The callback the audio crate gets for the errors of the open device. It
+// runs on a thread of the audio crate's, and a rig calls it too.
+fn report(tx: Sender<Msg>) -> impl Fn(CpalError) + Clone + Send + 'static {
+	move |e| {
+		let _ = tx.send(Msg::Device(e.to_string()));
+	}
+}
+
 // Stands in for a sound device. It ends when the player is dropped and its
-// queue runs dry.
-fn drain(mut out: SourcesQueueOutput) {
+// queue runs dry. On a rigged output it pulls nothing while the stall switch
+// is on, and it ends when the audio thread drops the rig, as a device's
+// stream ends with its handle.
+fn drain(mut out: SourcesQueueOutput, rig: Option<Weak<Rig>>) {
 	const CHUNK: Duration = Duration::from_millis(10);
 	let mut due = Instant::now();
 	loop {
-		let samples = out.sample_rate().get() / 100 * u32::from(out.channels().get());
-		for _ in 0..samples.max(1) {
-			if out.next().is_none() {
-				return;
+		match rig.as_ref().map(Weak::upgrade) {
+			Some(None) => return,
+			// The audio that wasn't pulled is not owed once the stall ends.
+			Some(Some(rig)) if rig.stalled.load(Ordering::Relaxed) => due = Instant::now(),
+			_ => {
+				let samples = out.sample_rate().get() / 100 * u32::from(out.channels().get());
+				for _ in 0..samples.max(1) {
+					if out.next().is_none() {
+						return;
+					}
+				}
 			}
 		}
 		due += CHUNK;
@@ -234,6 +312,9 @@ struct Audio<F> {
 	/// Dropping the device handle ends the sound, so it lives as long as
 	/// the thread.
 	_sink: Option<MixerDeviceSink>,
+	/// The rig of a rigged output. The threads that drain the audio end when
+	/// it is dropped.
+	_rig: Option<Arc<Rig>>,
 	notify: F,
 	/// The sender each track's end callback gets a clone of.
 	tx: Sender<Msg>,
