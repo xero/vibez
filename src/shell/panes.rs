@@ -142,6 +142,14 @@ impl<T> Panes<T> {
 		self.items.get_mut(&self.tiles.focused_pane()?)
 	}
 
+	/// Runs `f` on every pane's item, with whether that pane has the focus.
+	pub fn each_mut(&mut self, mut f: impl FnMut(&mut T, bool)) {
+		let focused = self.tiles.focused_pane();
+		for (id, item) in &mut self.items {
+			f(item, Some(*id) == focused);
+		}
+	}
+
 	// Runs a change on a copy of the tree and keeps it only when every pane
 	// still meets the minimum size.
 	fn attempt(&mut self, change: impl FnOnce(&mut Hypertile) -> bool) -> bool {

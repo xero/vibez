@@ -16,7 +16,7 @@ use crossterm::event::KeyEvent;
 use ratatui::{buffer::Buffer, layout::Rect};
 
 use crate::{
-	app::{Action, Shared},
+	app::{Action, Browse, Shared},
 	config::Settings,
 };
 
@@ -79,6 +79,23 @@ impl View {
 			Screen::Visualizer => visualizer::key(&mut self.visualizer, shared, key),
 			Screen::AlbumArt => album_art::key(&mut self.album_art, shared, key),
 		}
+	}
+
+	/// Hands a browser key to this pane's playlist browser.
+	pub fn browse(&mut self, shared: &Shared, key: Browse) -> Vec<Action> {
+		playlists::browse(&mut self.playlists, shared, key)
+	}
+
+	/// Whether the screen this pane shows is taking typed text.
+	pub fn typing(&self) -> bool {
+		self.screen == Screen::Playlists && self.playlists.typing()
+	}
+
+	/// Tells this pane's browser that a playlist changed. `asked` marks the
+	/// pane that asked for the change. A pane showing another screen is told
+	/// too, because it gets its place back when it returns to the browser.
+	pub fn changed(&mut self, shared: &Shared, asked: bool) {
+		playlists::changed(&mut self.playlists, shared, asked);
 	}
 
 	/// Draws the screen this pane shows inside `area`.

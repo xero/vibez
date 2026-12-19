@@ -7,8 +7,10 @@
 //     \//     \\_/    \____// \\_____X0____//
 
 use std::{
+	collections::{HashMap, HashSet},
 	path::PathBuf,
 	sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+	thread,
 	time::{Duration, Instant},
 };
 
@@ -18,7 +20,7 @@ use ratatui::DefaultTerminal;
 
 use crate::{
 	config::{Keymap, Settings},
-	model::Track,
+	model::{self, Track, playlist::Store},
 	player::{self, Command, Output, State},
 	screens::View,
 	shell::{self, Dir, Lookup, Mode, Shell, Split},
@@ -32,6 +34,8 @@ pub enum Event {
 	/// The terminal changed size. The next draw reads the new size itself.
 	Resize,
 	Player(player::Event),
+	/// The tag worker read one file in a list.
+	Tags(Track),
 	/// A signal asked vibez to end.
 	Quit,
 	/// The input thread stopped. The player holds a sender too, so the
@@ -40,7 +44,7 @@ pub enum Event {
 }
 
 /// What a key asks for. Only `App` applies one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
 	Quit,
 	/// Look the next key up in the leader's table.
@@ -54,6 +58,14 @@ pub enum Action {
 	NextScreen,
 	PrevScreen,
 	Playback(Playback),
+	/// A browser key, for the focused pane's playlist browser.
+	Browse(Browse),
+	/// Make these paths the queue and play the one at this place in it.
+	Play(Vec<PathBuf>, usize),
+	/// Change a playlist, in its file first and then in the shared data.
+	List(Edit),
+	/// Show this text in the alert, as an error.
+	Alert(String),
 }
 
 /// What a playback key asks of the player.
@@ -70,8 +82,51 @@ pub enum Playback {
 	VolumeDown,
 }
 
+/// What a browser key asks of the playlist browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Browse {
+	Up,
+	Down,
+	First,
+	Last,
+	PageUp,
+	PageDown,
+	/// Open the list, play the track, or pick the list.
+	Open,
+	/// Clear the find, or go back a page when there is none.
+	Back,
+	Find,
+	New,
+	Rename,
+	/// Ask to delete the playlist, or remove the track.
+	Delete,
+	/// Open the page that picks the playlist a track goes to.
+	Add,
+	MoveDown,
+	MoveUp,
+}
+
+/// One change to a playlist. A playlist's tracks change as a whole, so one
+/// track added, removed, or moved is a save of the new list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Edit {
+	New(String, Vec<PathBuf>),
+	Save(String, Vec<PathBuf>),
+	/// From the first name to the second.
+	Rename(String, String),
+	Delete(String),
+}
+
+/// One playlist as the browser lists it. A file that can't be read keeps its
+/// name, and holds the reason in place of its tracks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Playlist {
+	pub name: String,
+	pub tracks: Result<Vec<PathBuf>, String>,
+}
+
 /// The data every screen reads and no screen changes. `App` fills it from
-/// the player's events.
+/// the player's events, the two folders, and the tag worker.
 #[derive(Default)]
 pub struct Shared {
 	/// The queue the player was given, and the current track's place in it.
@@ -84,6 +139,12 @@ pub struct Shared {
 	pub volume: f32,
 	/// The player has no sound device. Once set it stays set.
 	pub silent: bool,
+	/// The files under the `[library]` folder, when the settings name one.
+	pub library: Option<Vec<PathBuf>>,
+	/// The playlists, sorted by name.
+	pub playlists: Vec<Playlist>,
+	/// The tags the worker has read so far, by path.
+	pub tags: HashMap<PathBuf, Track>,
 }
 
 /// Starts the player with `queue`, stopped on its first track, and runs the
@@ -91,6 +152,7 @@ pub struct Shared {
 pub fn run(settings: Settings, queue: Vec<PathBuf>) -> Result<()> {
 	let (tx, rx) = mpsc::channel();
 	let mut app = App::new(settings);
+	let listed = app.scan(Instant::now());
 	// The player comes first. Opening the sound device can print, and that
 	// has to land before the terminal is taken.
 	let events = tx.clone();
@@ -98,6 +160,16 @@ pub fn run(settings: Settings, queue: Vec<PathBuf>) -> Result<()> {
 		let _ = events.send(Event::Player(event));
 	});
 	app.load(player, queue);
+	// The lists' tags are read off the loop's thread, one file at a time, so
+	// a long list never holds a frame up.
+	let tags = tx.clone();
+	thread::spawn(move || {
+		for path in listed {
+			if tags.send(Event::Tags(Track::read(&path))).is_err() {
+				break;
+			}
+		}
+	});
 	// From here SIGTERM and SIGINT quit through the loop. Until the device
 	// is open they keep their default action, so ctrl-c still ends a start
 	// that hangs.
@@ -115,6 +187,9 @@ pub struct App {
 	pub shared: Shared,
 	pub shell: Shell,
 	keymap: Keymap,
+	/// The playlist folder. There is none until `scan`, and none after it
+	/// when vibez has no home folder and no `[library] playlists` key.
+	store: Option<Store>,
 	/// The sender of the player's commands. There is none until `load`.
 	player: Option<Sender<Command>>,
 	quit: bool,
@@ -127,9 +202,45 @@ impl App {
 			shared: Shared::default(),
 			shell: Shell::default(),
 			keymap: Keymap::default(),
+			store: None,
 			player: None,
 			quit: false,
 		}
+	}
+
+	/// Reads the library folder and the playlist folder into the shared data,
+	/// and returns every path in them once, for the tag worker. `run` calls
+	/// this before the first frame. `new` reads no file.
+	pub fn scan(&mut self, now: Instant) -> Vec<PathBuf> {
+		let (library, shared) = (&self.settings.library, &mut self.shared);
+		// A library folder that can't be read is an empty list here. It is
+		// fatal only when the queue comes from it, and `main` settled that.
+		shared.library = library
+			.path
+			.as_deref()
+			.map(|dir| model::search(dir).unwrap_or_default());
+		self.store = library.playlist_dir().map(Store::new);
+		if let Some(store) = &self.store {
+			match store.names() {
+				Ok(names) => {
+					let read = |name: String| Playlist {
+						tracks: store.read(&name).map_err(|e| format!("{e:#}")),
+						name,
+					};
+					shared.playlists = names.into_iter().map(read).collect();
+				}
+				Err(e) => {
+					let ms = self.settings.alert.error_ms;
+					self.shell.flash(&format!("{e:#}"), ms, now);
+				}
+			}
+		}
+		let lists = shared.playlists.iter().flat_map(|list| &list.tracks);
+		let mut seen = HashSet::new();
+		(shared.library.iter().chain(lists).flatten())
+			.filter(|path| seen.insert(*path))
+			.cloned()
+			.collect()
 	}
 
 	/// Takes the player's command sender and hands the player its queue.
@@ -144,6 +255,10 @@ impl App {
 		if let Some(player) = &self.player {
 			let _ = player.send(command);
 		}
+	}
+
+	fn alert(&mut self, text: &str, now: Instant) {
+		self.shell.flash(text, self.settings.alert.error_ms, now);
 	}
 
 	pub fn quit(&self) -> bool {
@@ -182,6 +297,10 @@ impl App {
 		let key = match event {
 			Event::Key(key) => key,
 			Event::Player(event) => return self.hear(event, now),
+			Event::Tags(track) => {
+				self.shared.tags.insert(track.path.clone(), track);
+				return;
+			}
 			Event::Quit => return self.apply(Action::Quit, now),
 			Event::Resize | Event::Hangup => return,
 		};
@@ -194,16 +313,7 @@ impl App {
 			Some(action) => self.apply(action, now),
 			// In normal mode a key with no binding belongs to the focused
 			// pane's screen.
-			None if normal => {
-				let asked = self
-					.shell
-					.panes
-					.focused_mut()
-					.map(|view| view.key(&self.shared, key));
-				for action in asked.unwrap_or_default() {
-					self.apply(action, now);
-				}
-			}
+			None if normal => self.ask(now, |view, shared| view.key(shared, key)),
 			None => {}
 		}
 	}
@@ -227,6 +337,48 @@ impl App {
 				self.shell.flash(&error, self.settings.alert.error_ms, now);
 			}
 		}
+	}
+
+	// Asks the focused pane's screen what it wants, and applies each answer.
+	fn ask(&mut self, now: Instant, of: impl FnOnce(&mut View, &Shared) -> Vec<Action>) {
+		let view = self.shell.panes.focused_mut();
+		for action in view.map(|view| of(view, &self.shared)).unwrap_or_default() {
+			self.apply(action, now);
+		}
+	}
+
+	// Writes one change to the playlist folder and then makes the same change
+	// in the shared data. A write that fails changes nothing.
+	fn edit(&mut self, edit: Edit) -> Result<()> {
+		let store = self.store.as_ref();
+		let store =
+			store.context("no home folder for the playlists, so set [library] playlists")?;
+		let lists = &mut self.shared.playlists;
+		match edit {
+			Edit::New(name, tracks) => {
+				store.create(&name, &tracks)?;
+				let tracks = Ok(tracks);
+				lists.push(Playlist { name, tracks });
+			}
+			Edit::Save(name, tracks) => {
+				store.save(&name, &tracks)?;
+				if let Some(list) = lists.iter_mut().find(|list| list.name == name) {
+					list.tracks = Ok(tracks);
+				}
+			}
+			Edit::Rename(from, to) => {
+				store.rename(&from, &to)?;
+				if let Some(list) = lists.iter_mut().find(|list| list.name == from) {
+					list.name = to;
+				}
+			}
+			Edit::Delete(name) => {
+				store.delete(&name)?;
+				lists.retain(|list| list.name != name);
+			}
+		}
+		lists.sort_by(|a, b| a.name.cmp(&b.name));
+		Ok(())
 	}
 
 	fn apply(&mut self, action: Action, now: Instant) {
@@ -256,6 +408,24 @@ impl App {
 				Playback::VolumeUp => Command::VolumeUp,
 				Playback::VolumeDown => Command::VolumeDown,
 			}),
+			Action::Browse(key) => self.ask(now, |view, shared| view.browse(shared, key)),
+			// A find filter hides rows and never shrinks this list.
+			Action::Play(queue, at) => {
+				self.shared.queue = queue.clone();
+				self.send(Command::Load(queue));
+				self.send(Command::Jump(at));
+			}
+			Action::List(edit) => match self.edit(edit) {
+				// Every pane's browser follows the change, and the one that
+				// asked for it learns that it landed.
+				Ok(()) => {
+					let shared = &self.shared;
+					let follow = |view: &mut View, asked| view.changed(shared, asked);
+					self.shell.panes.each_mut(follow);
+				}
+				Err(e) => self.alert(&format!("{e:#}"), now),
+			},
+			Action::Alert(text) => self.alert(&text, now),
 		}
 	}
 }

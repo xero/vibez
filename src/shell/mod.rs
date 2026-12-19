@@ -80,14 +80,16 @@ impl Shell {
 
 	/// Turns a key into its action. The leader covers one key, so any lookup
 	/// ends it, bound or not. In normal mode a key with no row of its own is
-	/// looked up in the table of the focused pane's screen.
+	/// looked up in the table of the focused pane's screen. A screen that is
+	/// taking typed text has that table skipped, so the key reaches it as
+	/// text.
 	pub fn lookup(&mut self, keymap: &Keymap, key: KeyEvent) -> Option<Action> {
 		let table = self.table();
 		self.leader = false;
 		keymap.get(table, key).or_else(|| {
-			let screen = self.panes.focused()?.screen;
-			(table == Lookup::Mode(Mode::Normal))
-				.then(|| keymap.get(Lookup::Screen(screen), key))
+			let view = self.panes.focused()?;
+			(table == Lookup::Mode(Mode::Normal) && !view.typing())
+				.then(|| keymap.get(Lookup::Screen(view.screen), key))
 				.flatten()
 		})
 	}

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::{
-	app::{Action, Playback},
+	app::{Action, Browse, Playback},
 	screens::Screen,
 	shell::{Dir, Lookup, Mode, Split},
 };
@@ -22,13 +22,13 @@ pub struct Keymap(HashMap<(Lookup, KeyCode, KeyModifiers), Action>);
 
 impl Keymap {
 	pub fn get(&self, table: Lookup, key: KeyEvent) -> Option<Action> {
-		self.0.get(&(table, key.code, key.modifiers)).copied()
+		self.0.get(&(table, key.code, key.modifiers)).cloned()
 	}
 }
 
 impl Default for Keymap {
 	fn default() -> Self {
-		use KeyCode::{Char, Down, Esc, Left, Right, Up};
+		use KeyCode::{Char, Down, End, Enter, Esc, Home, Left, PageDown, PageUp, Right, Up};
 		let (plain, ctrl, shift) = (
 			KeyModifiers::NONE,
 			KeyModifiers::CONTROL,
@@ -96,6 +96,41 @@ impl Default for Keymap {
 		] {
 			let table = Lookup::Screen(Screen::NowPlaying);
 			map.insert((table, key, mods), Action::Playback(action));
+		}
+
+		// The playlist browser's own keys. A capital letter and `/` each get
+		// a second row with shift, because some systems report it held.
+		for (key, mods, action) in [
+			(Char('j'), plain, Browse::Down),
+			(Down, plain, Browse::Down),
+			(Char('k'), plain, Browse::Up),
+			(Up, plain, Browse::Up),
+			(Char('g'), plain, Browse::First),
+			(Home, plain, Browse::First),
+			(Char('G'), plain, Browse::Last),
+			(Char('G'), shift, Browse::Last),
+			(End, plain, Browse::Last),
+			(PageUp, plain, Browse::PageUp),
+			(PageDown, plain, Browse::PageDown),
+			(Enter, plain, Browse::Open),
+			(Char('l'), plain, Browse::Open),
+			(Right, plain, Browse::Open),
+			(Esc, plain, Browse::Back),
+			(Char('h'), plain, Browse::Back),
+			(Left, plain, Browse::Back),
+			(Char('/'), plain, Browse::Find),
+			(Char('/'), shift, Browse::Find),
+			(Char('n'), plain, Browse::New),
+			(Char('r'), plain, Browse::Rename),
+			(Char('d'), plain, Browse::Delete),
+			(Char('a'), plain, Browse::Add),
+			(Char('J'), plain, Browse::MoveDown),
+			(Char('J'), shift, Browse::MoveDown),
+			(Char('K'), plain, Browse::MoveUp),
+			(Char('K'), shift, Browse::MoveUp),
+		] {
+			let table = Lookup::Screen(Screen::Playlists);
+			map.insert((table, key, mods), Action::Browse(action));
 		}
 		Self(map)
 	}
