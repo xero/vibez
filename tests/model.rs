@@ -672,6 +672,9 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 	let mut inside = fs::read(common::FIXTURE).unwrap();
 	inside[600..610].copy_from_slice(b"ID3\x03\0\0\0\0\0\x20");
 	fs::write(dir.join("inside.mp3"), inside).unwrap();
+	let people = frame(3, "IPLS", b"\0producer\0a\0engineer");
+	let junk = frame(3, "WOAR", b"http://example.com/a\0junk");
+	let jpg = frame(3, "APIC", b"\0image/jpg\0\x03\0\xff\xd8\xff\xe0JFIF");
 	let file = |name: &str, tag: &[u8]| mp3(dir.join(name), tag, b"");
 	vec![
 		(dir.join("not.wav"), tags::NOT_MP3.into()),
@@ -732,6 +735,53 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 		(
 			file("repeats.mp3", &id3(3, 0, &repeats.concat())),
 			tags::FRAME_DROPPED.into(),
+		),
+		// A save changes each of these frames, and only the frame's bytes
+		// show it. ID3v2.4.0-structure §4, ID3v2 frame overview, has no
+		// timestamp of the form `2005-6-7`, and the reader keeps `2005-06` of
+		// it. ID3v2.3 §4.4, Involved people list, holds its strings in pairs,
+		// and the reader drops a last string that has no partner. §4.3, URL
+		// link frames: the reader drops what follows a $00 inside a URL.
+		// §4.15, Attached picture: the writer respells the MIME type
+		// `image/jpg` as `image/jpeg`.
+		(
+			file(
+				"day.mp3",
+				&id3(4, 0, &[title(4), text(4, "TDRC", "2005-6-7")].concat()),
+			),
+			lost("TDRC"),
+		),
+		(
+			file("people.mp3", &id3(3, 0, &[title(3), people].concat())),
+			lost("IPLS"),
+		),
+		(
+			file("junk.mp3", &id3(3, 0, &[title(3), junk].concat())),
+			lost("WOAR"),
+		),
+		(
+			file("jpg.mp3", &id3(3, 0, &[title(3), jpg].concat())),
+			lost("APIC"),
+		),
+		// ID3v2.3 §4.2.1, Text information frames - details. `TORY` is a
+		// year, and the reader drops one that is no number. The save writes
+		// this `TYER` as a year and a `TDAT`, so the tag comes back with as
+		// many frames as it had, and the count sees no frame go.
+		(
+			file(
+				"cover.mp3",
+				&id3(
+					3,
+					0,
+					&[
+						title(3),
+						text(3, "TYER", "1999-06-25"),
+						text(3, "TORY", "n/a"),
+					]
+					.concat(),
+				),
+			),
+			lost("TORY"),
 		),
 		// ID3v2.4.0-structure §4, ID3v2 frame overview, lists the forms of a
 		// timestamp, and this date is outside them. The reader's read of the
@@ -1224,6 +1274,48 @@ fn tag_save() {
 	assert_eq!(held(&saved, "TIT2"), ["first"]);
 	assert!(after[end..] == audio);
 	assert!(clean(&dir));
+
+	// Tags as two common programs write them can be edited, and a save
+	// keeps what they hold. ffmpeg ends each text with $00, the text of its
+	// comment too. LAME writes its comment as UTF-16 and puts no byte order
+	// mark in front of the empty description. The reader drops each $00 at
+	// the end and writes the mark, and neither is a change. The first tag's
+	// URL ends with $00 as well, and the reader drops that one too.
+	let wide: Vec<u8> = "a comment"
+		.encode_utf16()
+		.flat_map(u16::to_le_bytes)
+		.collect();
+	let ffmpeg = [
+		frame(3, "TIT2", b"\0a title\0"),
+		frame(3, "TPE1", b"\0an artist\0"),
+		frame(3, "COMM", b"\0und\0a comment\0"),
+		frame(3, "WOAR", b"http://example.com/a\0"),
+	];
+	let lame = [
+		text(3, "TIT2", "a title"),
+		text(3, "TPE1", "an artist"),
+		frame(3, "COMM", &[b"\x01eng\0\0\xff\xfe", &wide[..]].concat()),
+		frame(3, "WOAR", b"http://example.com/a"),
+	];
+	for (name, tag, language) in [("ffmpeg.mp3", ffmpeg, b"und"), ("lame.mp3", lame, b"eng")] {
+		let file = mp3(dir.join(name), &id3(3, 0, &tag.concat()), b"");
+		assert_eq!(Tags::read(&file).locked, None, "{name}");
+		tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
+		let after = fs::read(&file).unwrap();
+		let (_, end, saved) = frames(&after);
+		assert_eq!(held(&saved, "TIT2"), ["new title"], "{name}");
+		assert_eq!(held(&saved, "TPE1"), ["an artist"], "{name}");
+		let comm = &saved.iter().find(|(id, _)| id == "COMM").unwrap().1;
+		assert_eq!(
+			(&comm[1..4], told(comm)),
+			(&language[..], vec!["".to_string(), "a comment".to_string()]),
+			"{name}"
+		);
+		let woar = &saved.iter().find(|(id, _)| id == "WOAR").unwrap().1;
+		assert_eq!(woar, b"http://example.com/a", "{name}");
+		assert!(after[end..] == audio);
+	}
+	assert!(clean(&dir));
 }
 
 #[test]
@@ -1295,6 +1387,23 @@ fn tag_refuse() {
 			&format!("{name}: {reason}"),
 		);
 	}
+
+	// The copy's own frame check refuses a save that the trial can't
+	// foresee. This file can be edited. A save of a date with a time leaves
+	// the old `TIME` in the copy and writes a second one beside it, and no
+	// tag holds that frame twice.
+	let time = [
+		text(3, "TIT2", "a title"),
+		text(3, "TYER", "1999"),
+		text(3, "TIME", "1234"),
+	];
+	let time = mp3(dir.join("time.mp3"), &id3(3, 0, &time.concat()), b"");
+	assert_eq!(Tags::read(&time).locked, None);
+	refuse(
+		&time,
+		&[(Field::Date, "2001-02-03T10:20")],
+		&format!("time.mp3: {}", tags::FRAME_NOT_SAVED),
+	);
 
 	let title = |file: &Path| held(&frames(&fs::read(file).unwrap()).2, "TIT2");
 	// A copy left by an earlier run is in no save's way.
