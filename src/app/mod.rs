@@ -64,6 +64,8 @@ pub enum Action {
 	Playback(Playback),
 	/// A browser key, for the focused pane's playlist browser.
 	Browse(Browse),
+	/// A tag screen key, for the focused pane's tag screen.
+	Tag(Tag),
 	/// Make these paths the queue and play the one at this place in it.
 	Play(Vec<PathBuf>, usize),
 	/// Change a playlist, in its file first and then in the shared data.
@@ -111,6 +113,16 @@ pub enum Browse {
 	Add,
 	MoveDown,
 	MoveUp,
+}
+
+/// What a tag screen key asks of the tag screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tag {
+	Up,
+	Down,
+	/// Open the field under the cursor for typing.
+	Open,
+	Save,
 }
 
 /// One change to a playlist.
@@ -613,6 +625,7 @@ impl App {
 				Playback::VolumeDown => Command::VolumeDown,
 			}),
 			Action::Browse(key) => self.ask(now, |view, shared| view.browse(shared, key)),
+			Action::Tag(key) => self.ask(now, |view, shared| view.tag(shared, key)),
 			// A find filter hides rows and never shrinks this list.
 			Action::Play(queue, at) => {
 				self.shared.queue = queue.clone();

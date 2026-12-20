@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::{
-	app::{Action, Browse, Playback},
+	app::{Action, Browse, Playback, Tag},
 	screens::Screen,
 	shell::{Dir, Lookup, Mode, Split},
 };
@@ -131,6 +131,19 @@ impl Default for Keymap {
 		] {
 			let table = Lookup::Screen(Screen::Playlists);
 			map.insert((table, key, mods), Action::Browse(action));
+		}
+
+		// The tag screen's own keys.
+		for (key, action) in [
+			(Char('j'), Tag::Down),
+			(Down, Tag::Down),
+			(Char('k'), Tag::Up),
+			(Up, Tag::Up),
+			(Enter, Tag::Open),
+			(Char('w'), Tag::Save),
+		] {
+			let table = Lookup::Screen(Screen::Metadata);
+			map.insert((table, key, plain), Action::Tag(action));
 		}
 		Self(map)
 	}

@@ -32,6 +32,9 @@ use vibez::{
 use ratatui::style::Modifier;
 use std::path::PathBuf;
 
+// The tag slice's tests use these.
+use vibez::model::tags::{Field, Row, SEVERAL, TWO_TAGS, Tags, Value};
+
 // The default colors.
 const BORDER: Color = Color::Reset;
 const FOCUS: Color = Color::Cyan;
@@ -2669,4 +2672,215 @@ fn browser_refresh() {
 	);
 	assert_eq!((ui.fg(1, 3), ui.fg(1, 4)), (Color::DarkGray, Color::Cyan));
 	assert_eq!((ui.fg(31, 3), ui.fg(31, 4)), (Color::Cyan, Color::DarkGray));
+}
+
+#[test]
+fn tag_screen() {
+	let (music, lists) = folders("tag_screen", &[("mix", &["a.mp3", "b.mp3"])]);
+	let [a, b] = ["a.mp3", "b.mp3"].map(|name| music.join(name));
+	let mut ui = Ui::new(
+		61,
+		19,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			library: config::Library {
+				path: None,
+				playlists: Some(lists),
+			},
+			..quiet()
+		},
+	);
+	ui.app.scan(None, ui.now);
+	ui.leader('n');
+	let row = |text: &str| format!("│{text:59}│");
+	// With no track the pane holds the screen's name.
+	assert_eq!(ui.rows()[1], row("track metadata"));
+
+	// The test holds the far ends of the tag worker's two channels. No file
+	// is read here, so the test sends what the worker would.
+	let (worker, asked) = mpsc::channel();
+	ui.app.tag(worker);
+	let (worker, wanted) = mpsc::channel();
+	ui.app.sheet(worker);
+	let asked = || asked.try_iter().collect::<Vec<PathBuf>>();
+	let wanted = || wanted.try_iter().collect::<Vec<PathBuf>>();
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![a.clone(), b.clone()]);
+	let hear = |ui: &mut Ui, event| {
+		ui.app.update(event, ui.now);
+		ui.draw();
+	};
+	let read = |ui: &mut Ui, sheet: &Tags| hear(ui, Event::Sheet(Box::new(sheet.clone())));
+
+	// When the player names a track, line 1 holds the file's name at once,
+	// and the worker is asked for that track's full tags.
+	hear(&mut ui, Event::Player(player::Event::Track(0)));
+	assert_eq!(ui.rows()[1..3], ["a.mp3", ""].map(row));
+	assert_eq!(wanted(), [&*a]);
+	assert_eq!(asked(), [&*a]);
+
+	// The worker's answer fills the rows: the ten fields, the other frames,
+	// the format, and the length.
+	let value = |text: &str| Value {
+		text: text.into(),
+		locked: None,
+	};
+	let other = |name: &str, text: &str| Row {
+		name: name.into(),
+		text: text.into(),
+	};
+	let mut sheet = Tags {
+		path: a.clone(),
+		fields: [
+			"jane doe",
+			"converge",
+			"jane doe (album)",
+			"converge (band)",
+			"12/12",
+			"1",
+			"2001-09-04",
+			"Metalcore / Hardcore",
+			"",
+			"loud",
+		]
+		.map(value),
+		rows: vec![
+			other("TXXX", "mood: loud"),
+			other("APIC", "image/png, 7 bytes"),
+		],
+		format: "mp3, ID3v2.3".into(),
+		length: Duration::from_secs(694),
+		locked: None,
+	};
+	sheet.fields[Field::Genre as usize].locked = Some(SEVERAL);
+	read(&mut ui, &sheet);
+	let page = [
+		"a.mp3",
+		"┃ title         jane doe",
+		"┃ artist        converge",
+		"┃ album         jane doe (album)",
+		"┃ album artist  converge (band)",
+		"┃ track         12/12",
+		"┃ disc          1",
+		"┃ date          2001-09-04",
+		"┃ genre         Metalcore / Hardcore",
+		"┃ composer",
+		"┃ comment       loud",
+		"┃ TXXX          mood: loud",
+		"┃ APIC          image/png, 7 bytes",
+		"┃ format        mp3, ID3v2.3",
+		"┃ length        11:34",
+		"",
+		"",
+	]
+	.map(row);
+	assert_eq!(ui.rows()[1..18], page);
+
+	// `j` and `k` move the cursor, and so do the arrows. It stops at both
+	// ends. The cursor's row has the selected bar.
+	let cursor = |ui: &Ui| (2..16).position(|y| ui.fg(1, y) == Color::Cyan);
+	assert_eq!(cursor(&ui), Some(0));
+	ui.key('k');
+	assert_eq!(cursor(&ui), Some(0));
+	ui.key('j');
+	ui.code(KeyCode::Down);
+	assert_eq!(cursor(&ui), Some(2));
+	ui.code(KeyCode::Up);
+	assert_eq!(cursor(&ui), Some(1));
+	for _ in 0..20 {
+		ui.key('j');
+	}
+	assert_eq!(cursor(&ui), Some(13));
+
+	// Enter on a field with several values raises the alert with the field's
+	// label and the reason, and no field opens: the frame is as it was once
+	// the alert is gone, and `k` still moves the cursor.
+	for _ in 0..6 {
+		ui.key('k');
+	}
+	assert_eq!(cursor(&ui), Some(7));
+	let before = ui.rows();
+	ui.code(KeyCode::Enter);
+	assert!(ui.rows()[17].contains(&format!("│ genre: {SEVERAL} │")));
+	ui.wait(3000);
+	assert_eq!(ui.rows(), before);
+	ui.key('k');
+	assert_eq!(cursor(&ui), Some(6));
+	// Enter on a row that is no field does nothing. The rows are another
+	// frame, the format, and the length.
+	for at in [10, 12, 13] {
+		while cursor(&ui) != Some(at) {
+			ui.key('j');
+		}
+		let before = ui.rows();
+		ui.code(KeyCode::Enter);
+		assert_eq!(ui.rows(), before, "row {at}");
+	}
+
+	// A pane too short for the rows scrolls them under line 1. This one has
+	// room for five, and the default `[list] scrolloff` of 3 is cut to 2
+	// there, so the window moves when the cursor leaves its middle row.
+	ui.resize(61, 8);
+	for _ in 0..13 {
+		ui.key('k');
+	}
+	let top = ["title", "artist", "album", "album artist", "track", "disc"];
+	let shows = |ui: &Ui, first: usize| {
+		let rows = ui.rows();
+		assert_eq!(rows[1], row("a.mp3"));
+		for (label, line) in top[first..first + 5].iter().zip(&rows[2..7]) {
+			assert!(line.starts_with(&format!("│┃ {label:12}  ")), "{line}");
+		}
+	};
+	shows(&ui, 0);
+	ui.key('j');
+	ui.key('j');
+	shows(&ui, 0);
+	ui.key('j');
+	shows(&ui, 1);
+	assert_eq!(ui.fg(1, 4), Color::Cyan);
+	ui.key('k');
+	shows(&ui, 0);
+	ui.resize(61, 19);
+
+	// A file that can't be edited has `read-only` on line 1. Enter and `w`
+	// each raise the alert with the file's name and the reason, and no field
+	// opens.
+	sheet.locked = Some(TWO_TAGS.into());
+	read(&mut ui, &sheet);
+	assert_eq!(ui.rows()[1], row("a.mp3  read-only"));
+	let before = ui.rows();
+	for key in [KeyCode::Enter, KeyCode::Char('w')] {
+		ui.code(key);
+		assert!(ui.rows()[17].contains(&format!("│ a.mp3: {TWO_TAGS} │")));
+		ui.wait(3000);
+		assert_eq!(ui.rows(), before);
+	}
+
+	// An answer for a track that isn't current is dropped. When the player
+	// moves on, the rows go with the old track, the worker is asked for the
+	// new one, and its answer fills the rows again.
+	sheet.path = b.clone();
+	sheet.locked = None;
+	read(&mut ui, &sheet);
+	assert_eq!(ui.rows(), before);
+	hear(&mut ui, Event::Player(player::Event::Track(1)));
+	assert_eq!(ui.rows()[1..3], ["b.mp3", ""].map(row));
+	assert_eq!(wanted(), [&*b]);
+	read(&mut ui, &sheet);
+	assert_eq!(
+		ui.rows()[1..3],
+		["b.mp3", "┃ title         jane doe"].map(row)
+	);
+	assert_eq!(asked(), [&*b]);
+	// Opening a playlist sends the worker every row of it, and asks for the
+	// full tags of none.
+	ui.leader('n');
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[1], row("‹ mix  Esc"));
+	assert_eq!(asked(), [a, b]);
+	assert!(wanted().is_empty());
 }

@@ -115,7 +115,7 @@ fn rows<'a>(kind: &Kind, shared: &'a Shared) -> Rows<'a> {
 	}
 }
 
-fn file_name(path: &Path) -> Cow<'_, str> {
+pub(super) fn file_name(path: &Path) -> Cow<'_, str> {
 	path.file_name()
 		.unwrap_or(path.as_os_str())
 		.to_string_lossy()
@@ -495,12 +495,12 @@ pub fn changed(state: &mut State, shared: &Shared, asked: bool) {
 
 // Text is measured and cut in terminal cells, so a wide character counts as
 // the two cells it takes.
-fn width(text: &str) -> usize {
+pub(super) fn width(text: &str) -> usize {
 	Span::raw(text).width()
 }
 
 // A text too wide for `max` cells is cut, and ends in the ellipsis.
-fn cut(text: &str, max: usize, cfg: &Settings) -> String {
+pub(super) fn cut(text: &str, max: usize, cfg: &Settings) -> String {
 	if width(text) <= max {
 		return text.into();
 	}
@@ -522,7 +522,13 @@ fn cut(text: &str, max: usize, cfg: &Settings) -> String {
 // cursor moves freely inside the window, and the window moves only when the
 // cursor comes within `margin` rows of an edge. A margin wider than half the
 // window would have the two edges fight, so it is cut to that.
-fn window(offset: usize, cursor: usize, room: usize, total: usize, margin: usize) -> usize {
+pub(super) fn window(
+	offset: usize,
+	cursor: usize,
+	room: usize,
+	total: usize,
+	margin: usize,
+) -> usize {
 	if room == 0 || total <= room {
 		return 0;
 	}

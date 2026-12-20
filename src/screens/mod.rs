@@ -17,7 +17,7 @@ use crossterm::event::KeyEvent;
 use ratatui::{buffer::Buffer, layout::Rect};
 
 use crate::{
-	app::{Action, Browse, Shared},
+	app::{Action, Browse, Shared, Tag},
 	config::Settings,
 };
 
@@ -85,6 +85,11 @@ impl View {
 	/// Hands a browser key to this pane's playlist browser.
 	pub fn browse(&mut self, shared: &Shared, key: Browse) -> Vec<Action> {
 		playlists::browse(&mut self.playlists, shared, key)
+	}
+
+	/// Hands a tag screen key to this pane's tag screen.
+	pub fn tag(&mut self, shared: &Shared, key: Tag) -> Vec<Action> {
+		metadata::tag(&mut self.metadata, shared, key)
 	}
 
 	/// Whether the screen this pane shows is taking typed text.
