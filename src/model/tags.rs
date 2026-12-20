@@ -34,8 +34,9 @@ use lofty::{
 	tag::{Accessor, ItemKey, TagExt, items::Timestamp},
 };
 
-/// Why a file that is not an mp3 can't be edited. Each file reason follows
-/// the file's name, as `<file name>: <reason>`.
+/// Why a file that is not an mp3 can't be edited. An alert has a file reason
+/// in front of the file's name, as `<reason>: <file name>`. An error of
+/// [`save`] has the name first.
 pub const NOT_MP3: &str = "read-only, vibez edits mp3 tags only";
 /// Why a file whose tags can't be read can't be edited.
 pub const UNREADABLE: &str = "read-only, vibez can't read the file's tags";
@@ -190,7 +191,8 @@ pub struct Tags {
 	/// The kind of file, and the version of an mp3's ID3v2 tag.
 	pub format: String,
 	pub length: Duration,
-	/// Why the file can't be edited. The text follows the file's name.
+	/// Why the file can't be edited. An alert has the text in front of the
+	/// file's name.
 	pub locked: Option<String>,
 }
 
