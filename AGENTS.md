@@ -129,6 +129,10 @@ it first.
   the `Action` enum, and only `app` applies actions.
 - **Keymap type:** the default keymap has the type a config file fills
   later. Keys stay hardcoded for now.
+- **Arrow keys:** a key that moves or picks a direction with `h`, `j`,
+  `k`, or `l` has an arrow key bound to the same action.
+- **Lists wrap:** a cursor that steps through rows wraps from the last
+  row to the first and back.
 - **Import fences:** the fence rules are in `docs/ARCHITECTURE.md`.
   `.github/fences.sh` greps them, and CI runs it. In short: hypertile
   only in `shell`; audio crates only in `player`; `lofty` only in
