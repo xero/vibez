@@ -9,20 +9,28 @@
 use std::{
 	borrow::Cow,
 	fmt::Debug,
-	fs,
-	io::Cursor,
+	fs::{self, OpenOptions},
+	io::{Cursor, Read, Seek},
 	path::{Path, PathBuf},
 	time::Duration,
 };
 
+use anyhow::{Result, anyhow, bail, ensure};
 use lofty::{
+	TextEncoding,
 	config::{ParseOptions, WriteOptions},
 	file::{AudioFile, FileType, TaggedFile, TaggedFileExt},
-	id3::v2::{Frame, FrameId, Id3v2Tag, upgrade_v2, upgrade_v3},
+	id3::{
+		v1::Id3v1Tag,
+		v2::{
+			CommentFrame, Frame, FrameId, Id3v2Tag, TextInformationFrame, TimestampFrame,
+			upgrade_v2, upgrade_v3,
+		},
+	},
 	mpeg::MpegFile,
 	picture::Picture,
 	probe::Probe,
-	tag::{Accessor, ItemKey, TagExt},
+	tag::{Accessor, ItemKey, TagExt, items::Timestamp},
 };
 
 /// Why a file that is not an mp3 can't be edited. Each file reason follows
@@ -44,11 +52,20 @@ pub const FRAME_CHANGED: &str = "read-only, a save would lose or change the <id>
 /// file.
 pub const FRAME_DROPPED: &str =
 	"read-only, the tag holds a repeated or empty frame a save would drop";
+/// Why a save is refused when an edited field does not read back from the
+/// copy as typed. `<label>` stands for the field's label.
+pub const FIELD_NOT_SAVED: &str = "not saved, <label> did not read back as typed";
+/// Why a save is refused when the copy lost or changed another frame.
+pub const FRAME_NOT_SAVED: &str = "not saved, the copy lost or changed a frame";
+/// Why a save is refused when the copy's audio is not the file's.
+pub const AUDIO_NOT_SAVED: &str = "not saved, the copy's audio changed";
 /// Why a field with several values can't be edited. Each field reason
 /// follows the field's label, as `<label>: <reason>`.
 pub const SEVERAL: &str = "read-only, the field holds several values";
 /// Why a field with a line break can't be edited.
 pub const LINE_BREAK: &str = "read-only, the field holds a line break";
+/// Why a typed date is refused. The text follows the field's label.
+pub const DATE: &str = "takes a date like 1999, 1999-06, or 1999-06-25";
 
 /// The fields of a tag that can be edited, in the order a screen lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,7 +178,7 @@ impl Tags {
 			..Self::default()
 		};
 		match Source::read(path) {
-			Ok(Source::Mp3(mp3)) => {
+			Ok(Source::Mp3(_, mp3)) => {
 				let version = mp3.walk.as_ref().map(|walk| walk.version);
 				tags.format = version.map_or("mp3".into(), |n| format!("mp3, ID3v2.{n}"));
 				tags.length = mp3.file.properties().duration();
@@ -227,9 +244,242 @@ impl Tags {
 	}
 }
 
+/// Saves `edits` to the mp3 at `path`. Each is a field and its new value,
+/// and an empty value clears the field. The new tag goes into a copy beside
+/// the file, and the copy replaces the file only once it reads back right,
+/// so a save that fails leaves the file as it was. An error starts with the
+/// file's name, or with the field's label when one value is refused.
+pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<()> {
+	let name = path.file_name().unwrap_or(path.as_os_str());
+	let name = name.to_string_lossy();
+	let (bytes, mp3) = match Source::read(path) {
+		Ok(Source::Mp3(bytes, mp3)) => (bytes, mp3),
+		Ok(Source::Other(_)) => bail!("{name}: {NOT_MP3}"),
+		Err(reason) => bail!("{name}: {reason}"),
+	};
+	if let Some(reason) = &mp3.locked {
+		bail!("{name}: {reason}");
+	}
+	// A file with no ID3v2 tag gains one of the writer's default version,
+	// v2.4. An ID3v1 tag is written only when an edit changes it, so one
+	// that no edit touches stays as its bytes are.
+	let mut tag = mp3.file.id3v2().cloned().unwrap_or_default();
+	let mut old = mp3.file.id3v1().cloned();
+	let mut touched = false;
+	for (field, text) in edits {
+		if let Some(reason) = value(&tag, *field).locked {
+			bail!("{}: {reason}", field.label());
+		}
+		set(&mut tag, *field, text)?;
+		if let Some(old) = &mut old {
+			touched |= set_old(old, *field, text, &tag);
+		}
+	}
+	let mut tmp = path.as_os_str().to_owned();
+	tmp.push(".vibez.tmp");
+	let copy = Copy {
+		tmp: Path::new(&tmp),
+		bytes: &bytes,
+		walk: mp3.walk.as_ref(),
+		tag: &tag,
+		old: old.as_ref().filter(|_| touched),
+	};
+	copy.replace(path, edits).map_err(|err| {
+		let _ = fs::remove_file(&tmp);
+		anyhow!("{name}: {err:#}")
+	})
+}
+
+// Puts a typed value into the tag. An empty value takes the field's frame
+// out. The new frame is UTF-8, which a v2.3 save writes as UTF-16.
+fn set(tag: &mut Id3v2Tag, field: Field, text: &str) -> Result<()> {
+	if field == Field::Comment {
+		// The reader's own comment setter removes every other comment with
+		// an empty description, so the one frame is edited here.
+		let mut found = false;
+		tag.retain_mut(|frame| match frame {
+			Frame::Comment(f) if f.description.is_empty() && !found => {
+				found = true;
+				f.encoding = TextEncoding::UTF8;
+				f.content = text.to_string().into();
+				!text.is_empty()
+			}
+			_ => true,
+		});
+		if !found && !text.is_empty() {
+			// ID3v2.4.0-structure §4, ID3v2 frame overview. `XXX` is the
+			// language of a text whose language isn't known.
+			let new = CommentFrame::new(TextEncoding::UTF8, *b"XXX", "", text.to_string());
+			tag.insert(Frame::Comment(new));
+		}
+		return Ok(());
+	}
+	tag.retain(|frame| frame.id_str() != field.id());
+	if text.is_empty() {
+		return Ok(());
+	}
+	let id = FrameId::Valid(Cow::Borrowed(field.id()));
+	// The date goes in as a timestamp frame. The reader's own date setter
+	// writes a text frame, and a v2.3 save writes no date from that.
+	tag.insert(match field {
+		Field::Date => {
+			let stamp = timestamp(text).ok_or_else(|| anyhow!("{}: {DATE}", field.label()))?;
+			Frame::Timestamp(TimestampFrame::new(id, TextEncoding::UTF8, stamp))
+		}
+		_ => Frame::Text(TextInformationFrame::new(
+			id,
+			TextEncoding::UTF8,
+			text.to_string(),
+		)),
+	});
+	Ok(())
+}
+
+// Puts a typed value into the ID3v1 tag too, and says whether that tag has
+// such a field. It has a title, an artist, an album, a year, a comment, a
+// track of one byte, and a genre from its own list of names.
+fn set_old(old: &mut Id3v1Tag, field: Field, text: &str, tag: &Id3v2Tag) -> bool {
+	let held = (!text.is_empty()).then(|| text.to_string());
+	match field {
+		Field::Title => old.title = held,
+		Field::Artist => old.artist = held,
+		Field::Album => old.album = held,
+		Field::Comment => old.comment = held,
+		Field::Date => old.year = timestamp(text).map(|stamp| stamp.year),
+		Field::Track => old.track_number = text.split('/').next().and_then(|n| n.parse().ok()),
+		Field::Genre => {
+			old.genre = None;
+			old.set_genre(value(tag, field).text);
+		}
+		_ => return false,
+	}
+	true
+}
+
+// ID3v2.4.0-structure §4, ID3v2 frame overview. A timestamp is yyyy,
+// yyyy-MM, yyyy-MM-dd, yyyy-MM-ddTHH, yyyy-MM-ddTHH:mm, or
+// yyyy-MM-ddTHH:mm:ss.
+fn timestamp(text: &str) -> Option<Timestamp> {
+	// The mark in front of each part after the year, and the part's range.
+	const PARTS: [(u8, u8, u8); 5] = [
+		(b'-', 1, 12),
+		(b'-', 1, 31),
+		(b'T', 0, 23),
+		(b':', 0, 59),
+		(b':', 0, 59),
+	];
+	let digits = |from: usize, to: usize| {
+		let part = text.get(from..to)?;
+		let plain = part.bytes().all(|byte| byte.is_ascii_digit());
+		plain.then(|| part.parse::<u16>().ok()).flatten()
+	};
+	let year = digits(0, 4)?;
+	let mut parts = [None; 5];
+	let mut at = 4;
+	for (part, (mark, low, high)) in parts.iter_mut().zip(PARTS) {
+		if at == text.len() {
+			break;
+		}
+		let number = u8::try_from(digits(at + 1, at + 3)?).ok()?;
+		if text.as_bytes()[at] != mark || !(low..=high).contains(&number) {
+			return None;
+		}
+		*part = Some(number);
+		at += 3;
+	}
+	let [month, day, hour, minute, second] = parts;
+	(at == text.len()).then_some(Timestamp {
+		year,
+		month,
+		day,
+		hour,
+		minute,
+		second,
+	})
+}
+
+// What one save writes, and what it checks the copy against.
+struct Copy<'a> {
+	tmp: &'a Path,
+	// The file as it is now, and the tag at its start.
+	bytes: &'a [u8],
+	walk: Option<&'a Walk>,
+	// The tag with the edits in it.
+	tag: &'a Id3v2Tag,
+	// The ID3v1 tag with the edits in it, when the save writes one.
+	old: Option<&'a Id3v1Tag>,
+}
+
+impl Copy<'_> {
+	// The order is what keeps the file safe: copy the file, save the tag
+	// into the copy, read the copy back, compare the edited fields, then
+	// every frame, then the audio, flush the copy, and rename it over the
+	// file. The writer is only ever given the copy, and the caller removes
+	// the copy when a step fails.
+	fn replace(&self, path: &Path, edits: &[(Field, String)]) -> Result<()> {
+		// A leftover copy carries vibez's name, so it goes. It goes before
+		// the copy is made, so a leftover link is never written through.
+		let _ = fs::remove_file(self.tmp);
+		fs::copy(path, self.tmp)?;
+		let mut copy = OpenOptions::new().read(true).write(true).open(self.tmp)?;
+		let options = options(self.walk);
+		self.tag.save_to(&mut copy, options)?;
+		if let Some(old) = self.old {
+			copy.rewind()?;
+			old.save_to(&mut copy, options)?;
+		}
+		let mut saved = Vec::new();
+		copy.rewind()?;
+		copy.read_to_end(&mut saved)?;
+
+		let parse = ParseOptions::new().read_properties(false);
+		let read = MpegFile::read_from(&mut Cursor::new(&saved), parse);
+		let read = read.map_err(|_| anyhow!(FRAME_NOT_SAVED))?;
+		let none = Id3v2Tag::default();
+		let tag = read.id3v2().unwrap_or(&none);
+		for (field, text) in edits {
+			// The genre is compared by its names, so a typed `17` may come
+			// back as `Rock`.
+			let typed = match field {
+				Field::Genre => value(self.tag, *field).text,
+				_ => text.clone(),
+			};
+			let label = field.label();
+			ensure!(
+				value(tag, *field).text == typed,
+				FIELD_NOT_SAVED.replace("<label>", label)
+			);
+		}
+		ensure!(
+			changed(&keys(self.tag), &keys(tag)).is_empty(),
+			FRAME_NOT_SAVED
+		);
+		// The audio is what follows the ID3v2 tag. When the save wrote the
+		// ID3v1 tag, that tag's 128 bytes at the end are left out.
+		let start = match saved.starts_with(b"ID3") {
+			true => walk(&saved).ok_or_else(|| anyhow!(FRAME_NOT_SAVED))?.end,
+			false => 0,
+		};
+		let tail = |tagged: bool| if tagged && self.old.is_some() { 128 } else { 0 };
+		let before = &self.bytes[self.walk.map_or(0, |walk| walk.end)..];
+		let after = &saved[start..];
+		ensure!(
+			before[..before.len() - tail(true)]
+				== after[..after.len() - tail(read.id3v1().is_some())],
+			AUDIO_NOT_SAVED
+		);
+
+		copy.sync_all()?;
+		drop(copy);
+		fs::rename(self.tmp, path)?;
+		Ok(())
+	}
+}
+
 // A file as a read and a save both need it.
 enum Source {
-	Mp3(Box<Mp3>),
+	// An mp3's bytes and what they hold.
+	Mp3(Vec<u8>, Box<Mp3>),
 	Other(TaggedFile),
 }
 
@@ -248,7 +498,7 @@ impl Source {
 		}
 		let bytes = fs::read(path).map_err(|_| reason())?;
 		let mp3 = Mp3::read(&bytes).ok_or(UNREADABLE)?;
-		Ok(Self::Mp3(Box::new(mp3)))
+		Ok(Self::Mp3(bytes, Box::new(mp3)))
 	}
 }
 

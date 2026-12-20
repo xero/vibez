@@ -870,3 +870,254 @@ fn tag_sheet() {
 		<[tags::Value; 10]>::default()
 	);
 }
+
+// Walks the ID3v2 tag at the start of `bytes`, as ID3v2.3 §3.1 and §3.3 and
+// ID3v2.4.0-structure §3.1 and §4 lay it out, and gives the version, where
+// the tag ends, and each frame's ID and body. The code under test has a
+// walker of its own, and neither calls the other. A saved tag sets no flag
+// in its header or on a frame.
+fn frames(bytes: &[u8]) -> (u8, usize, Vec<(String, Vec<u8>)>) {
+	let number = |bytes: &[u8], bits: u32| {
+		bytes
+			.iter()
+			.fold(0, |n, byte| n << bits | usize::from(*byte))
+	};
+	assert_eq!((&bytes[..3], bytes[5]), (&b"ID3"[..], 0));
+	let version = bytes[3];
+	let end = 10 + number(&bytes[6..10], 7);
+	let (mut at, mut frames) = (10, Vec::new());
+	while at + 10 <= end && bytes[at] != 0 {
+		let size = number(&bytes[at + 4..at + 8], if version == 4 { 7 } else { 8 });
+		assert_eq!(bytes[at + 8..at + 10], [0, 0]);
+		let id = String::from_utf8(bytes[at..at + 4].to_vec()).unwrap();
+		frames.push((id, bytes[at + 10..at + 10 + size].to_vec()));
+		at += 10 + size;
+	}
+	// ID3v2.4.0-structure §3.3, Padding. The bytes after the last frame are
+	// $00.
+	assert!(bytes[at..end].iter().all(|byte| *byte == 0));
+	(version, end, frames)
+}
+
+// ID3v2.4.0-structure §4, ID3v2 frame overview. The strings of a frame's
+// body from its encoding byte on. $00 is ISO-8859-1, $01 is UTF-16 with a
+// byte order mark in front of each string, and $03 is UTF-8. $00 ends a
+// string.
+fn strings(body: &[u8]) -> Vec<String> {
+	let text = &body[1..];
+	let whole = match body[0] {
+		0 => text.iter().map(|byte| char::from(*byte)).collect(),
+		1 => {
+			let unit = match text[..2] {
+				[0xff, 0xfe] => u16::from_le_bytes,
+				_ => u16::from_be_bytes,
+			};
+			let units: Vec<u16> = text
+				.chunks(2)
+				.map(|pair| unit([pair[0], pair[1]]))
+				.collect();
+			String::from_utf16(&units).unwrap().replace('\u{feff}', "")
+		}
+		3 => String::from_utf8(text.to_vec()).unwrap(),
+		other => panic!("encoding {other}"),
+	};
+	whole.split('\0').map(String::from).collect()
+}
+
+// The text of each frame named `id`.
+fn held(frames: &[(String, Vec<u8>)], id: &str) -> Vec<String> {
+	let named = frames.iter().filter(|(name, _)| name == id);
+	named.map(|(_, body)| strings(body)[0].clone()).collect()
+}
+
+fn edits(list: &[(Field, &str)]) -> Vec<(Field, String)> {
+	list.iter()
+		.map(|(field, text)| (*field, text.to_string()))
+		.collect()
+}
+
+// No copy of a save is left in `dir`.
+fn clean(dir: &Path) -> bool {
+	tree(dir)
+		.iter()
+		.all(|(file, _)| !file.to_string_lossy().ends_with(".vibez.tmp"))
+}
+
+#[test]
+fn tag_save() {
+	let dir = tmp("tag_save");
+	let audio = fs::read(common::FIXTURE).unwrap();
+	// The frames of `before` that no edit named are in `after` with the
+	// bodies they had.
+	let kept = |before: &[u8], after: &[(String, Vec<u8>)], edited: &[&[u8]]| {
+		for frame in frames(before).2 {
+			let named = edited.contains(&frame.0.as_bytes()) || edited.contains(&&frame.1[..]);
+			assert!(named || after.contains(&frame), "{}", frame.0);
+		}
+	};
+
+	// The layout of an ID3v1 tag is the one the reader's ID3v1 code gives,
+	// since no numbered document holds it. It is the last 128 bytes: "TAG",
+	// a title, an artist, and an album of 30 bytes each, a year of 4, a
+	// comment of 30, and a genre byte, where $FF is none.
+	let field = |text: &str, size: usize| [text.as_bytes(), &vec![0; size - text.len()]].concat();
+	let old = [
+		b"TAG",
+		&field("old title", 30)[..],
+		&field("old artist", 30),
+		&field("old album", 30),
+		b"1990",
+		&field("old comment", 30),
+		&[0xff],
+	]
+	.concat();
+	assert_eq!(old.len(), 128);
+
+	// A v2.3 tag stays v2.3. One value is outside ASCII, and one field is
+	// cleared.
+	let file = mp3(dir.join("v3.mp3"), &id3(3, 0, &rich(3)), &old);
+	let before = fs::read(&file).unwrap();
+	let link = dir.join("v3.link");
+	fs::hard_link(&file, &link).unwrap();
+	let typed = [
+		(Field::Title, "título"),
+		(Field::Artist, "new artist"),
+		(Field::Album, ""),
+		(Field::Track, "4/12"),
+		(Field::Date, "2001"),
+	];
+	tags::save(&file, &edits(&typed)).unwrap();
+	let after = fs::read(&file).unwrap();
+	let (version, end, saved) = frames(&after);
+	assert_eq!(version, 3);
+	assert_eq!(held(&saved, "TIT2"), ["título"]);
+	assert_eq!(held(&saved, "TPE1"), ["new artist"]);
+	assert_eq!(held(&saved, "TALB"), [""; 0]);
+	assert_eq!(held(&saved, "TRCK"), ["4/12"]);
+	// ID3v2.3 §4.2.1, Text information frames - details. A v2.3 tag has its
+	// year in `TYER`.
+	assert_eq!(
+		(held(&saved, "TYER"), held(&saved, "TDRC")),
+		(vec!["2001".to_string()], vec![])
+	);
+	kept(
+		&before,
+		&saved,
+		&[b"TIT2", b"TPE1", b"TALB", b"TRCK", b"TYER"],
+	);
+	// The audio follows the tag as it was, and the ID3v1 tag holds the new
+	// title in ISO-8859-1, where $ED is the i with an acute.
+	let (sound, tail) = after[end..].split_at(audio.len());
+	assert!(sound == audio);
+	assert_eq!((tail.len(), &tail[..3]), (128, &b"TAG"[..]));
+	assert_eq!(tail[3..9], b"t\xedtulo"[..]);
+	assert!(tail[9..33].iter().all(|byte| *byte == 0));
+	// The save put a new file in place and did not write into the old one,
+	// so the other name of the old one still holds the old bytes.
+	assert!(fs::read(&link).unwrap() == before);
+	assert!(clean(&dir));
+	let read = Tags::read(&file);
+	assert_eq!(
+		(&read.field(Field::Title).text[..], &read.locked),
+		("título", &None)
+	);
+
+	// A v2.4 tag stays v2.4. An edit of the comment changes the first
+	// comment with no description and leaves the German one.
+	let file = mp3(dir.join("v4.mp3"), &id3(4, 0, &rich(4)), b"");
+	let before = fs::read(&file).unwrap();
+	let typed = [
+		(Field::Comment, "new comment"),
+		(Field::Genre, "dungeon synth"),
+		(Field::Composer, ""),
+		(Field::Disc, "2"),
+		(Field::Date, "2001-02-03"),
+	];
+	tags::save(&file, &edits(&typed)).unwrap();
+	let after = fs::read(&file).unwrap();
+	let (version, end, saved) = frames(&after);
+	assert_eq!(version, 4);
+	// ID3v2.4.0-frames §4.10, Comments. After the encoding byte come the
+	// language, the description, and the text.
+	let comments = saved.iter().filter(|(id, _)| id == "COMM");
+	let told = |body: &[u8]| strings(&[&body[..1], &body[4..]].concat());
+	let mut comments: Vec<_> = comments
+		.map(|(_, body)| (&body[1..4], told(body)))
+		.collect();
+	comments.sort();
+	assert_eq!(
+		comments,
+		[
+			(&b"deu"[..], vec!["".to_string(), "zweiter".to_string()]),
+			(b"eng", vec!["".to_string(), "new comment".to_string()]),
+			(b"eng", vec!["liner".to_string(), "described".to_string()]),
+		]
+	);
+	assert_eq!(held(&saved, "TCON"), ["dungeon synth"]);
+	assert_eq!(held(&saved, "TCOM"), [""; 0]);
+	assert_eq!(held(&saved, "TPOS"), ["2"]);
+	assert_eq!(held(&saved, "TDRC"), ["2001-02-03"]);
+	// The first comment is the one frame of its ID that an edit named, so
+	// it goes by its body and not by its ID.
+	let first = comment(4, "eng", "", "a comment");
+	kept(
+		&before,
+		&saved,
+		&[b"TCON", b"TCOM", b"TPOS", b"TDRC", &first[10..]],
+	);
+	// A file that had no ID3v1 tag has none.
+	assert!(after[end..] == audio);
+	assert!(clean(&dir));
+
+	// A v2.2 tag whose frames all have newer names is saved as v2.3.
+	let old = [
+		text(2, "TT2", "a title"),
+		text(2, "TP1", "an artist"),
+		picture(2, PICTURE),
+	]
+	.concat();
+	let file = mp3(dir.join("old.mp3"), &id3(2, 0, &old), b"");
+	tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let (version, end, saved) = frames(&after);
+	assert_eq!(version, 3);
+	assert_eq!(
+		(held(&saved, "TIT2"), held(&saved, "TPE1")),
+		(vec!["new title".to_string()], vec!["an artist".to_string()])
+	);
+	let apic = saved.iter().find(|(id, _)| id == "APIC").unwrap();
+	assert!(apic.1.ends_with(PICTURE));
+	assert!(after[end..] == audio);
+
+	// A file with no tag gains a v2.4 tag.
+	let file = mp3(dir.join("bare.mp3"), b"", b"");
+	tags::save(&file, &edits(&[(Field::Title, "first")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let (version, end, saved) = frames(&after);
+	assert_eq!((version, saved.len()), (4, 1));
+	assert_eq!(held(&saved, "TIT2"), ["first"]);
+	assert!(after[end..] == audio);
+	assert!(clean(&dir));
+}
+
+#[test]
+fn tag_refuse() {
+	let dir = tmp("tag_refuse");
+	let refuse = |file: &Path, typed: &[(Field, &str)], reason: &str| {
+		let before = tree(&dir);
+		let err = tags::save(file, &edits(typed)).unwrap_err();
+		assert_eq!(format!("{err:#}"), reason);
+		assert!(tree(&dir) == before, "{reason}");
+		assert!(clean(&dir));
+	};
+
+	// A v2.3 save writes the year alone, so a year and a month don't read
+	// back from the copy as typed. The writer reports no error for it.
+	let file = mp3(dir.join("v3.mp3"), &id3(3, 0, &rich(3)), b"");
+	let reason = tags::FIELD_NOT_SAVED.replace("<label>", "date");
+	refuse(
+		&file,
+		&[(Field::Title, "new title"), (Field::Date, "2005-06")],
+		&format!("v3.mp3: {reason}"),
+	);
+}
