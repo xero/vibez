@@ -1314,13 +1314,23 @@ fn tag_refuse() {
 			(mode & 0o777, title(&file)),
 			(0o640, vec!["same bits".into()])
 		);
+
+		// The copy of a file its owner can't write could not be written
+		// either, so the save is refused before it makes one.
+		let shut = mp3(dir.join("shut.mp3"), &id3(3, 0, &rich(3)), b"");
+		fs::set_permissions(&shut, fs::Permissions::from_mode(0o444)).unwrap();
+		refuse(
+			&shut,
+			&[(Field::Title, "shut")],
+			&format!("shut.mp3: {}", tags::FILE_LOCKED),
+		);
 	}
 
 	// This clause is macOS only. `chflags uchg` sets the lock that Finder's
-	// Locked box sets, and the other systems lack the command. A locked file
-	// can't be replaced, so the save fails, and it leaves the file as it was
-	// and no copy. The lock comes off before the checks, so that a failure
-	// leaves a folder the next run can clear.
+	// Locked box sets, and the other systems lack the command. The copy of a
+	// locked file would be locked too, and nothing could remove it, so the
+	// save is refused before it makes one. The lock comes off before the
+	// checks, so that a failure leaves a folder the next run can clear.
 	#[cfg(target_os = "macos")]
 	{
 		let locked = mp3(dir.join("locked.mp3"), &id3(3, 0, &rich(3)), b"");
@@ -1329,14 +1339,28 @@ fn tag_refuse() {
 			run.arg(flag).arg(file).status().unwrap().success()
 		};
 		assert!(flag("uchg", &locked));
-		let before = fs::read(&locked).unwrap();
+		let before = tree(&dir);
 		let saved = tags::save(&locked, &edits(&[(Field::Title, "locked")]));
 		let copy = dir.join("locked.mp3.vibez.tmp");
 		flag("nouchg", &locked);
 		let _ = copy.exists() && flag("nouchg", &copy);
-		assert!(saved.is_err());
-		assert!(fs::read(&locked).unwrap() == before);
+		assert_eq!(
+			format!("{:#}", saved.unwrap_err()),
+			format!("locked.mp3: {}", tags::FILE_LOCKED)
+		);
+		assert!(tree(&dir) == before);
 		assert!(clean(&dir));
+
+		// A save keeps the file's extended attributes, which hold Finder's
+		// tags among other things. `xattr` is the system's command for them.
+		let attr = |args: &[&str]| {
+			let mut run = std::process::Command::new("xattr");
+			run.args(args).arg(&locked).output().unwrap()
+		};
+		assert!(attr(&["-w", "user.vibez.note", "kept"]).status.success());
+		tags::save(&locked, &edits(&[(Field::Title, "unlocked")])).unwrap();
+		let note = attr(&["-p", "user.vibez.note"]).stdout;
+		assert_eq!(String::from_utf8_lossy(&note).trim_end(), "kept");
 	}
 
 	// With the file held open, a save lands in full or changes nothing. A

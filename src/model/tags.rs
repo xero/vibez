@@ -61,6 +61,9 @@ pub const FIELD_NOT_SAVED: &str = "not saved, <label> did not read back as typed
 pub const FRAME_NOT_SAVED: &str = "not saved, the copy lost or changed a frame";
 /// Why a save is refused when the copy's audio is not the file's.
 pub const AUDIO_NOT_SAVED: &str = "not saved, the copy's audio changed";
+/// Why a save is refused when the file is locked, or when its owner can't
+/// write it. The save makes no copy of such a file.
+pub const FILE_LOCKED: &str = "not saved, the file is locked or read-only";
 /// What the error of a failed save ends with when the copy can't be removed.
 /// `<name>` stands for the copy's file name, and the system's reason follows.
 pub const COPY_LEFT: &str = "the copy <name> is still there";
@@ -296,6 +299,7 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<()> {
 	if let Some(reason) = &mp3.locked {
 		bail!("{name}: {reason}");
 	}
+	ensure!(!fixed(path), "{name}: {FILE_LOCKED}");
 	// A file with no ID3v2 tag gains one of the writer's default version,
 	// v2.4.
 	let mut tag = mp3.file.id3v2().cloned().unwrap_or_default();
@@ -324,6 +328,29 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<()> {
 			}
 			_ => anyhow!("{name}: {err:#}"),
 		})
+}
+
+// Whether the file is one no save can replace. The copy takes the file's
+// permission bits, and on macOS its flags. So nothing can write the copy of
+// such a file, and nothing can remove the copy of a flagged one.
+fn fixed(path: &Path) -> bool {
+	let Ok(about) = fs::metadata(path) else {
+		return false;
+	};
+	let bits = about.permissions();
+	// The copy is the user's own file, so the owner's write bit decides.
+	#[cfg(unix)]
+	let open = std::os::unix::fs::PermissionsExt::mode(&bits) & 0o200 != 0;
+	#[cfg(not(unix))]
+	let open = !bits.readonly();
+	// chflags(2), with the values from macOS's `sys/stat.h`. `UF_IMMUTABLE`,
+	// $2, is the lock that Finder's Locked box sets, and a file with
+	// `UF_APPEND`, $4, can only grow. `SF_IMMUTABLE`, $20000, and
+	// `SF_APPEND`, $40000, are the same two flags as the superuser sets
+	// them.
+	#[cfg(target_os = "macos")]
+	let open = open && std::os::macos::fs::MetadataExt::st_flags(&about) & 0x0006_0006 == 0;
+	!open
 }
 
 // Puts a typed value into the tag. An empty value takes the field's frame
@@ -487,13 +514,12 @@ struct Copy<'a> {
 }
 
 impl Copy<'_> {
-	// The order is what keeps the file safe: write the file's bytes to a
-	// copy, save the tag into the copy, put the edited fields into the
-	// copy's ID3v1 tag, read the copy back, compare the edited fields, then
-	// every frame, then the audio and the ID3v1 tag, give the copy the
-	// file's permission bits, flush it, and rename it over the file. The
-	// writer is only ever given the copy, and the caller removes the copy
-	// when a step fails.
+	// The order is what keeps the file safe: copy the file, save the tag
+	// into the copy, put the edited fields into the copy's ID3v1 tag, read
+	// the copy back, compare the edited fields, then every frame, then the
+	// audio and the ID3v1 tag, flush the copy, and rename it over the file.
+	// The writer is only ever given the copy, and the caller removes the
+	// copy when a step fails.
 	fn replace(&self, path: &Path, edits: &[(Field, String)]) -> Result<()> {
 		// What follows the ID3v2 tag is the audio and the tags behind it.
 		// An ID3v1 tag is the last 128 bytes of that, and a file too short
@@ -504,20 +530,18 @@ impl Copy<'_> {
 			bail!(AUDIO_NOT_SAVED);
 		};
 		// A leftover copy carries vibez's name, so it goes. It goes before
-		// the copy is made, so a leftover link is never written through.
-		let _ = fs::remove_file(self.tmp);
-		// The copy is a new file with the file's bytes in it. A copy the
-		// system makes can carry the file's flags too, and the copy of a
-		// locked file can then be neither written nor removed.
-		let mut new = OpenOptions::new();
-		new.read(true).write(true).create_new(true);
-		// The copy is its owner's alone until the file's own permission
-		// bits go on it.
-		#[cfg(unix)]
-		std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
-		let mut copy = new.open(self.tmp)?;
-		copy.write_all(self.bytes)?;
-		copy.rewind()?;
+		// the copy is made, and one that stays stops the save, so a leftover
+		// link is never written through.
+		if let Err(err) = fs::remove_file(self.tmp)
+			&& self.tmp.symlink_metadata().is_ok()
+		{
+			bail!(err);
+		}
+		// The system makes the copy, so the copy has what the system keeps
+		// of a file beside its bytes. On macOS that is its extended
+		// attributes and its creation time, among other things.
+		fs::copy(path, self.tmp)?;
+		let mut copy = OpenOptions::new().read(true).write(true).open(self.tmp)?;
 		self.tag.save_to(&mut copy, options(self.walk))?;
 		let new = self.old.map(|old| set_old(*old, edits, self.tag));
 		if let Some(new) = new.filter(|new| Some(new) != self.old) {
@@ -570,7 +594,6 @@ impl Copy<'_> {
 			AUDIO_NOT_SAVED
 		);
 
-		copy.set_permissions(fs::metadata(path)?.permissions())?;
 		copy.sync_all()?;
 		drop(copy);
 		fs::rename(self.tmp, path)?;
