@@ -20,7 +20,11 @@ use ratatui::DefaultTerminal;
 
 use crate::{
 	config::{Keymap, Settings},
-	model::{Track, playlist::Store, tags::Tags},
+	model::{
+		Track,
+		playlist::Store,
+		tags::{self, Field, Tags},
+	},
 	player::{self, Command, Output, State},
 	screens::View,
 	shell::{self, Dir, Lookup, Mode, Shell, Split},
@@ -66,6 +70,9 @@ pub enum Action {
 	Browse(Browse),
 	/// A tag screen key, for the focused pane's tag screen.
 	Tag(Tag),
+	/// Save these values to this file's tags, and then put the file's new
+	/// tags in the shared data. An empty value clears its field.
+	Save(PathBuf, Vec<(Field, String)>),
 	/// Make these paths the queue and play the one at this place in it.
 	Play(Vec<PathBuf>, usize),
 	/// Change a playlist, in its file first and then in the shared data.
@@ -122,7 +129,10 @@ pub enum Tag {
 	Down,
 	/// Open the field under the cursor for typing.
 	Open,
+	/// Save the unsaved edits to the file.
 	Save,
+	/// Drop the unsaved edits.
+	Drop,
 }
 
 /// One change to a playlist.
@@ -626,6 +636,28 @@ impl App {
 			}),
 			Action::Browse(key) => self.ask(now, |view, shared| view.browse(shared, key)),
 			Action::Tag(key) => self.ask(now, |view, shared| view.tag(shared, key)),
+			// The save runs here, on the loop's thread, as a playlist's write
+			// does. It copies the whole file, so a large one holds the frame
+			// for a moment. `model` leaves the file as it was when the save
+			// fails, and its reason starts with the file's name.
+			Action::Save(path, edits) => match tags::save(&path, &edits) {
+				// The file's new tags go into the shared data at once, the way
+				// the worker's answers do, so now playing, the file's row in
+				// the browser, and the tag screen show them with no wait. The
+				// full tags are read only for the current track. The focused
+				// pane asked for the save, so it is the one told.
+				Ok(()) => {
+					self.update(Event::Tags(Track::read(&path)), now);
+					let current = self.shared.track.as_ref();
+					if current.is_some_and(|track| track.path == path) {
+						self.update(Event::Sheet(Tags::read(&path).into()), now);
+					}
+					if let Some(view) = self.shell.panes.focused_mut() {
+						view.saved();
+					}
+				}
+				Err(e) => self.alert(&format!("{e:#}"), now),
+			},
 			// A find filter hides rows and never shrinks this list.
 			Action::Play(queue, at) => {
 				self.shared.queue = queue.clone();

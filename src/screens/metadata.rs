@@ -8,7 +8,7 @@
 
 use std::{borrow::Cow, cell::Cell};
 
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
 	buffer::Buffer,
 	layout::Rect,
@@ -17,7 +17,10 @@ use ratatui::{
 	widgets::Widget,
 };
 
-use super::playlists::{cut, file_name, width, window};
+use super::{
+	input::Input,
+	playlists::{cut, file_name, width, window},
+};
 use crate::{
 	app::{Action, Shared, Tag},
 	config::Settings,
@@ -27,7 +30,7 @@ use crate::{
 /// What follows the file's name on line 1 when the file can't be edited.
 const LOCKED: &str = "  read-only";
 
-/// One pane's place on the tag screen.
+/// One pane's place on the tag screen, and the edits it has not saved.
 #[derive(Default)]
 pub struct State {
 	/// A place in the rows under line 1.
@@ -35,6 +38,37 @@ pub struct State {
 	/// The first row the last frame showed. `draw` gets the state by shared
 	/// reference and has to keep it, so it is a cell.
 	offset: Cell<usize>,
+	/// The field that is open, and its value as it is typed.
+	open: Option<(Field, Input)>,
+	/// The values that were typed and accepted and are not saved yet, in the
+	/// order they were accepted.
+	edits: Vec<(Field, String)>,
+	/// The tags this pane stays on while it has an unsaved edit or an open
+	/// field. The current track can change under them, so the pane keeps a
+	/// copy of its own.
+	held: Option<Tags>,
+}
+
+impl State {
+	/// Whether a field is open and taking the keys as text.
+	pub fn typing(&self) -> bool {
+		self.open.is_some()
+	}
+
+	// With no open field and no unsaved edit, the pane lets go of its track
+	// and follows the current one again.
+	fn settle(&mut self) {
+		if self.open.is_none() && self.edits.is_empty() {
+			self.held = None;
+		}
+	}
+}
+
+// The unsaved value of one field, when it has one.
+fn edited(edits: &[(Field, String)], field: Field) -> Option<&str> {
+	let mut edits = edits.iter();
+	let edit = edits.find(|(edited, _)| *edited == field);
+	edit.map(|(_, text)| text.as_str())
 }
 
 // The rows under line 1, each a label and a value: the ten fields in the
@@ -52,10 +86,11 @@ fn rows(tags: &Tags) -> Vec<(&str, Cow<'_, str>)> {
 	rows.chain([("length", length.into())]).collect()
 }
 
-/// Acts on a tag screen key. The cursor is this pane's own, and a key that
-/// is refused comes back as the alert that says why.
+/// Acts on a tag screen key. The cursor and the unsaved edits are this
+/// pane's own. A save comes back as an action for `app`, and a key that is
+/// refused comes back as the alert that says why.
 pub fn tag(state: &mut State, shared: &Shared, key: Tag) -> Vec<Action> {
-	let Some(tags) = &shared.sheet else {
+	let Some(tags) = state.held.as_ref().or(shared.sheet.as_ref()) else {
 		return Vec::new();
 	};
 	let last = rows(tags).len() - 1;
@@ -70,27 +105,78 @@ pub fn tag(state: &mut State, shared: &Shared, key: Tag) -> Vec<Action> {
 		// Only the first ten rows are fields. Enter does nothing on a row
 		// after them.
 		(Tag::Open, None) => {
-			if let Some(field) = Field::ALL.get(at)
-				&& let Some(why) = tags.field(*field).locked
-			{
-				return alert(field.label(), why);
+			if let Some(&field) = Field::ALL.get(at) {
+				let value = tags.field(field);
+				if let Some(why) = value.locked {
+					return alert(field.label(), why);
+				}
+				// The field opens with the value its row shows, and from here
+				// the pane stays on this track.
+				let text = edited(&state.edits, field).unwrap_or(&value.text);
+				state.open = Some((field, Input::new(text.into())));
+				let copy = state.held.is_none().then(|| tags.clone());
+				state.held = copy.or(state.held.take());
 			}
 		}
+		(Tag::Save, None) if !state.edits.is_empty() => {
+			return vec![Action::Save(tags.path.clone(), state.edits.clone())];
+		}
 		(Tag::Save, None) => {}
+		(Tag::Drop, _) => {
+			state.edits.clear();
+			state.settle();
+		}
 	}
 	Vec::new()
 }
 
-pub fn key(_state: &mut State, _shared: &Shared, _key: KeyEvent) -> Vec<Action> {
+/// Takes a key for the open field. Only a pane with a field open gets a key
+/// here, because every other tag screen key has a row in the keymap.
+pub fn key(state: &mut State, _shared: &Shared, key: KeyEvent) -> Vec<Action> {
+	let Some((field, input)) = &mut state.open else {
+		return Vec::new();
+	};
+	match key.code {
+		// Esc drops what was typed, and an edit accepted before it stays.
+		KeyCode::Esc => {}
+		KeyCode::Enter => {
+			// A value the field can't hold stays open, so it can be fixed
+			// and tried again.
+			if let Err(why) = field.check(input.text()) {
+				return vec![Action::Alert(format!("{why:#}"))];
+			}
+			let (field, text) = (*field, input.text().to_owned());
+			state.edits.retain(|(edited, _)| *edited != field);
+			// A value typed back to what the file holds is no edit.
+			let held = state.held.as_ref().map(|tags| &tags.field(field).text);
+			if held != Some(&text) {
+				state.edits.push((field, text));
+			}
+		}
+		_ => {
+			input.key(key);
+			return Vec::new();
+		}
+	}
+	state.open = None;
+	state.settle();
 	Vec::new()
 }
 
-/// Draws the current track's tags: the file's name on line 1, and under it
-/// the rows, which scroll when the pane is too short for them. With no
-/// track there is only the first line, which names the screen.
+/// Follows a save that landed. The edits are in the file now, so the pane
+/// has nothing unsaved and goes back to the current track.
+pub fn saved(state: &mut State) {
+	state.edits.clear();
+	state.settle();
+}
+
+/// Draws the tags of the current track, or of the track this pane stays
+/// on: the file's name on line 1, and under it the rows, which scroll when
+/// the pane is too short for them. With no track there is only the first
+/// line, which names the screen.
 pub fn draw(state: &State, shared: &Shared, cfg: &Settings, area: Rect, buf: &mut Buffer) {
 	let (sym, colors) = (&cfg.symbols, &cfg.colors);
-	let tags = shared.sheet.as_ref();
+	let tags = state.held.as_ref().or(shared.sheet.as_ref());
 	// The current track's name shows before the worker has read its tags.
 	let current = shared.track.as_ref().map(|track| &track.path);
 	let Some(path) = tags.map(|tags| &tags.path).or(current) else {
@@ -141,11 +227,25 @@ pub fn draw(state: &State, shared: &Shared, cfg: &Settings, area: Rect, buf: &mu
 			buf.set_style(row, Style::new().bg(colors.list_selected_bg));
 		}
 		let label = format!(" {:labels$}", cut(label, max, cfg));
-		let left = max.saturating_sub(labels + 2);
+		// A field shows its unsaved value with the marker after it, and an
+		// open field shows what is typed, with the cursor in it.
+		let field = Field::ALL.get(n);
+		let edit = field.and_then(|field| edited(&state.edits, *field));
+		let open = state.open.as_ref().filter(|open| Some(&open.0) == field);
+		let marker = match edit {
+			Some(_) if !sym.unsaved.is_empty() => format!(" {}", sym.unsaved),
+			_ => String::new(),
+		};
+		let left = max.saturating_sub(labels + 2 + width(&marker));
+		let value = match open {
+			Some((_, input)) => input.line(left, &sym.cursor),
+			None => cut(edit.unwrap_or(value), left, cfg),
+		};
 		Line::from(vec![
 			Span::styled(sym.bar.as_str(), Style::new().fg(bar)),
 			Span::styled(label, muted.dim()),
-			Span::styled(format!("  {}", cut(value, left, cfg)), text),
+			Span::styled(format!("  {value}"), text),
+			Span::styled(marker, Style::new().fg(colors.list_accent)),
 		])
 		.render(row, buf);
 	}

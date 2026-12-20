@@ -141,6 +141,7 @@ impl Default for Keymap {
 			(Up, Tag::Up),
 			(Enter, Tag::Open),
 			(Char('w'), Tag::Save),
+			(Char('u'), Tag::Drop),
 		] {
 			let table = Lookup::Screen(Screen::Metadata);
 			map.insert((table, key, plain), Action::Tag(action));

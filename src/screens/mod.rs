@@ -94,7 +94,16 @@ impl View {
 
 	/// Whether the screen this pane shows is taking typed text.
 	pub fn typing(&self) -> bool {
-		self.screen == Screen::Playlists && self.playlists.typing()
+		match self.screen {
+			Screen::Playlists => self.playlists.typing(),
+			Screen::Metadata => self.metadata.typing(),
+			_ => false,
+		}
+	}
+
+	/// Tells this pane's tag screen that the save it asked for landed.
+	pub fn saved(&mut self) {
+		metadata::saved(&mut self.metadata);
 	}
 
 	/// Tells this pane's browser that a playlist changed, or that `app` read

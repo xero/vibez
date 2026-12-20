@@ -156,9 +156,9 @@ impl Default for List {
 	}
 }
 
-/// The media glyphs, the marker, and the list glyphs. The media glyphs and
-/// the marker default to plain ASCII, so every terminal draws each character
-/// one cell wide. The list glyphs don't.
+/// The media glyphs, the two markers, and the list glyphs. The media glyphs
+/// and the markers default to plain ASCII, so every terminal draws each
+/// character one cell wide. The list glyphs don't.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Symbols {
@@ -188,8 +188,11 @@ pub struct Symbols {
 	pub separator: String,
 	/// Starts the header of an open list.
 	pub back: String,
-	/// The cursor in a name that is being typed.
+	/// The cursor in a text that is being typed.
 	pub cursor: String,
+	/// What follows the value of a tag field whose edit isn't saved. An empty
+	/// marker draws nothing.
+	pub unsaved: String,
 }
 
 impl Default for Symbols {
@@ -225,6 +228,7 @@ impl Default for Symbols {
 			separator: "·".into(),
 			back: "‹".into(),
 			cursor: "▏".into(),
+			unsaved: "*".into(),
 		}
 	}
 }

@@ -33,7 +33,7 @@ use ratatui::style::Modifier;
 use std::path::PathBuf;
 
 // The tag slice's tests use these.
-use vibez::model::tags::{Field, Row, SEVERAL, TWO_TAGS, Tags, Value};
+use vibez::model::tags::{Field, NO_FILE, NUMBER, Row, SEVERAL, TWO_TAGS, Tags, Value};
 
 // The default colors.
 const BORDER: Color = Color::Reset;
@@ -1078,6 +1078,7 @@ fn config() {
 			separator: "·".into(),
 			back: "‹".into(),
 			cursor: "▏".into(),
+			unsaved: "*".into(),
 		},
 	};
 	let missing = dir.join("missing.toml");
@@ -1162,6 +1163,7 @@ interval_ms = 40
 				separator: "·".into(),
 				back: "‹".into(),
 				cursor: "▏".into(),
+				unsaved: "*".into(),
 			},
 		}
 	);
@@ -1306,6 +1308,7 @@ fn now_playing() {
 				separator: "·".into(),
 				back: "‹".into(),
 				cursor: "▏".into(),
+				unsaved: "*".into(),
 			},
 			..quiet()
 		},
@@ -2883,4 +2886,220 @@ fn tag_screen() {
 	assert_eq!(ui.rows()[1], row("‹ mix  Esc"));
 	assert_eq!(asked(), [a, b]);
 	assert!(wanted().is_empty());
+}
+
+/// One text frame of an ID3v2.4 tag. ID3v2.4.0-structure §4, ID3v2 frame
+/// overview: a frame is a four character ID, the size of its body as a
+/// synchsafe integer, two flag bytes, and the body. ID3v2.4.0-frames §4.2,
+/// Text information frames: the body is an encoding byte, $00 for
+/// ISO-8859-1, and the text.
+fn text_frame(id: &str, text: &str) -> Vec<u8> {
+	// A size under 128 is its own synchsafe form.
+	assert!(text.is_ascii() && text.len() < 127);
+	let size = [0, 0, 0, text.len() as u8 + 1];
+	[id.as_bytes(), &size, &[0, 0, 0], text.as_bytes()].concat()
+}
+
+/// The text of the first frame with this ID in the ID3v2.4 tag at the start
+/// of `file`. It walks the file's bytes, so the tag reader that wrote the
+/// file is not the one that reads it back. ID3v2.4.0-structure §3.1, ID3v2
+/// header: the tag is "ID3", the version $04 00, a flags byte, and the size
+/// of what follows as a synchsafe integer, seven bits to a byte. The frames
+/// follow, and any padding after them is $00 bytes.
+fn text_of(file: &Path, id: &str) -> Option<String> {
+	let bytes = fs::read(file).unwrap();
+	assert_eq!(bytes[..6], *b"ID3\x04\x00\x00");
+	let synchsafe = |size: &[u8]| size.iter().fold(0, |n, byte| n << 7 | usize::from(*byte));
+	let mut rest = &bytes[10..10 + synchsafe(&bytes[6..10])];
+	while rest.first().is_some_and(|byte| *byte != 0) {
+		let (body, next) = rest[10..].split_at(synchsafe(&rest[4..8]));
+		if rest[..4] == *id.as_bytes() {
+			// The encoding byte is $00 for ISO-8859-1 or $03 for UTF-8, and
+			// ASCII text reads the same in both. A $00 may end the text.
+			assert!(matches!(body[0], 0 | 3), "encoding {}", body[0]);
+			let text = str::from_utf8(&body[1..]).unwrap();
+			return Some(text.trim_end_matches('\0').into());
+		}
+		rest = next;
+	}
+	None
+}
+
+#[test]
+fn tag_edit() {
+	let (music, lists) = folders("tag_edit", &[("mix", &["a.mp3", "b.mp3"])]);
+	let [a, b] = ["a.mp3", "b.mp3"].map(|name| music.join(name));
+	// `a` is a real mp3 with an ID3v2.4 tag built here byte by byte, and `b`
+	// is the audio alone.
+	let audio = fs::read(concat!(
+		env!("CARGO_MANIFEST_DIR"),
+		"/tests/fixtures/quiet.mp3"
+	))
+	.unwrap();
+	let frames = [
+		text_frame("TIT2", "jane doe"),
+		text_frame("TPE1", "converge"),
+		text_frame("TRCK", "12"),
+	]
+	.concat();
+	assert!(frames.len() < 128);
+	let header = [b"ID3\x04\x00\x00\x00\x00\x00", &[frames.len() as u8][..]].concat();
+	fs::write(&a, [&header[..], &frames, &audio].concat()).unwrap();
+	fs::write(&b, &audio).unwrap();
+	assert_eq!(text_of(&a, "TIT2").as_deref(), Some("jane doe"));
+
+	// The marker is not the default one.
+	let mut ui = Ui::new(
+		61,
+		19,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			library: config::Library {
+				path: None,
+				playlists: Some(lists),
+			},
+			symbols: config::Symbols {
+				unsaved: "+".into(),
+				..config::Symbols::default()
+			},
+			..quiet()
+		},
+	);
+	ui.app.scan(None, ui.now);
+	ui.leader('n');
+	let row = |text: &str| format!("│{text:59}│");
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![a.clone(), b.clone()]);
+	// The test stands in for the tag worker. It reads a file's full tags
+	// with the call the worker makes, on its own thread, and sends them.
+	let current = |ui: &mut Ui, at: usize, path: &Path| {
+		ui.app
+			.update(Event::Player(player::Event::Track(at)), ui.now);
+		ui.app
+			.update(Event::Sheet(Box::new(Tags::read(path))), ui.now);
+		ui.draw();
+	};
+	tags(&mut ui, &a, "jane doe", "converge");
+	current(&mut ui, 0, &a);
+	let page = |ui: &Ui| ui.rows()[1..7].to_vec();
+	let plain = [
+		"a.mp3",
+		"┃ title         jane doe",
+		"┃ artist        converge",
+		"┃ album",
+		"┃ album artist",
+		"┃ track         12",
+	]
+	.map(row);
+	assert_eq!(page(&ui), plain);
+
+	// Enter opens the field under the cursor, with its value on its row and
+	// the cursor after it. Every character typed goes into it, the tag
+	// screen's own keys among them.
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[2], row("┃ title         jane doe▏"));
+	for _ in 0..3 {
+		ui.code(KeyCode::Backspace);
+	}
+	"wujk".chars().for_each(|c| ui.key(c));
+	assert_eq!(ui.rows()[2], row("┃ title         jane wujk▏"));
+	// Esc drops what was typed.
+	ui.code(KeyCode::Esc);
+	assert_eq!(page(&ui), plain);
+	// Enter accepts it. The row then has the `[symbols] unsaved` marker, and
+	// the file is as it was.
+	let retitle = |ui: &mut Ui| {
+		ui.code(KeyCode::Enter);
+		for _ in 0..3 {
+			ui.code(KeyCode::Backspace);
+		}
+		"wujk".chars().for_each(|c| ui.key(c));
+		ui.code(KeyCode::Enter);
+	};
+	retitle(&mut ui);
+	let edited = row("┃ title         jane wujk +");
+	assert_eq!(ui.rows()[2], edited);
+	assert_eq!(ui.fg(27, 2), Color::Cyan);
+	assert_eq!(text_of(&a, "TIT2").as_deref(), Some("jane doe"));
+	// A field opens again with its unsaved value, and a value typed back to
+	// the file's own is no edit.
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[2], row("┃ title         jane wujk▏ +"));
+	for _ in 0..4 {
+		ui.code(KeyCode::Backspace);
+	}
+	"doe".chars().for_each(|c| ui.key(c));
+	ui.code(KeyCode::Enter);
+	assert_eq!(page(&ui), plain);
+
+	// A track that is no number raises an alert with the field's label and
+	// the reason, and the field stays open.
+	retitle(&mut ui);
+	for _ in 0..4 {
+		ui.key('j');
+	}
+	ui.code(KeyCode::Enter);
+	ui.key('x');
+	ui.code(KeyCode::Enter);
+	assert!(ui.rows()[17].contains(&format!("│ track: {NUMBER} │")));
+	assert_eq!(ui.rows()[6], row("┃ track         12x▏"));
+	ui.wait(3000);
+	// With the `x` gone and a total typed, the value is accepted.
+	ui.code(KeyCode::Backspace);
+	"/13".chars().for_each(|c| ui.key(c));
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[6], row("┃ track         12/13 +"));
+
+	// `u` drops every unsaved edit, and the markers with them.
+	ui.key('u');
+	for _ in 0..4 {
+		ui.key('k');
+	}
+	assert_eq!(page(&ui), plain);
+
+	// A pane with an unsaved edit stays on its track when the current track
+	// changes. Once the edit is dropped it shows the current track.
+	retitle(&mut ui);
+	current(&mut ui, 1, &b);
+	assert_eq!(ui.rows()[1..3], [row("a.mp3"), edited.clone()]);
+	ui.key('u');
+	assert_eq!(ui.rows()[1..3], ["b.mp3", "┃ title"].map(row));
+	current(&mut ui, 0, &a);
+	assert_eq!(page(&ui), plain);
+
+	// A save that fails raises an alert that starts with the file's name,
+	// and the edit stays unsaved. Here the file is away while `w` is pressed.
+	retitle(&mut ui);
+	let away = music.join("away.mp3");
+	fs::rename(&a, &away).unwrap();
+	ui.key('w');
+	assert!(ui.rows()[17].contains(&format!("│ a.mp3: {NO_FILE} │")));
+	assert_eq!(ui.rows()[2], edited);
+	fs::rename(&away, &a).unwrap();
+	ui.wait(3000);
+
+	// `w` writes the file, and the title read back from the file's bytes is
+	// the typed one. The marker is gone, and no alert is up.
+	ui.key('w');
+	assert_eq!(text_of(&a, "TIT2").as_deref(), Some("jane wujk"));
+	assert_eq!(text_of(&a, "TPE1").as_deref(), Some("converge"));
+	assert_eq!(
+		ui.rows()[1..3],
+		["a.mp3", "┃ title         jane wujk"].map(row)
+	);
+	assert_eq!(ui.rows()[17], row(""));
+	// Now playing shows the new title at once, and so does the file's row in
+	// the browser.
+	ui.leader('p');
+	assert_eq!(ui.rows()[1], row("converge jane wujk"));
+	ui.leader('n');
+	ui.leader('n');
+	ui.code(KeyCode::Enter);
+	assert_eq!(
+		ui.rows()[1..5],
+		["‹ mix  Esc", "", "┃ ● jane wujk · converge", "┃ b.mp3"].map(row)
+	);
 }
