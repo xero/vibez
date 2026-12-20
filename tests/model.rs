@@ -711,6 +711,26 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 			file("repeats.mp3", &id3(3, 0, &repeats.concat())),
 			tags::FRAME_DROPPED.into(),
 		),
+		// ID3v2.4.0-structure §4, ID3v2 frame overview, lists the forms of a
+		// timestamp, and this date is outside them. The reader's read of the
+		// whole file fails on it, and its relaxed mode leaves the frame out.
+		(
+			file(
+				"remaster.mp3",
+				&id3(
+					4,
+					0,
+					&[title(4), text(4, "TDRC", "2005 (remaster)")].concat(),
+				),
+			),
+			tags::UNREADABLE.into(),
+		),
+		// The reader finds a tag behind leading zeros, and the model walks a
+		// tag at the start of the file alone.
+		(
+			file("zeros.mp3", &[&[0; 16][..], &id3(3, 0, &title(3))].concat()),
+			tags::UNREADABLE.into(),
+		),
 	]
 }
 
@@ -865,6 +885,12 @@ fn tag_sheet() {
 	assert_eq!(wav.format, "wav");
 	assert_eq!(values(&wav)[..2], ["a title", "an artist"]);
 	assert_eq!(Tags::read(&dir.join("sort.mp3")).rows[0].name, "TSOP");
+	// A tag the reader reads in part shows that part, and a tag the model
+	// can't walk shows as the reader gives it.
+	for name in ["remaster.mp3", "zeros.mp3"] {
+		let read = Tags::read(&dir.join(name));
+		assert_eq!(read.field(Field::Title).text, "a title", "{name}");
+	}
 	assert_eq!(
 		Tags::read(&dir.join("gone.mp3")).fields,
 		<[tags::Value; 10]>::default()

@@ -18,7 +18,7 @@ use std::{
 use anyhow::{Result, anyhow, bail, ensure};
 use lofty::{
 	TextEncoding,
-	config::{ParseOptions, WriteOptions},
+	config::{ParseOptions, ParsingMode, WriteOptions},
 	file::{AudioFile, FileType, TaggedFile, TaggedFileExt},
 	id3::{
 		v1::Id3v1Tag,
@@ -543,25 +543,32 @@ struct Mp3 {
 
 impl Mp3 {
 	fn read(bytes: &[u8]) -> Option<Self> {
-		let file = MpegFile::read_from(&mut Cursor::new(bytes), ParseOptions::new()).ok()?;
-		// The reader also finds a tag behind leading zeros or other bytes,
-		// and a save would cut those bytes. Such a tag is not walked, so the
-		// file can't be read.
-		let walk = match bytes.starts_with(b"ID3") {
-			true => Some(walk(bytes)?),
-			false if file.id3v2().is_some() => return None,
-			false => None,
+		let read = |options| MpegFile::read_from(&mut Cursor::new(bytes), options);
+		// One frame the reader can't parse fails its read of the whole file.
+		// Its relaxed mode skips such a frame, so the rest of the tag still
+		// shows, and the file can't be edited.
+		let (file, whole) = match read(ParseOptions::new()) {
+			Ok(file) => (file, true),
+			Err(_) => {
+				let relaxed = ParseOptions::new().parsing_mode(ParsingMode::Relaxed);
+				(read(relaxed).ok()?, false)
+			}
 		};
+		// The reader also finds a tag behind leading zeros or other bytes,
+		// and a save would cut those bytes. Such a tag is not walked. It
+		// shows as the reader gives it, and the file can't be edited.
+		let walk = bytes.starts_with(b"ID3").then(|| walk(bytes)).flatten();
 		let none = Id3v2Tag::default();
 		let tag = file.id3v2().unwrap_or(&none);
-		let locked = walk.as_ref().and_then(|walk| {
+		let locked = match &walk {
+			_ if !whole => Some(UNREADABLE.into()),
+			None if bytes.starts_with(b"ID3") || file.id3v2().is_some() => Some(UNREADABLE.into()),
+			None => None,
 			// The reader merges a second tag into the first, so the second
 			// is found here by its header.
-			if bytes[walk.end..].starts_with(b"ID3") {
-				return Some(TWO_TAGS.into());
-			}
-			trial(bytes, walk, tag)
-		});
+			Some(walk) if bytes[walk.end..].starts_with(b"ID3") => Some(TWO_TAGS.into()),
+			Some(walk) => trial(bytes, walk, tag),
+		};
 		Some(Self { file, walk, locked })
 	}
 }
