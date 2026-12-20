@@ -3120,3 +3120,112 @@ fn tag_edit() {
 		["‹ mix  Esc", "", "┃ ● jane wujk · converge", "┃ b.mp3"].map(row)
 	);
 }
+
+#[test]
+fn paste() {
+	let (music, lists) = folders("paste", &[("mix", &["a.mp3"])]);
+	let a = music.join("a.mp3");
+	// A real mp3 with an ID3v2.4 tag built here byte by byte.
+	let audio = fs::read(concat!(
+		env!("CARGO_MANIFEST_DIR"),
+		"/tests/fixtures/quiet.mp3"
+	))
+	.unwrap();
+	let frames = [text_frame("TIT2", "one"), text_frame("TPE1", "artist")].concat();
+	assert!(frames.len() < 128);
+	let header = [b"ID3\x04\x00\x00\x00\x00\x00", &[frames.len() as u8][..]].concat();
+	fs::write(&a, [&header[..], &frames, &audio].concat()).unwrap();
+	let file = fs::read(&a).unwrap();
+
+	let mut ui = Ui::new(
+		61,
+		19,
+		Settings {
+			library: config::Library {
+				path: None,
+				playlists: Some(lists.clone()),
+			},
+			..quiet()
+		},
+	);
+	ui.app.scan(None, ui.now);
+	ui.leader('n');
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![a.clone()]);
+	ui.app
+		.update(Event::Player(player::Event::Track(0)), ui.now);
+	ui.app
+		.update(Event::Sheet(Box::new(Tags::read(&a))), ui.now);
+	ui.draw();
+	let row = |text: &str| format!("│{text:59}│");
+	// With bracketed paste on, the terminal hands a paste over as one event.
+	let paste = |ui: &mut Ui, text: &str| {
+		ui.app.update(Event::Paste(text.into()), ui.now);
+		ui.draw();
+	};
+	let plain = ui.rows();
+	assert_eq!(plain[1..3], ["a.mp3", "┃ title         one"].map(row));
+
+	// With no field open a paste goes nowhere. As keys, the first break of
+	// this one opened the title, the second accepted it, and the `w` after
+	// it saved the file. No field opens, and no edit is held, so `w` has
+	// nothing to write.
+	paste(&mut ui, "\rsome text\rwhatever follows\r");
+	assert_eq!(ui.rows(), plain);
+	ui.key('w');
+	assert_eq!(ui.rows(), plain);
+	assert_eq!(fs::read(&a).unwrap(), file);
+
+	// With the title open, a paste goes in at the cursor as one line, after
+	// what was typed. A break inside it is a space, and the field stays open.
+	ui.code(KeyCode::Enter);
+	ui.key('-');
+	paste(&mut ui, "a\nb");
+	assert_eq!(ui.rows()[2], row("┃ title         one-a b▏"));
+	// A break at either end is dropped and a run of breaks is one space. A
+	// tab is a space, and any other control character is dropped.
+	ui.code(KeyCode::Left);
+	paste(&mut ui, "\r\n\nc\r\n\r\nd\te\x1bf\n");
+	assert_eq!(ui.rows()[2], row("┃ title         one-a c d ef▏b"));
+	// As keys, this paste accepted its first line and saved it with the
+	// first `w` of its second. As a paste it is text, and nothing is
+	// accepted or written.
+	paste(&mut ui, "My Title\rwww.example.com\r");
+	let held = row("┃ title         one-a c d efMy Title www.example.com▏b");
+	assert_eq!(ui.rows()[2], held);
+	assert_eq!(fs::read(&a).unwrap(), file);
+	// In another mode a paste goes nowhere, and the open field waits.
+	ui.leader('f');
+	paste(&mut ui, "lost");
+	ui.code(KeyCode::Esc);
+	assert_eq!(ui.rows()[2], held);
+	ui.code(KeyCode::Esc);
+	assert_eq!(ui.rows(), plain);
+	assert_eq!(fs::read(&a).unwrap(), file);
+
+	// The browser's name takes a paste by the same rule, and the paste
+	// accepts nothing, so no list is made.
+	ui.leader('n');
+	let top = ui.rows();
+	assert_eq!(top[1..4], ["playlists · 1", "", "┃ ▶ mix · 1"].map(row));
+	ui.key('n');
+	ui.key('m');
+	paste(&mut ui, "\ni\tx\r\ny\x07z\n");
+	assert_eq!(ui.rows()[1], row("name: mi x yz▏"));
+	assert_eq!(fs::read_dir(&lists).unwrap().count(), 1);
+	ui.code(KeyCode::Esc);
+	// A find takes one too.
+	ui.key('/');
+	paste(&mut ui, "\nm\nx\n");
+	assert_eq!(ui.rows()[1], row("find: m x  1 of 1"));
+	ui.code(KeyCode::Esc);
+	// The delete question takes keys, and a pasted `y` is no key.
+	ui.key('d');
+	paste(&mut ui, "y");
+	assert_eq!(ui.rows()[1], row("delete mix? y/n"));
+	ui.code(KeyCode::Esc);
+	// With nothing open, a paste presses no browser key.
+	paste(&mut ui, "d\ry");
+	assert_eq!(ui.rows(), top);
+	assert!(lists.join("mix.m3u8").exists());
+}

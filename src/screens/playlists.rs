@@ -447,6 +447,20 @@ pub fn key(state: &mut State, shared: &Shared, key: KeyEvent) -> Vec<Action> {
 	Vec::new()
 }
 
+/// Puts a paste in the name or the find that the header line is taking. The
+/// delete question takes keys and no text, so a pasted `y` deletes nothing.
+pub fn paste(state: &mut State, shared: &Shared, text: &str) {
+	let page = state.over.last_mut().unwrap_or(&mut state.top);
+	match &mut state.prompt {
+		Some(Prompt::Name { input, .. }) => input.insert(text),
+		Some(Prompt::Find) => {
+			page.find.push_str(text);
+			page.settle(shared);
+		}
+		Some(Prompt::Delete(_)) | None => {}
+	}
+}
+
 /// Follows a change to the playlists. `asked` marks the pane that asked for
 /// it, and whatever that pane kept waiting for the answer happens now: a
 /// typed name is accepted, a pick page closes, and the cursor follows a

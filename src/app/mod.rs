@@ -35,6 +35,9 @@ use crate::{
 #[derive(Clone, Debug)]
 pub enum Event {
 	Key(KeyEvent),
+	/// Text the terminal pasted, as it came. It is text for an open input and
+	/// never a key, so no part of it is looked up in the keymap.
+	Paste(String),
 	/// The terminal changed size. The next draw reads the new size itself.
 	Resize,
 	Player(player::Event),
@@ -405,6 +408,19 @@ impl App {
 	pub fn update(&mut self, event: Event, now: Instant) {
 		let key = match event {
 			Event::Key(key) => key,
+			// A paste goes to the focused pane's screen, the way typed text
+			// does, and only in normal mode. The screen changes only its own
+			// open input, so there is no action to apply. The leader is a
+			// lookup and no mode, and a paste is no key, so a leader that is
+			// waiting for its key still waits.
+			Event::Paste(text) => {
+				if self.shell.mode() == Mode::Normal
+					&& let Some(view) = self.shell.panes.focused_mut()
+				{
+					view.paste(&self.shared, &text);
+				}
+				return;
+			}
 			Event::Player(event) => return self.hear(event, now),
 			Event::Tags(track) => {
 				let shared = &mut self.shared;

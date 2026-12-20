@@ -82,6 +82,18 @@ impl View {
 		}
 	}
 
+	/// Hands a paste to the text input the screen this pane shows has open.
+	/// The text is made one line first, here, so every input takes a paste
+	/// by one rule. A screen with no input open drops it.
+	pub fn paste(&mut self, shared: &Shared, text: &str) {
+		let text = input::pasted(text);
+		match self.screen {
+			Screen::Metadata => metadata::paste(&mut self.metadata, &text),
+			Screen::Playlists => playlists::paste(&mut self.playlists, shared, &text),
+			_ => {}
+		}
+	}
+
 	/// Hands a browser key to this pane's playlist browser.
 	pub fn browse(&mut self, shared: &Shared, key: Browse) -> Vec<Action> {
 		playlists::browse(&mut self.playlists, shared, key)

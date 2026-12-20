@@ -164,6 +164,13 @@ pub fn key(state: &mut State, _shared: &Shared, key: KeyEvent) -> Vec<Action> {
 	Vec::new()
 }
 
+/// Puts a paste in the open field. With no field open it goes nowhere.
+pub fn paste(state: &mut State, text: &str) {
+	if let Some((_, input)) = &mut state.open {
+		input.insert(text);
+	}
+}
+
 /// Follows a save that landed. The edits are in the file now, so the pane
 /// has nothing unsaved and goes back to the current track.
 pub fn saved(state: &mut State) {

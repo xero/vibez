@@ -29,6 +29,17 @@ pub fn typed(key: KeyEvent) -> Option<char> {
 	}
 }
 
+/// A paste as one line of text. A line break at the start or the end is
+/// dropped, and each run of them inside becomes one space, so no pasted
+/// break is ever Enter. A tab becomes a space, and every other control
+/// character is dropped.
+pub fn pasted(text: &str) -> String {
+	let other = |c: char| c.is_control() && !matches!(c, '\r' | '\n' | '\t');
+	let text = text.replace(other, "").replace('\t', " ");
+	let lines = text.split(['\r', '\n']).filter(|line| !line.is_empty());
+	lines.collect::<Vec<_>>().join(" ")
+}
+
 fn byte(text: &str, at: usize) -> usize {
 	text.char_indices().nth(at).map_or(text.len(), |(i, _)| i)
 }
@@ -68,6 +79,13 @@ impl Input {
 			}
 			_ => {}
 		}
+	}
+
+	/// Puts `text` in at the cursor and the cursor after it, where typing it
+	/// would.
+	pub fn insert(&mut self, text: &str) {
+		self.text.insert_str(byte(&self.text, self.at), text);
+		self.at += text.chars().count();
 	}
 
 	/// The text with the `cursor` glyph at the cursor's place, for a line of
