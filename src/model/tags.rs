@@ -10,7 +10,8 @@ use std::{
 	borrow::Cow,
 	fmt::Debug,
 	fs::{self, OpenOptions},
-	io::{Cursor, Read, Seek},
+	io::{Cursor, Read, Seek, SeekFrom, Write},
+	ops::Range,
 	path::{Path, PathBuf},
 	time::Duration,
 };
@@ -21,7 +22,7 @@ use lofty::{
 	config::{ParseOptions, ParsingMode, WriteOptions},
 	file::{AudioFile, FileType, TaggedFile, TaggedFileExt},
 	id3::{
-		v1::Id3v1Tag,
+		v1::GENRES,
 		v2::{
 			CommentFrame, Frame, FrameId, Id3v2Tag, TextInformationFrame, TimestampFrame,
 			upgrade_v2, upgrade_v3,
@@ -291,19 +292,13 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<()> {
 		bail!("{name}: {reason}");
 	}
 	// A file with no ID3v2 tag gains one of the writer's default version,
-	// v2.4. An ID3v1 tag is written only when an edit changes it, so one
-	// that no edit touches stays as its bytes are.
+	// v2.4.
 	let mut tag = mp3.file.id3v2().cloned().unwrap_or_default();
-	let mut old = mp3.file.id3v1().cloned();
-	let mut touched = false;
 	for (field, text) in edits {
 		if let Some(reason) = value(&tag, *field).locked {
 			bail!("{}: {reason}", field.label());
 		}
 		set(&mut tag, *field, text)?;
-		if let Some(old) = &mut old {
-			touched |= set_old(old, *field, text, &tag);
-		}
 	}
 	let mut tmp = path.as_os_str().to_owned();
 	tmp.push(".vibez.tmp");
@@ -312,7 +307,7 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<()> {
 		bytes: &bytes,
 		walk: mp3.walk.as_ref(),
 		tag: &tag,
-		old: old.as_ref().filter(|_| touched),
+		old: mp3.file.id3v1().and_then(|_| bytes.last_chunk()),
 	};
 	copy.replace(path, edits).map_err(|err| {
 		let _ = fs::remove_file(&tmp);
@@ -365,25 +360,65 @@ fn set(tag: &mut Id3v2Tag, field: Field, text: &str) -> Result<()> {
 	Ok(())
 }
 
-// Puts a typed value into the ID3v1 tag too, and says whether that tag has
-// such a field. It has a title, an artist, an album, a year, a comment, a
-// track of one byte, and a genre from its own list of names.
-fn set_old(old: &mut Id3v1Tag, field: Field, text: &str, tag: &Id3v2Tag) -> bool {
-	let held = (!text.is_empty()).then(|| text.to_string());
+// The bytes of the ID3v1 tag `old` that hold `field`. No numbered document
+// holds the layout, so it is the tag reader's, from its `id3/v1/read.rs`:
+// "TAG", a title, an artist, and an album of 30 bytes each, a year of 4, a
+// comment of 30, and a genre byte. When the comment's 29th byte is $00 and
+// its 30th is not, the 30th is a track and the comment is 28 bytes. A tag
+// whose comment runs into its 29th byte has no byte for a track.
+fn old_span(field: Field, old: &[u8; 128]) -> Range<usize> {
 	match field {
-		Field::Title => old.title = held,
-		Field::Artist => old.artist = held,
-		Field::Album => old.album = held,
-		Field::Comment => old.comment = held,
-		Field::Date => old.year = timestamp(text).map(|stamp| stamp.year),
-		Field::Track => old.track_number = text.split('/').next().and_then(|n| n.parse().ok()),
-		Field::Genre => {
-			old.genre = None;
-			old.set_genre(value(tag, field).text);
-		}
-		_ => return false,
+		Field::Title => 3..33,
+		Field::Artist => 33..63,
+		Field::Album => 63..93,
+		Field::Date => 93..97,
+		Field::Comment if old[125] == 0 && old[126] != 0 => 97..125,
+		Field::Comment => 97..127,
+		Field::Track if old[125] == 0 => 126..127,
+		Field::Genre => 127..128,
+		_ => 0..0,
 	}
-	true
+}
+
+// The ID3v1 tag `old` with the typed values in it. Each value goes into the
+// bytes of its own field, and every other byte stays as it is. The tag
+// writer is not used for this tag, because it writes every field anew.
+fn set_old(mut old: [u8; 128], edits: &[(Field, String)], tag: &Id3v2Tag) -> [u8; 128] {
+	// The track goes in last. A comment the same save cuts short leaves it
+	// its byte, whatever the order of the edits.
+	let mut edits: Vec<_> = edits.iter().collect();
+	edits.sort_by_key(|(field, _)| *field == Field::Track);
+	for (field, text) in edits {
+		let span = old_span(*field, &old);
+		let held = &mut old[span];
+		match field {
+			// A number the one byte can't hold is no track, which is $00.
+			Field::Track => {
+				let number = text.split('/').next().and_then(|n| n.parse().ok());
+				held.fill(number.unwrap_or(0));
+			}
+			// The genre is its place in the reader's list of names, and $FF
+			// is a genre the list lacks.
+			Field::Genre => {
+				let name = value(tag, *field).text;
+				let at = GENRES
+					.iter()
+					.position(|genre| genre.eq_ignore_ascii_case(&name));
+				held.fill(at.and_then(|at| u8::try_from(at).ok()).unwrap_or(0xff));
+			}
+			// A value is cut to its field's width, so a date leaves its
+			// year, and the comment is cut to the 28 bytes it has beside a
+			// track. A character outside ISO-8859-1 becomes `?`. The tag
+			// writer does the same.
+			_ => {
+				let wide = if *field == Field::Comment { 28 } else { 30 };
+				let bytes = text.chars().take(wide);
+				let mut bytes = bytes.map(|c| u8::try_from(c).unwrap_or(b'?'));
+				held.fill_with(|| bytes.next().unwrap_or(0));
+			}
+		}
+	}
+	old
 }
 
 // ID3v2.4.0-structure §4, ID3v2 frame overview. A timestamp is yyyy,
@@ -436,17 +471,26 @@ struct Copy<'a> {
 	walk: Option<&'a Walk>,
 	// The tag with the edits in it.
 	tag: &'a Id3v2Tag,
-	// The ID3v1 tag with the edits in it, when the save writes one.
-	old: Option<&'a Id3v1Tag>,
+	// The file's ID3v1 tag, its last 128 bytes, when it holds one.
+	old: Option<&'a [u8; 128]>,
 }
 
 impl Copy<'_> {
 	// The order is what keeps the file safe: copy the file, save the tag
-	// into the copy, read the copy back, compare the edited fields, then
-	// every frame, then the audio, flush the copy, and rename it over the
-	// file. The writer is only ever given the copy, and the caller removes
-	// the copy when a step fails.
+	// into the copy, put the edited fields into the copy's ID3v1 tag, read
+	// the copy back, compare the edited fields, then every frame, then the
+	// audio and the ID3v1 tag, flush the copy, and rename it over the file.
+	// The writer is only ever given the copy, and the caller removes the
+	// copy when a step fails.
 	fn replace(&self, path: &Path, edits: &[(Field, String)]) -> Result<()> {
+		// What follows the ID3v2 tag is the audio and the tags behind it.
+		// An ID3v1 tag is the last 128 bytes of that, and a file too short
+		// to hold them there is not saved.
+		let before = &self.bytes[self.walk.map_or(0, |walk| walk.end)..];
+		let cut = if self.old.is_some() { 128 } else { 0 };
+		let Some(at) = before.len().checked_sub(cut) else {
+			bail!(AUDIO_NOT_SAVED);
+		};
 		// A leftover copy carries vibez's name, so it goes. It goes before
 		// the copy is made, so a leftover link is never written through.
 		let _ = fs::remove_file(self.tmp);
@@ -454,9 +498,10 @@ impl Copy<'_> {
 		let mut copy = OpenOptions::new().read(true).write(true).open(self.tmp)?;
 		let options = options(self.walk);
 		self.tag.save_to(&mut copy, options)?;
-		if let Some(old) = self.old {
-			copy.rewind()?;
-			old.save_to(&mut copy, options)?;
+		let new = self.old.map(|old| set_old(*old, edits, self.tag));
+		if let Some(new) = new.filter(|new| Some(new) != self.old) {
+			copy.seek(SeekFrom::End(-128))?;
+			copy.write_all(&new)?;
 		}
 		let mut saved = Vec::new();
 		copy.rewind()?;
@@ -484,20 +529,23 @@ impl Copy<'_> {
 			changed(&keys(self.tag), &keys(tag)).is_empty(),
 			FRAME_NOT_SAVED
 		);
-		// The audio is what follows the ID3v2 tag. When the save wrote the
-		// ID3v1 tag, that tag's 128 bytes at the end are left out. A file
-		// too short to hold them has no audio to compare.
+		// What follows the ID3v2 tag comes back byte for byte. In the ID3v1
+		// tag, only a byte of a field that an edit names may differ.
 		let start = match saved.starts_with(b"ID3") {
 			true => walk(&saved).ok_or_else(|| anyhow!(FRAME_NOT_SAVED))?.end,
 			false => 0,
 		};
-		let tail = |tagged: bool| if tagged && self.old.is_some() { 128 } else { 0 };
-		let sound = |bytes: &[u8], tagged| bytes.len().checked_sub(tail(tagged));
-		let before = &self.bytes[self.walk.map_or(0, |walk| walk.end)..];
 		let after = &saved[start..];
-		let ends = (sound(before, true), sound(after, read.id3v1().is_some()));
+		let named = |byte: usize| {
+			let fields = edits.iter().map(|(field, _)| *field);
+			let mut spans = fields.filter_map(|field| Some(old_span(field, self.old?)));
+			spans.any(|span| span.contains(&byte))
+		};
+		let kept = |byte: usize| after[byte] == before[byte] || named(byte - at);
 		ensure!(
-			matches!(ends, (Some(old), Some(new)) if before[..old] == after[..new]),
+			after.len() == before.len()
+				&& after[..at] == before[..at]
+				&& (at..after.len()).all(kept),
 			AUDIO_NOT_SAVED
 		);
 

@@ -1053,6 +1053,14 @@ fn tag_save() {
 	assert_eq!((tail.len(), &tail[..3]), (128, &b"TAG"[..]));
 	assert_eq!(tail[3..9], b"t\xedtulo"[..]);
 	assert!(tail[9..33].iter().all(|byte| *byte == 0));
+	// The reader's ID3v1 code takes the comment's last byte for a track when
+	// a $00 is in front of it. Each other edit is in its own bytes too: the
+	// artist, the cleared album, the year, and that track. The comment and
+	// the genre byte are as they were.
+	assert_eq!(tail[33..43], b"new artist"[..]);
+	assert!(tail[43..93].iter().all(|byte| *byte == 0));
+	assert_eq!((&tail[93..97], tail[126]), (&b"2001"[..], 4));
+	assert!(tail[97..126] == old[97..126] && tail[127] == old[127]);
 	// The save put a new file in place and did not write into the old one,
 	// so the other name of the old one still holds the old bytes.
 	assert!(fs::read(&link).unwrap() == before);
@@ -1062,6 +1070,58 @@ fn tag_save() {
 		(&read.field(Field::Title).text[..], &read.locked),
 		("título", &None)
 	);
+
+	// An edit changes its own field of an ID3v1 tag and no other byte. This
+	// tag's comment fills its 30 bytes, so it has no byte for a track. Its
+	// year is not four digits, its genre byte is past the list of names, and
+	// bytes follow the $00 that ends its artist.
+	let odd = [
+		b"TAG",
+		&field("old title", 30)[..],
+		&field("old artist\0junk", 30),
+		&field("old album", 30),
+		b"99  ",
+		b"a comment of thirty bytes long",
+		&[0xc8],
+	]
+	.concat();
+	assert_eq!(odd.len(), 128);
+	let v1 = |name: &str, old: &[u8], typed: &[(Field, &str)]| {
+		let file = mp3(dir.join(name), &id3(3, 0, &rich(3)), old);
+		tags::save(&file, &edits(typed)).unwrap();
+		let after = fs::read(&file).unwrap();
+		assert!(clean(&dir));
+		(after[after.len() - 128..].to_vec(), frames(&after).2)
+	};
+	let typed = [(Field::Title, "new title"), (Field::Track, "7")];
+	let (tail, saved) = v1("odd.mp3", &odd, &typed);
+	assert_eq!(tail[..33], [b"TAG", &field("new title", 30)[..]].concat());
+	assert!(tail[33..] == odd[33..]);
+	assert_eq!(held(&saved, "TRCK"), ["7"]);
+	// A new comment makes room, and the track lands behind it whichever of
+	// the two the save names first.
+	let typed = [(Field::Track, "7"), (Field::Comment, "short")];
+	let (tail, _) = v1("room.mp3", &odd, &typed);
+	assert!(tail[..97] == odd[..97] && tail[127] == odd[127]);
+	assert_eq!(tail[97..127], [&field("short", 29)[..], &[7]].concat());
+
+	// With a $00 and a track behind it, the comment is 28 bytes. A longer
+	// one is cut to them, and a character ISO-8859-1 lacks becomes `?`. A
+	// date leaves its year. ID3v2.3 Appendix A, Genre List from ID3v1, has
+	// Polka as genre 75.
+	let tracked = [&odd[..93], b"1990", &field("old comment", 28), &[0, 5, 17]].concat();
+	assert_eq!(tracked.len(), 128);
+	let typed = [
+		(Field::Comment, "\u{3c0} is a comment longer than its field"),
+		(Field::Date, "2001-02-03"),
+		(Field::Genre, "Polka"),
+	];
+	let (tail, _) = v1("tracked.mp3", &tracked, &typed);
+	assert!(tail[..93] == tracked[..93]);
+	assert_eq!(tail[93..125], b"2001? is a comment longer than i"[..]);
+	assert_eq!(tail[125..], [0, 5, 75]);
+	let (tail, _) = v1("track.mp3", &tracked, &[(Field::Track, "9/12")]);
+	assert!(tail[..126] == tracked[..126] && tail[126..] == [9, 17]);
 
 	// A v2.4 tag stays v2.4. An edit of the comment changes the first
 	// comment with no description and leaves the German one.
