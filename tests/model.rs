@@ -1277,6 +1277,17 @@ fn tag_refuse() {
 	tags::save(&file, &edits(&[(Field::Title, "over a stray")])).unwrap();
 	assert_eq!(title(&file), ["over a stray"]);
 	assert!(clean(&dir));
+	// A folder of the copy's name is in the save's way, and the save can't
+	// remove it. The error says that it is still there.
+	let stray = dir.join("v3.mp3.vibez.tmp");
+	fs::create_dir(&stray).unwrap();
+	fs::write(stray.join("keep"), "kept").unwrap();
+	let before = tree(&dir);
+	let err = tags::save(&file, &edits(&[(Field::Title, "in the way")])).unwrap_err();
+	let left = tags::COPY_LEFT.replace("<name>", "v3.mp3.vibez.tmp");
+	assert!(format!("{err:#}").contains(&left), "{err:#}");
+	assert!(tree(&dir) == before);
+	fs::remove_dir_all(&stray).unwrap();
 
 	// A save through a link changes the file the link names, and the link
 	// is still a link.
@@ -1292,6 +1303,39 @@ fn tag_refuse() {
 				.is_symlink()
 		);
 		assert_eq!(title(&file), ["through a link"]);
+		assert!(clean(&dir));
+
+		// The file that replaces the old one has its permission bits.
+		use std::os::unix::fs::PermissionsExt;
+		fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+		tags::save(&file, &edits(&[(Field::Title, "same bits")])).unwrap();
+		let mode = fs::metadata(&file).unwrap().permissions().mode();
+		assert_eq!(
+			(mode & 0o777, title(&file)),
+			(0o640, vec!["same bits".into()])
+		);
+	}
+
+	// This clause is macOS only. `chflags uchg` sets the lock that Finder's
+	// Locked box sets, and the other systems lack the command. A locked file
+	// can't be replaced, so the save fails, and it leaves the file as it was
+	// and no copy. The lock comes off before the checks, so that a failure
+	// leaves a folder the next run can clear.
+	#[cfg(target_os = "macos")]
+	{
+		let locked = mp3(dir.join("locked.mp3"), &id3(3, 0, &rich(3)), b"");
+		let flag = |flag: &str, file: &Path| {
+			let mut run = std::process::Command::new("chflags");
+			run.arg(flag).arg(file).status().unwrap().success()
+		};
+		assert!(flag("uchg", &locked));
+		let before = fs::read(&locked).unwrap();
+		let saved = tags::save(&locked, &edits(&[(Field::Title, "locked")]));
+		let copy = dir.join("locked.mp3.vibez.tmp");
+		flag("nouchg", &locked);
+		let _ = copy.exists() && flag("nouchg", &copy);
+		assert!(saved.is_err());
+		assert!(fs::read(&locked).unwrap() == before);
 		assert!(clean(&dir));
 	}
 

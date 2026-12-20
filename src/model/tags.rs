@@ -60,6 +60,9 @@ pub const FIELD_NOT_SAVED: &str = "not saved, <label> did not read back as typed
 pub const FRAME_NOT_SAVED: &str = "not saved, the copy lost or changed a frame";
 /// Why a save is refused when the copy's audio is not the file's.
 pub const AUDIO_NOT_SAVED: &str = "not saved, the copy's audio changed";
+/// What the error of a failed save ends with when the copy can't be removed.
+/// `<name>` stands for the copy's file name, and the system's reason follows.
+pub const COPY_LEFT: &str = "the copy <name> is still there";
 /// Why a field with several values can't be edited. Each field reason
 /// follows the field's label, as `<label>: <reason>`.
 pub const SEVERAL: &str = "read-only, the field holds several values";
@@ -309,10 +312,16 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<()> {
 		tag: &tag,
 		old: mp3.file.id3v1().and_then(|_| bytes.last_chunk()),
 	};
-	copy.replace(path, edits).map_err(|err| {
-		let _ = fs::remove_file(&tmp);
-		anyhow!("{name}: {err:#}")
-	})
+	copy.replace(path, edits)
+		.map_err(|err| match fs::remove_file(&tmp) {
+			// A copy that stays is as large as the file, so the error names it.
+			Err(why) if copy.tmp.symlink_metadata().is_ok() => {
+				let left = copy.tmp.file_name().unwrap_or(&tmp).to_string_lossy();
+				let left = COPY_LEFT.replace("<name>", &left);
+				anyhow!("{name}: {err:#}, and {left}: {why}")
+			}
+			_ => anyhow!("{name}: {err:#}"),
+		})
 }
 
 // Puts a typed value into the tag. An empty value takes the field's frame
@@ -476,12 +485,13 @@ struct Copy<'a> {
 }
 
 impl Copy<'_> {
-	// The order is what keeps the file safe: copy the file, save the tag
-	// into the copy, put the edited fields into the copy's ID3v1 tag, read
-	// the copy back, compare the edited fields, then every frame, then the
-	// audio and the ID3v1 tag, flush the copy, and rename it over the file.
-	// The writer is only ever given the copy, and the caller removes the
-	// copy when a step fails.
+	// The order is what keeps the file safe: write the file's bytes to a
+	// copy, save the tag into the copy, put the edited fields into the
+	// copy's ID3v1 tag, read the copy back, compare the edited fields, then
+	// every frame, then the audio and the ID3v1 tag, give the copy the
+	// file's permission bits, flush it, and rename it over the file. The
+	// writer is only ever given the copy, and the caller removes the copy
+	// when a step fails.
 	fn replace(&self, path: &Path, edits: &[(Field, String)]) -> Result<()> {
 		// What follows the ID3v2 tag is the audio and the tags behind it.
 		// An ID3v1 tag is the last 128 bytes of that, and a file too short
@@ -494,10 +504,19 @@ impl Copy<'_> {
 		// A leftover copy carries vibez's name, so it goes. It goes before
 		// the copy is made, so a leftover link is never written through.
 		let _ = fs::remove_file(self.tmp);
-		fs::copy(path, self.tmp)?;
-		let mut copy = OpenOptions::new().read(true).write(true).open(self.tmp)?;
-		let options = options(self.walk);
-		self.tag.save_to(&mut copy, options)?;
+		// The copy is a new file with the file's bytes in it. A copy the
+		// system makes can carry the file's flags too, and the copy of a
+		// locked file can then be neither written nor removed.
+		let mut new = OpenOptions::new();
+		new.read(true).write(true).create_new(true);
+		// The copy is its owner's alone until the file's own permission
+		// bits go on it.
+		#[cfg(unix)]
+		std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+		let mut copy = new.open(self.tmp)?;
+		copy.write_all(self.bytes)?;
+		copy.rewind()?;
+		self.tag.save_to(&mut copy, options(self.walk))?;
 		let new = self.old.map(|old| set_old(*old, edits, self.tag));
 		if let Some(new) = new.filter(|new| Some(new) != self.old) {
 			copy.seek(SeekFrom::End(-128))?;
@@ -549,6 +568,7 @@ impl Copy<'_> {
 			AUDIO_NOT_SAVED
 		);
 
+		copy.set_permissions(fs::metadata(path)?.permissions())?;
 		copy.sync_all()?;
 		drop(copy);
 		fs::rename(self.tmp, path)?;
