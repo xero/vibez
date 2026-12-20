@@ -99,7 +99,9 @@ impl Default for Keymap {
 		}
 
 		// The playlist browser's own keys. A capital letter and `/` each get
-		// a second row with shift, because some systems report it held.
+		// a second row with shift, because some systems report it held. `J`
+		// and `K` have no arrow of their own, so shift with Down or Up is
+		// their arrow twin.
 		for (key, mods, action) in [
 			(Char('j'), plain, Browse::Down),
 			(Down, plain, Browse::Down),
@@ -126,8 +128,10 @@ impl Default for Keymap {
 			(Char('a'), plain, Browse::Add),
 			(Char('J'), plain, Browse::MoveDown),
 			(Char('J'), shift, Browse::MoveDown),
+			(Down, shift, Browse::MoveDown),
 			(Char('K'), plain, Browse::MoveUp),
 			(Char('K'), shift, Browse::MoveUp),
+			(Up, shift, Browse::MoveUp),
 		] {
 			let table = Lookup::Screen(Screen::Playlists);
 			map.insert((table, key, mods), Action::Browse(action));
@@ -147,5 +151,33 @@ impl Default for Keymap {
 			map.insert((table, key, plain), Action::Tag(action));
 		}
 		Self(map)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	// Every direction key has its arrow twin. The test sits beside the table
+	// so it reads every row of every table, and a table added later is
+	// covered with no change here.
+	#[test]
+	fn arrow_twins() {
+		let Keymap(map) = Keymap::default();
+		let (plain, shift) = (KeyModifiers::NONE, KeyModifiers::SHIFT);
+		for ((table, key, mods), action) in &map {
+			// A capital letter has a row with shift and a row without.
+			let twin = match key {
+				KeyCode::Char('h') if *mods == plain => (KeyCode::Left, plain),
+				KeyCode::Char('j') if *mods == plain => (KeyCode::Down, plain),
+				KeyCode::Char('k') if *mods == plain => (KeyCode::Up, plain),
+				KeyCode::Char('l') if *mods == plain => (KeyCode::Right, plain),
+				KeyCode::Char('J') if shift.contains(*mods) => (KeyCode::Down, shift),
+				KeyCode::Char('K') if shift.contains(*mods) => (KeyCode::Up, shift),
+				_ => continue,
+			};
+			let bound = map.get(&(*table, twin.0, twin.1));
+			assert_eq!(bound, Some(action), "{table:?} {key:?} {twin:?}");
+		}
 	}
 }
