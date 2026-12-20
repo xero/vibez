@@ -100,8 +100,9 @@ pub fn tag(state: &mut State, shared: &Shared, key: Tag) -> Vec<Action> {
 	// follows the reason, and line 1 names the file as well.
 	let alert = |lead: &str, rest: &str| vec![Action::Alert(format!("{lead}: {rest}"))];
 	match (key, &tags.locked) {
-		(Tag::Up, _) => state.cursor = at.saturating_sub(1),
-		(Tag::Down, _) => state.cursor = (at + 1).min(last),
+		// A step past either end wraps to the other.
+		(Tag::Up, _) => state.cursor = (at + last) % (last + 1),
+		(Tag::Down, _) => state.cursor = (at + 1) % (last + 1),
 		(Tag::Open | Tag::Save, Some(why)) => return alert(why, &file_name(&tags.path)),
 		// Only the first ten rows are fields. Enter does nothing on a row
 		// after them.

@@ -2782,18 +2782,20 @@ fn tag_screen() {
 	.map(row);
 	assert_eq!(ui.rows()[1..18], page);
 
-	// `j` and `k` move the cursor, and so do the arrows. It stops at both
+	// `j` and `k` move the cursor, and so do the arrows. It wraps at both
 	// ends. The cursor's row has the selected bar.
 	let cursor = |ui: &Ui| (2..16).position(|y| ui.fg(1, y) == Color::Cyan);
 	assert_eq!(cursor(&ui), Some(0));
 	ui.key('k');
+	assert_eq!(cursor(&ui), Some(13));
+	ui.key('j');
 	assert_eq!(cursor(&ui), Some(0));
 	ui.key('j');
 	ui.code(KeyCode::Down);
 	assert_eq!(cursor(&ui), Some(2));
 	ui.code(KeyCode::Up);
 	assert_eq!(cursor(&ui), Some(1));
-	for _ in 0..20 {
+	for _ in 0..12 {
 		ui.key('j');
 	}
 	assert_eq!(cursor(&ui), Some(13));
@@ -3228,4 +3230,87 @@ fn paste() {
 	paste(&mut ui, "d\ry");
 	assert_eq!(ui.rows(), top);
 	assert!(lists.join("mix.m3u8").exists());
+}
+
+#[test]
+fn list_wrap() {
+	let names: Vec<String> = (1..=12).map(|n| format!("{n:02}.mp3")).collect();
+	let tracks: Vec<&str> = names.iter().map(String::as_str).collect();
+	let (music, lists) = folders(
+		"list_wrap",
+		&[("long", &tracks), ("mid", &[]), ("zed", &[])],
+	);
+	let (mut ui, _) = browsing(
+		20,
+		9,
+		Settings {
+			library: config::Library {
+				path: None,
+				playlists: Some(lists.clone()),
+			},
+			..quiet()
+		},
+	);
+	// The row the cursor is on, and the first track a list shows.
+	let cursor = |ui: &Ui| (3..8).find(|y| ui.fg(1, *y) == Color::Cyan);
+	let first = |ui: &Ui| ui.rows()[3].chars().skip(3).take(2).collect::<String>();
+
+	// The top page has three rows. Up on the first lands on the last, and
+	// Down from there lands back on the first.
+	ui.code(KeyCode::Up);
+	let up = cursor(&ui);
+	ui.code(KeyCode::Down);
+	assert_eq!((up, cursor(&ui)), (Some(5), Some(3)));
+
+	// Twelve tracks in five rows. A page down on the last row stays on it.
+	ui.code(KeyCode::Enter);
+	ui.key('G');
+	ui.code(KeyCode::PageDown);
+	assert_eq!((first(&ui), cursor(&ui)), ("08".into(), Some(7)));
+	// `J` has no row to move the last track to, so the file is as it was.
+	let file = lists.join("long.m3u8");
+	let before = fs::read_to_string(&file).unwrap();
+	ui.key('J');
+	assert_eq!(fs::read_to_string(&file).unwrap(), before);
+	// `j` lands on the first track, and the window is back at the top.
+	ui.key('j');
+	assert_eq!((first(&ui), cursor(&ui)), ("01".into(), Some(3)));
+
+	// A find wraps inside the rows it shows, here `02.mp3` and `12.mp3`.
+	ui.key('/');
+	ui.key('2');
+	ui.code(KeyCode::Enter);
+	ui.key('G');
+	ui.key('j');
+	assert_eq!((first(&ui), cursor(&ui)), ("02".into(), Some(3)));
+
+	// A find with no match leaves an empty page, and a step there moves
+	// nothing.
+	ui.key('/');
+	ui.key('z');
+	ui.code(KeyCode::Enter);
+	let before = ui.buffer();
+	for key in ['j', 'k'] {
+		ui.key(key);
+		assert_eq!(ui.buffer(), before, "{key}");
+	}
+
+	// The tag screen's twelve rows wrap the same way.
+	let (player, _sent) = mpsc::channel();
+	let path = music.join(&names[0]);
+	ui.app.load(player, vec![path.clone()]);
+	ui.app
+		.update(Event::Player(player::Event::Track(0)), ui.now);
+	let sheet = Tags {
+		path,
+		..Tags::default()
+	};
+	ui.app.update(Event::Sheet(Box::new(sheet)), ui.now);
+	ui.leader('p');
+	ui.resize(20, 16);
+	let cursor = |ui: &Ui| (2..14).position(|y| ui.fg(1, y) == Color::Cyan);
+	ui.code(KeyCode::Up);
+	let up = cursor(&ui);
+	ui.code(KeyCode::Down);
+	assert_eq!((up, cursor(&ui)), (Some(11), Some(0)));
 }

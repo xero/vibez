@@ -273,11 +273,12 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 	let rows = rows(&page.kind, shared);
 	let shown = rows.shown(shared, &page.find);
 	let place = shown.iter().position(|&i| i == page.cursor);
-	// The cursor moves over the shown rows and stops at the ends.
+	// The cursor moves over the shown rows. A step past either end wraps to
+	// the other, and a page stays on the end it reaches.
 	let (at, last) = (place.unwrap_or(0), shown.len().saturating_sub(1));
 	let to = match key {
-		Browse::Up => Some(at.saturating_sub(1)),
-		Browse::Down => Some(at + 1),
+		Browse::Up => Some((at + last) % (last + 1)),
+		Browse::Down => Some((at + 1) % (last + 1)),
 		Browse::First => Some(0),
 		Browse::Last => Some(last),
 		Browse::PageUp => Some(at.saturating_sub(room)),
