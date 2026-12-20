@@ -1120,4 +1120,88 @@ fn tag_refuse() {
 		&[(Field::Title, "new title"), (Field::Date, "2005-06")],
 		&format!("v3.mp3: {reason}"),
 	);
+
+	// A typed value that its field can't hold is refused with the field's
+	// label in front.
+	let number = |label: &str| format!("{label}: {}", tags::NUMBER);
+	let date = format!("date: {}", tags::DATE);
+	for typed in ["x", "3/", "/12", "3/12/1", "-3"] {
+		refuse(
+			&file,
+			&[(Field::Title, "new title"), (Field::Track, typed)],
+			&number("track"),
+		);
+	}
+	refuse(&file, &[(Field::Disc, "one")], &number("disc"));
+	// ID3v2.4.0-structure §4, ID3v2 frame overview, lists the forms of a
+	// timestamp. Each of these is outside them.
+	for typed in [
+		"june 1999",
+		"99",
+		"1999-6",
+		"1999/06",
+		"1999-13",
+		"1999-06-25T",
+		"1999-06-25 12:00",
+	] {
+		refuse(&file, &[(Field::Date, typed)], &date);
+	}
+	assert!(Field::Date.check("1999-06-25T12:34:56").is_ok() && Field::Track.check("").is_ok());
+	// A field that holds several values takes no edit.
+	let many = mp3(
+		dir.join("many.mp3"),
+		&id3(3, 0, &text(3, "TPE1", "one\0two")),
+		b"",
+	);
+	refuse(
+		&many,
+		&[(Field::Artist, "three")],
+		&format!("artist: {}", tags::SEVERAL),
+	);
+
+	// A file that reads as read-only is refused with its reason after its
+	// name, and one path of these has no file.
+	for (file, reason) in refused(&dir) {
+		let name = file.file_name().unwrap().to_string_lossy().into_owned();
+		refuse(
+			&file,
+			&[(Field::Title, "new title")],
+			&format!("{name}: {reason}"),
+		);
+	}
+
+	let title = |file: &Path| held(&frames(&fs::read(file).unwrap()).2, "TIT2");
+	// A copy left by an earlier run is in no save's way.
+	fs::write(dir.join("v3.mp3.vibez.tmp"), "left over").unwrap();
+	tags::save(&file, &edits(&[(Field::Title, "over a stray")])).unwrap();
+	assert_eq!(title(&file), ["over a stray"]);
+	assert!(clean(&dir));
+
+	// A save through a link changes the file the link names, and the link
+	// is still a link.
+	#[cfg(unix)]
+	{
+		let link = dir.join("link.mp3");
+		std::os::unix::fs::symlink(&file, &link).unwrap();
+		tags::save(&link, &edits(&[(Field::Title, "through a link")])).unwrap();
+		assert!(
+			fs::symlink_metadata(&link)
+				.unwrap()
+				.file_type()
+				.is_symlink()
+		);
+		assert_eq!(title(&file), ["through a link"]);
+		assert!(clean(&dir));
+	}
+
+	// With the file held open, a save lands in full or changes nothing. A
+	// rename over an open file is refused on some systems.
+	let handle = fs::File::open(&file).unwrap();
+	let before = fs::read(&file).unwrap();
+	match tags::save(&file, &edits(&[(Field::Title, "held open")])) {
+		Ok(()) => assert_eq!(title(&file), ["held open"]),
+		Err(_) => assert!(fs::read(&file).unwrap() == before),
+	}
+	drop(handle);
+	assert!(clean(&dir));
 }

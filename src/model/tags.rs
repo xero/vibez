@@ -64,6 +64,8 @@ pub const AUDIO_NOT_SAVED: &str = "not saved, the copy's audio changed";
 pub const SEVERAL: &str = "read-only, the field holds several values";
 /// Why a field with a line break can't be edited.
 pub const LINE_BREAK: &str = "read-only, the field holds a line break";
+/// Why a typed track or disc is refused. The text follows the field's label.
+pub const NUMBER: &str = "takes a number, or a number/total";
 /// Why a typed date is refused. The text follows the field's label.
 pub const DATE: &str = "takes a date like 1999, 1999-06, or 1999-06-25";
 
@@ -111,6 +113,27 @@ impl Field {
 			Self::Composer => "composer",
 			Self::Comment => "comment",
 		}
+	}
+
+	/// Checks a value typed into the field. A track or a disc is a number, or
+	/// a number, a slash, and a total. A date is a timestamp. An empty value
+	/// clears the field, so it passes. The error starts with the field's
+	/// label.
+	pub fn check(self, text: &str) -> Result<()> {
+		// ID3v2.4.0-frames §4.2.1, Identification frames. `TRCK` and `TPOS`
+		// hold a numeric string, which a "/" and a total may follow.
+		let number =
+			|part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+		let (fits, reason) = match self {
+			Self::Track | Self::Disc => {
+				let (part, total) = text.split_once('/').unwrap_or((text, "0"));
+				(number(part) && number(total), NUMBER)
+			}
+			Self::Date => (timestamp(text).is_some(), DATE),
+			_ => return Ok(()),
+		};
+		ensure!(fits || text.is_empty(), "{}: {reason}", self.label());
+		Ok(())
 	}
 
 	// ID3v2.4.0-frames §4.2, Text information frames, and §4.10, Comments.
@@ -250,8 +273,15 @@ impl Tags {
 /// so a save that fails leaves the file as it was. An error starts with the
 /// file's name, or with the field's label when one value is refused.
 pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<()> {
+	for (field, text) in edits {
+		field.check(text)?;
+	}
 	let name = path.file_name().unwrap_or(path.as_os_str());
 	let name = name.to_string_lossy();
+	// A link stays a link. The copy goes beside the file the link names,
+	// and that file is the one replaced.
+	let real = fs::canonicalize(path).unwrap_or_else(|_| path.into());
+	let path = real.as_path();
 	let (bytes, mp3) = match Source::read(path) {
 		Ok(Source::Mp3(bytes, mp3)) => (bytes, mp3),
 		Ok(Source::Other(_)) => bail!("{name}: {NOT_MP3}"),
