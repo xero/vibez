@@ -54,6 +54,9 @@ pub const FRAME_CHANGED: &str = "read-only, a save would lose or change the <id>
 /// file.
 pub const FRAME_DROPPED: &str =
 	"read-only, the tag holds a repeated or empty frame a save would drop";
+/// Why a file can't be edited when a trial save moves or cuts what follows
+/// the tag.
+pub const AUDIO_CHANGED: &str = "read-only, a save would change the file's audio";
 /// Why a save is refused when an edited field does not read back from the
 /// copy as typed. `<label>` stands for the field's label.
 pub const FIELD_NOT_SAVED: &str = "not saved, <label> did not read back as typed";
@@ -200,9 +203,9 @@ pub struct Tags {
 }
 
 impl Tags {
-	/// Reads the full tags of the file at `path`. An mp3 that holds an ID3v2
-	/// tag gets a trial save in memory, and the file is read-only when the
-	/// tag would not come back the same. The trial copies the whole file in
+	/// Reads the full tags of the file at `path`. An mp3 gets a trial save in
+	/// memory, and the file is read-only when the tag, or what follows it,
+	/// would not come back the same. The trial copies the whole file in
 	/// memory and writes nothing to disk.
 	pub fn read(path: &Path) -> Self {
 		let mut tags = Self {
@@ -658,7 +661,10 @@ impl Mp3 {
 		let locked = match &walk {
 			_ if !whole => Some(UNREADABLE.into()),
 			None if bytes.starts_with(b"ID3") || file.id3v2().is_some() => Some(UNREADABLE.into()),
-			None => None,
+			// A file with no tag gets the trial too, as a tag with no frame
+			// that ends where the file starts. The writer looks for a tag
+			// past the file's start, and it can take audio for one.
+			None => trial(bytes, &Walk::default(), tag),
 			// The reader takes the file's last 128 bytes for an ID3v1 tag
 			// when they start with "TAG". Here they start inside the ID3v2
 			// tag, so one of the two tags is not what it seems.
@@ -815,6 +821,12 @@ fn trial(bytes: &[u8], walk: &Walk, tag: &Id3v2Tag) -> Option<String> {
 			.clone()
 			.find(|id| ids.contains(&newer(id).unwrap_or(id)));
 		return Some(FRAME_CHANGED.replace("<id>", held.unwrap_or(first)));
+	}
+	// What follows the tag comes back byte for byte. The writer finds the
+	// tag it replaces by a search of its own, and where it takes that tag to
+	// end somewhere else, a save moves or cuts the audio.
+	if saved[count.end..] != bytes[walk.end..] {
+		return Some(AUDIO_CHANGED.into());
 	}
 	// The comparison sees the tag as the reader gives it, after the reader
 	// dropped the repeated and the empty frames. The count sees those.

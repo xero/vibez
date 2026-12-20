@@ -663,6 +663,15 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 	let private = frame(3, "PRIV", &[&b"o\0TAG"[..], &[b'x'; 21]].concat());
 	let tiny = [id3(3, 0, &[title(3), private].concat()), sound].concat();
 	fs::write(dir.join("tiny.mp3"), tiny).unwrap();
+	// ID3v2.3 §3.2, ID3v2 extended header. It is its size, which is 6 and
+	// leaves its own four bytes out, two flag bytes, and the size of the
+	// padding. The tag's size counts it.
+	let extended = [&[0, 0, 0, 6, 0, 0, 0, 0, 0, 0][..], &title(3)].concat();
+	// No tag, and inside the audio the ten bytes of a v2.3 header that gives
+	// a tag 32 bytes.
+	let mut inside = fs::read(common::FIXTURE).unwrap();
+	inside[600..610].copy_from_slice(b"ID3\x03\0\0\0\0\0\x20");
+	fs::write(dir.join("inside.mp3"), inside).unwrap();
 	let file = |name: &str, tag: &[u8]| mp3(dir.join(name), tag, b"");
 	vec![
 		(dir.join("not.wav"), tags::NOT_MP3.into()),
@@ -745,6 +754,22 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 			tags::UNREADABLE.into(),
 		),
 		(dir.join("tiny.mp3"), tags::UNREADABLE.into()),
+		// The writer looks for the tag it replaces on its own, and for each
+		// of these it takes more of the file than the tag. ID3v2.3 §3.1,
+		// ID3v2 header, gives flag bit 4 no meaning, and the writer reads it
+		// as the footer flag of ID3v2.4.0-structure §3.1. Flag bit 6 says an
+		// extended header follows, and the writer counts that one twice. In
+		// a file with no tag it takes the first "ID3" of the audio's first
+		// kilobyte for one.
+		(
+			file("bit4.mp3", &id3(3, 0x10, &title(3))),
+			tags::AUDIO_CHANGED.into(),
+		),
+		(
+			file("extended.mp3", &id3(3, 0x40, &extended)),
+			tags::AUDIO_CHANGED.into(),
+		),
+		(dir.join("inside.mp3"), tags::AUDIO_CHANGED.into()),
 	]
 }
 
