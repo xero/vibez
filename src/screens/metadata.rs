@@ -95,13 +95,14 @@ pub fn tag(state: &mut State, shared: &Shared, key: Tag) -> Vec<Action> {
 	};
 	let last = rows(tags).len() - 1;
 	let at = state.cursor.min(last);
-	// The reason follows the file's name or the field's label, so the alert
-	// says what was refused when it cuts the text.
-	let alert = |about: &str, why: &str| vec![Action::Alert(format!("{about}: {why}"))];
+	// The alert cuts a long text at the right. A field's label is short, so
+	// it leads its reason. A file's name can fill the alert alone, so it
+	// follows the reason, and line 1 names the file as well.
+	let alert = |lead: &str, rest: &str| vec![Action::Alert(format!("{lead}: {rest}"))];
 	match (key, &tags.locked) {
 		(Tag::Up, _) => state.cursor = at.saturating_sub(1),
 		(Tag::Down, _) => state.cursor = (at + 1).min(last),
-		(Tag::Open | Tag::Save, Some(why)) => return alert(&file_name(&tags.path), why),
+		(Tag::Open | Tag::Save, Some(why)) => return alert(why, &file_name(&tags.path)),
 		// Only the first ten rows are fields. Enter does nothing on a row
 		// after them.
 		(Tag::Open, None) => {

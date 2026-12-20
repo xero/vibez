@@ -2850,15 +2850,15 @@ fn tag_screen() {
 	ui.resize(61, 19);
 
 	// A file that can't be edited has `read-only` on line 1. Enter and `w`
-	// each raise the alert with the file's name and the reason, and no field
-	// opens.
+	// each raise the alert with the reason and then the file's name, and no
+	// field opens.
 	sheet.locked = Some(TWO_TAGS.into());
 	read(&mut ui, &sheet);
 	assert_eq!(ui.rows()[1], row("a.mp3  read-only"));
 	let before = ui.rows();
 	for key in [KeyCode::Enter, KeyCode::Char('w')] {
 		ui.code(key);
-		assert!(ui.rows()[17].contains(&format!("│ a.mp3: {TWO_TAGS} │")));
+		assert!(ui.rows()[17].contains(&format!("│ {TWO_TAGS}: a.mp3 │")));
 		ui.wait(3000);
 		assert_eq!(ui.rows(), before);
 	}
@@ -2886,6 +2886,23 @@ fn tag_screen() {
 	assert_eq!(ui.rows()[1], row("‹ mix  Esc"));
 	assert_eq!(asked(), [a, b]);
 	assert!(wanted().is_empty());
+
+	// The alert is cut at the right, and the reason leads it. So at 80
+	// columns a read-only file with a name of 78 characters still shows its
+	// whole reason, and the name is what loses its end.
+	let name = "03 - The Example Orchestra - A Long Movement Title (Live, Remastered 2011).mp3";
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![music.join(name)]);
+	ui.leader('p');
+	ui.resize(80, 19);
+	hear(&mut ui, Event::Player(player::Event::Track(0)));
+	sheet.path = music.join(name);
+	sheet.locked = Some(TWO_TAGS.into());
+	read(&mut ui, &sheet);
+	assert!(ui.rows()[1].ends_with("…  read-only│"));
+	ui.code(KeyCode::Enter);
+	let alert = format!("│ {TWO_TAGS}: 03 - The Example Orchestra");
+	assert!(ui.rows()[17].starts_with(&alert), "{}", ui.rows()[17]);
 }
 
 /// One text frame of an ID3v2.4 tag. ID3v2.4.0-structure §4, ID3v2 frame
@@ -3070,13 +3087,13 @@ fn tag_edit() {
 	current(&mut ui, 0, &a);
 	assert_eq!(page(&ui), plain);
 
-	// A save that fails raises an alert that starts with the file's name,
-	// and the edit stays unsaved. Here the file is away while `w` is pressed.
+	// A save that fails raises an alert that ends with the file's name, and
+	// the edit stays unsaved. Here the file is away while `w` is pressed.
 	retitle(&mut ui);
 	let away = music.join("away.mp3");
 	fs::rename(&a, &away).unwrap();
 	ui.key('w');
-	assert!(ui.rows()[17].contains(&format!("│ a.mp3: {NO_FILE} │")));
+	assert!(ui.rows()[17].contains(&format!("│ {NO_FILE}: a.mp3 │")));
 	assert_eq!(ui.rows()[2], edited);
 	fs::rename(&away, &a).unwrap();
 	ui.wait(3000);

@@ -638,8 +638,7 @@ impl App {
 			Action::Tag(key) => self.ask(now, |view, shared| view.tag(shared, key)),
 			// The save runs here, on the loop's thread, as a playlist's write
 			// does. It copies the whole file, so a large one holds the frame
-			// for a moment. `model` leaves the file as it was when the save
-			// fails, and its reason starts with the file's name.
+			// for a moment. `model` leaves the file as it was when the save fails.
 			Action::Save(path, edits) => match tags::save(&path, &edits) {
 				// The file's new tags go into the shared data at once, the way
 				// the worker's answers do, so now playing, the file's row in
@@ -656,7 +655,21 @@ impl App {
 						view.saved();
 					}
 				}
-				Err(e) => self.alert(&format!("{e:#}"), now),
+				// `model` starts its error with the file's name. The alert is
+				// cut at the right, where a long name would push the reason off
+				// the frame, so the name goes after the reason here. An error
+				// about one value starts with its field's label, which is short
+				// and stays in front.
+				Err(e) => {
+					let text = format!("{e:#}");
+					let name = path.file_name().unwrap_or(path.as_os_str());
+					let name = name.to_string_lossy();
+					let text = match text.strip_prefix(&format!("{name}: ")) {
+						Some(why) => format!("{why}: {name}"),
+						None => text,
+					};
+					self.alert(&text, now);
+				}
 			},
 			// A find filter hides rows and never shrinks this list.
 			Action::Play(queue, at) => {
