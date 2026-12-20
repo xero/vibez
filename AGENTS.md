@@ -159,7 +159,12 @@ it first.
   `%APPDATA%\vibez\playlists` on Windows. No test reads or writes the
   real data folder.
 - **Typed text:** a name or a find is typed in the header line of the
-  playlist browser. There is no fifth mode and no overlay for text.
+  playlist browser, and a tag's value is typed on its field's row on the
+  tag screen. There is no fifth mode and no overlay for text.
+- **Tag writes:** only `model` writes a tag, and only to an mp3. In the
+  TUI, only `app` asks it to. A save goes to a copy beside the file, and
+  the copy is renamed over the file once it reads back right. vibez
+  never rewrites a music file in place.
 - **CI:** `.github/workflows/ci.yml` runs the gates and the tests on
   macOS, Linux, and Windows. A change that only works on one of them
   is not done.
