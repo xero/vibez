@@ -485,17 +485,19 @@ impl Copy<'_> {
 			FRAME_NOT_SAVED
 		);
 		// The audio is what follows the ID3v2 tag. When the save wrote the
-		// ID3v1 tag, that tag's 128 bytes at the end are left out.
+		// ID3v1 tag, that tag's 128 bytes at the end are left out. A file
+		// too short to hold them has no audio to compare.
 		let start = match saved.starts_with(b"ID3") {
 			true => walk(&saved).ok_or_else(|| anyhow!(FRAME_NOT_SAVED))?.end,
 			false => 0,
 		};
 		let tail = |tagged: bool| if tagged && self.old.is_some() { 128 } else { 0 };
+		let sound = |bytes: &[u8], tagged| bytes.len().checked_sub(tail(tagged));
 		let before = &self.bytes[self.walk.map_or(0, |walk| walk.end)..];
 		let after = &saved[start..];
+		let ends = (sound(before, true), sound(after, read.id3v1().is_some()));
 		ensure!(
-			before[..before.len() - tail(true)]
-				== after[..after.len() - tail(read.id3v1().is_some())],
+			matches!(ends, (Some(old), Some(new)) if before[..old] == after[..new]),
 			AUDIO_NOT_SAVED
 		);
 
@@ -564,6 +566,12 @@ impl Mp3 {
 			_ if !whole => Some(UNREADABLE.into()),
 			None if bytes.starts_with(b"ID3") || file.id3v2().is_some() => Some(UNREADABLE.into()),
 			None => None,
+			// The reader takes the file's last 128 bytes for an ID3v1 tag
+			// when they start with "TAG". Here they start inside the ID3v2
+			// tag, so one of the two tags is not what it seems.
+			Some(walk) if file.id3v1().is_some() && bytes[walk.end..].len() < 128 => {
+				Some(UNREADABLE.into())
+			}
 			// The reader merges a second tag into the first, so the second
 			// is found here by its header.
 			Some(walk) if bytes[walk.end..].starts_with(b"ID3") => Some(TWO_TAGS.into()),
@@ -641,7 +649,7 @@ fn walk(bytes: &[u8]) -> Option<Walk> {
 	if version > 2 && flags & 0x40 != 0 {
 		let size = rest.get(..4)?;
 		let skip = match version {
-			3 => 4 + number(size),
+			3 => number(size).checked_add(4)?,
 			_ => synchsafe(size)?,
 		};
 		rest = rest.get(skip..)?;
@@ -667,7 +675,7 @@ fn walk(bytes: &[u8]) -> Option<Walk> {
 			3 => number(&header[4..8]),
 			_ => synchsafe(&header[4..8])?,
 		};
-		rest = rest.get(head + size..)?;
+		rest = rest.get(size.checked_add(head)?..)?;
 		ids.push(String::from_utf8_lossy(id).into_owned());
 	}
 	let padded = rest.iter().all(|byte| *byte == 0);

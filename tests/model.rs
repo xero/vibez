@@ -650,6 +650,19 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 		frame(3, "TIT3", b""),
 		text(3, "TALB", "an album"),
 	];
+	// Four frames of audio, 104 bytes in all. No document among this repo's
+	// sources holds the frame header, so it is as the reader's
+	// `mpeg/header.rs` takes it: eleven set bits, MPEG-2, layer III, and no
+	// checksum, then bitrate 1 of its table, 8 kbit/s, and sample rate 0,
+	// 22050 Hz, then one channel. By the reader's sum such a frame is
+	// 576 * 8 * 125 / 22050 bytes, which is 26.
+	let sound = [&[0xff, 0xf3, 0x10, 0xc0][..], &[0; 22]].concat().repeat(4);
+	// The tag's last frame holds "TAG" 24 bytes before the tag ends, which
+	// is 128 bytes before the file ends. The reader takes the file's last
+	// 128 bytes for an ID3v1 tag, and that one starts inside the ID3v2 tag.
+	let private = frame(3, "PRIV", &[&b"o\0TAG"[..], &[b'x'; 21]].concat());
+	let tiny = [id3(3, 0, &[title(3), private].concat()), sound].concat();
+	fs::write(dir.join("tiny.mp3"), tiny).unwrap();
 	let file = |name: &str, tag: &[u8]| mp3(dir.join(name), tag, b"");
 	vec![
 		(dir.join("not.wav"), tags::NOT_MP3.into()),
@@ -731,6 +744,7 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 			file("zeros.mp3", &[&[0; 16][..], &id3(3, 0, &title(3))].concat()),
 			tags::UNREADABLE.into(),
 		),
+		(dir.join("tiny.mp3"), tags::UNREADABLE.into()),
 	]
 }
 
@@ -886,8 +900,9 @@ fn tag_sheet() {
 	assert_eq!(values(&wav)[..2], ["a title", "an artist"]);
 	assert_eq!(Tags::read(&dir.join("sort.mp3")).rows[0].name, "TSOP");
 	// A tag the reader reads in part shows that part, and a tag the model
-	// can't walk shows as the reader gives it.
-	for name in ["remaster.mp3", "zeros.mp3"] {
+	// can't walk shows as the reader gives it. So does a tag that an ID3v1
+	// tag starts inside.
+	for name in ["remaster.mp3", "zeros.mp3", "tiny.mp3"] {
 		let read = Tags::read(&dir.join(name));
 		assert_eq!(read.field(Field::Title).text, "a title", "{name}");
 	}
