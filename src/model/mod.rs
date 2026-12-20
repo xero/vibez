@@ -7,6 +7,7 @@
 //     \//     \\_/    \____// \\_____X0____//
 
 pub mod playlist;
+pub mod tags;
 
 use std::{
 	borrow::Cow,
