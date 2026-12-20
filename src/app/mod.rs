@@ -20,7 +20,7 @@ use ratatui::DefaultTerminal;
 
 use crate::{
 	config::{Keymap, Settings},
-	model::{Track, playlist::Store},
+	model::{Track, playlist::Store, tags::Tags},
 	player::{self, Command, Output, State},
 	screens::View,
 	shell::{self, Dir, Lookup, Mode, Shell, Split},
@@ -36,6 +36,10 @@ pub enum Event {
 	Player(player::Event),
 	/// The tag worker read one file.
 	Tags(Track),
+	/// The tag worker read the full tags of the track that was current when
+	/// `app` asked. They are boxed because they are far larger than any
+	/// other event.
+	Sheet(Box<Tags>),
 	/// A signal asked vibez to end.
 	Quit,
 	/// The input thread stopped. The player holds a sender too, so the
@@ -183,6 +187,9 @@ pub struct Shared {
 	pub playlists: Vec<Playlist>,
 	/// The tags the worker has read so far, by path.
 	pub tags: HashMap<PathBuf, Track>,
+	/// The current track's full tags. There are none until the worker has
+	/// read them, and none with no current track.
+	pub sheet: Option<Tags>,
 }
 
 /// Starts the player with `queue`, stopped on its first track, and runs the
@@ -205,10 +212,23 @@ pub fn run(settings: Settings, queue: Vec<PathBuf>, library: Option<Vec<PathBuf>
 	// `app` holds the sender.
 	let (paths, later) = mpsc::channel();
 	app.tag(paths);
+	// The full tags are read for the current track alone, because that read
+	// takes the whole file into memory for its trial save. `app` names the
+	// track on a channel of its own and then sends its path on the first
+	// one, which wakes the worker. The worker looks here after each file it
+	// reads, so the full read never waits behind a long list, and it reads
+	// only the last track named.
+	let (current, full) = mpsc::channel();
+	app.sheet(current);
 	let tags = tx.clone();
 	thread::spawn(move || {
 		for path in listed.into_iter().chain(later) {
 			if tags.send(Event::Tags(Track::read(&path))).is_err() {
+				break;
+			}
+			if let Some(path) = full.try_iter().last()
+				&& tags.send(Event::Sheet(Tags::read(&path).into())).is_err()
+			{
 				break;
 			}
 		}
@@ -238,6 +258,9 @@ pub struct App {
 	/// The sender of the paths the tag worker reads. There is none until
 	/// `tag`.
 	worker: Option<Sender<PathBuf>>,
+	/// The sender of the path whose full tags the tag worker reads. There is
+	/// none until `sheet`.
+	full: Option<Sender<PathBuf>>,
 	quit: bool,
 }
 
@@ -251,6 +274,7 @@ impl App {
 			store: None,
 			player: None,
 			worker: None,
+			full: None,
 			quit: false,
 		}
 	}
@@ -297,6 +321,13 @@ impl App {
 	/// other end and reads what `app` sent.
 	pub fn tag(&mut self, worker: Sender<PathBuf>) {
 		self.worker = Some(worker);
+	}
+
+	/// Takes the sender of the path whose full tags the tag worker reads,
+	/// which is the current track's. A test holds the other end and reads
+	/// what `app` sent.
+	pub fn sheet(&mut self, worker: Sender<PathBuf>) {
+		self.full = Some(worker);
 	}
 
 	// A player that is gone has nobody to tell, so a failed send is dropped.
@@ -366,6 +397,15 @@ impl App {
 				shared.tags.insert(track.path.clone(), track);
 				return;
 			}
+			// The worker can answer after the player has moved on, so full
+			// tags for a track that is no longer current are dropped.
+			Event::Sheet(sheet) => {
+				let shared = &mut self.shared;
+				if shared.track.as_ref().is_some_and(|t| t.path == sheet.path) {
+					shared.sheet = Some(*sheet);
+				}
+				return;
+			}
 			Event::Quit => return self.apply(Action::Quit, now),
 			Event::Resize | Event::Hangup => return,
 		};
@@ -392,14 +432,23 @@ impl App {
 			// track the cache lacks is read here, when it becomes current, and
 			// not with every file in the queue at the start. Either way the
 			// worker reads the file again, because the cached tags can be older
-			// than the file, and its answer replaces them.
+			// than the file, and its answer replaces them. The worker reads the
+			// full tags too. It is asked for them first, because it looks for
+			// that path only once a path on its first channel wakes it. The
+			// full tags of the track before this one go, and those of the same
+			// track played again stay until the answer replaces them.
 			player::Event::Track(at) => {
 				shared.at = at;
 				shared.track = shared.queue.get(at).map(|path| {
 					let cached = shared.tags.get(path).cloned();
 					cached.unwrap_or_else(|| Track::read(path))
 				});
-				if let (Some(worker), Some(path)) = (&self.worker, shared.queue.get(at)) {
+				let path = shared.queue.get(at);
+				shared.sheet.take_if(|sheet| Some(&sheet.path) != path);
+				if let (Some(full), Some(path)) = (&self.full, path) {
+					let _ = full.send(path.clone());
+				}
+				if let (Some(worker), Some(path)) = (&self.worker, path) {
 					let _ = worker.send(path.clone());
 				}
 			}
