@@ -13,7 +13,7 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
 	buffer::Buffer,
 	layout::Rect,
@@ -22,6 +22,7 @@ use ratatui::{
 	widgets::Widget,
 };
 
+use super::input::{self, Input};
 use crate::{
 	app::{Action, Browse, Change, Edit, Shared},
 	config::Settings,
@@ -70,13 +71,9 @@ enum Kind {
 }
 
 enum Prompt {
-	/// A playlist's name, and the cursor's place in it, counted in
-	/// characters. `from` is the playlist being renamed. A new one has none.
-	Name {
-		text: String,
-		at: usize,
-		from: Option<String>,
-	},
+	/// A playlist's name as it is typed. `from` is the playlist being
+	/// renamed. A new one has none.
+	Name { input: Input, from: Option<String> },
 	/// The question before this playlist is deleted.
 	Delete(String),
 	/// The showing page's find.
@@ -302,8 +299,8 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 		}
 		(Browse::Find, ..) => state.prompt = Some(Prompt::Find),
 		(Browse::New, ..) => {
-			let (text, from) = (String::new(), None);
-			state.prompt = Some(Prompt::Name { text, at: 0, from });
+			let (input, from) = (Input::default(), None);
+			state.prompt = Some(Prompt::Name { input, from });
 		}
 		(Browse::Open, Rows::Tracks(tracks), Some(i)) => {
 			asked.push(Action::Play(tracks.to_vec(), i));
@@ -356,8 +353,7 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 				let (text, from) = (name.to_owned(), Some(name.to_owned()));
 				state.prompt = Some(match key {
 					Browse::Rename => Prompt::Name {
-						at: text.chars().count(),
-						text,
+						input: Input::new(text),
 						from,
 					},
 					_ => Prompt::Delete(text),
@@ -394,21 +390,10 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 	asked
 }
 
-fn byte(text: &str, at: usize) -> usize {
-	text.char_indices().nth(at).map_or(text.len(), |(i, _)| i)
-}
-
 /// Takes a key for the header line. Only a pane with the header line open
 /// gets a key here, because every other browser key has a row in the keymap.
 pub fn key(state: &mut State, shared: &Shared, key: KeyEvent) -> Vec<Action> {
-	// A character typed with ctrl or alt held isn't text. With both held it
-	// is, because Windows reports AltGr as the two together.
-	let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
-	let held = key.modifiers - KeyModifiers::SHIFT;
-	let typed = match key.code {
-		KeyCode::Char(c) if held.is_empty() || held == altgr => Some(c),
-		_ => None,
-	};
+	let typed = input::typed(key);
 	state.moved = None;
 	let page = state.over.last_mut().unwrap_or(&mut state.top);
 	match &mut state.prompt {
@@ -435,37 +420,28 @@ pub fn key(state: &mut State, shared: &Shared, key: KeyEvent) -> Vec<Action> {
 			}
 			page.settle(shared);
 		}
-		Some(Prompt::Name { text, at, from }) => match (key.code, typed) {
-			(_, Some(c)) => {
-				text.insert(byte(text, *at), c);
-				*at += 1;
-			}
-			(KeyCode::Left, _) => *at = at.saturating_sub(1),
-			(KeyCode::Right, _) => *at = (*at + 1).min(text.chars().count()),
-			(KeyCode::Backspace, _) if *at > 0 => {
-				*at -= 1;
-				text.remove(byte(text, *at));
-			}
-			(KeyCode::Esc, _) => state.prompt = None,
+		Some(Prompt::Name { input, from }) => match key.code {
+			KeyCode::Esc => state.prompt = None,
 			// The name stays up until `changed` says the change landed, so a
 			// refused name can be fixed and tried again.
-			(KeyCode::Enter, _) => {
+			KeyCode::Enter => {
+				let text = input.text();
 				let edit = match (from, &page.kind) {
 					// A list keeps the name it has, so there is nothing to ask.
 					(Some(from), _) if from == text => {
 						state.prompt = None;
 						return Vec::new();
 					}
-					(Some(from), _) => Edit::Rename(from.clone(), text.clone()),
+					(Some(from), _) => Edit::Rename(from.clone(), text.into()),
 					// A list named on the pick page starts with the track.
 					(None, Kind::Pick(track, from)) => {
-						Edit::New(text.clone(), vec![track.clone()], from.clone())
+						Edit::New(text.into(), vec![track.clone()], from.clone())
 					}
-					(None, _) => Edit::New(text.clone(), Vec::new(), None),
+					(None, _) => Edit::New(text.into(), Vec::new(), None),
 				};
 				return vec![Action::List(edit)];
 			}
-			_ => {}
+			_ => input.key(key),
 		},
 	}
 	Vec::new()
@@ -488,10 +464,10 @@ pub fn changed(state: &mut State, shared: &Shared, asked: bool) {
 		}
 		// The cursor goes to the list under its new name.
 		Kind::Top => {
-			if let (Some(Prompt::Name { text, .. }), Rows::Lists(lists)) =
+			if let (Some(Prompt::Name { input, .. }), Rows::Lists(lists)) =
 				(name, rows(&Kind::Top, shared))
 			{
-				let at = lists.iter().position(|list| list.0 == Some(&text));
+				let at = lists.iter().position(|list| list.0 == Some(input.text()));
 				state.top.cursor = at.unwrap_or(state.top.cursor);
 			}
 		}
@@ -566,15 +542,9 @@ fn header(state: &State, total: usize, found: usize, cfg: &Settings, room: usize
 	let muted = Style::new().fg(colors.list_muted);
 	let esc = Span::styled("  Esc", muted);
 	Line::from(match (&state.prompt, &page.kind) {
-		(Some(Prompt::Name { text, at, .. }), _) => {
-			let (mut before, after) = text.split_at(byte(text, *at));
-			// A name too long for the line scrolls. Characters leave at the
-			// left until the cursor is on the line.
-			let room = room.saturating_sub(width("name: ") + width(&sym.cursor));
-			while width(before) > room {
-				before = &before[before.chars().next().map_or(0, char::len_utf8)..];
-			}
-			let text = format!("{before}{}{after}", sym.cursor);
+		(Some(Prompt::Name { input, .. }), _) => {
+			let room = room.saturating_sub(width("name: "));
+			let text = input.line(room, &sym.cursor);
 			vec![Span::styled("name: ", title), Span::raw(text)]
 		}
 		(Some(Prompt::Delete(name)), _) => vec![Span::raw(format!("delete {name}? y/n"))],

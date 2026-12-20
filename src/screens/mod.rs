@@ -7,6 +7,7 @@
 //     \//     \\_/    \____// \\_____X0____//
 
 mod album_art;
+mod input;
 mod metadata;
 mod now_playing;
 mod playlists;
