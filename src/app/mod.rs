@@ -23,7 +23,7 @@ use crate::{
 	model::{
 		Track,
 		playlist::Store,
-		tags::{self, Field, Tags},
+		tags::{self, Field, SaveError, Tags},
 	},
 	player::{self, Command, Output, State},
 	screens::View,
@@ -696,21 +696,15 @@ impl App {
 						view.saved();
 					}
 				}
-				// `model` starts its error with the file's name. The alert is
-				// cut at the right, where a long name would push the reason off
-				// the frame, so the name goes after the reason here. An error
-				// about one value starts with its field's label, which is short
-				// and stays in front.
-				Err(e) => {
-					let text = format!("{e:#}");
-					let name = path.file_name().unwrap_or(path.as_os_str());
-					let name = name.to_string_lossy();
-					let text = match text.strip_prefix(&format!("{name}: ")) {
-						Some(why) => format!("{why}: {name}"),
-						None => text,
-					};
-					self.alert(&text, now);
-				}
+				// `model` says whether the error is the file's or one value's.
+				// Its text can't, because a file can have a field's label as
+				// its name. A file's error is the file's name and the reason.
+				// The alert is cut at the right, where a long name would push
+				// the reason off the frame, so the name goes after the reason
+				// here. An error about one value starts with its field's label,
+				// which is short and stays in front.
+				Err(SaveError::File(name, why)) => self.alert(&format!("{why}: {name}"), now),
+				Err(SaveError::Field(text)) => self.alert(&text, now),
 			},
 			// A find filter hides rows and never shrinks this list.
 			Action::Play(queue, at) => {

@@ -8,6 +8,7 @@
 
 use std::{
 	borrow::Cow,
+	fmt,
 	fs::{self, OpenOptions},
 	io::{Cursor, Read, Seek, SeekFrom, Write},
 	ops::Range,
@@ -286,38 +287,66 @@ impl Tags {
 	}
 }
 
+/// Why a save failed, and whether the fault is the file's or one value's.
+/// The text can't say which, because a file can have a field's label as its
+/// name. So a caller that words the two differently goes by the kind.
+#[derive(Debug)]
+pub enum SaveError {
+	/// The file can't be saved. It holds the file's name and the reason, and
+	/// its text is `<file name>: <reason>`.
+	File(String, String),
+	/// One value is refused. It holds the text, `<label>: <reason>`.
+	Field(String),
+}
+
+impl fmt::Display for SaveError {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::File(name, why) => write!(f, "{name}: {why}"),
+			Self::Field(text) => f.write_str(text),
+		}
+	}
+}
+
+impl std::error::Error for SaveError {}
+
 /// Saves `edits` to the mp3 at `path`. Each is a field and its new value,
 /// and an empty value clears the field. The new tag goes into a copy beside
 /// the file, and the copy replaces the file only once it reads back right,
 /// so a save that fails leaves the file as it was. An error starts with the
-/// file's name, or with the field's label when one value is refused.
-pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<()> {
+/// file's name, or with the field's label when one value is refused, and its
+/// kind says which of the two it is.
+pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<(), SaveError> {
+	let refused = |err: anyhow::Error| SaveError::Field(format!("{err:#}"));
 	for (field, text) in edits {
-		field.check(text)?;
+		field.check(text).map_err(refused)?;
 	}
 	let name = path.file_name().unwrap_or(path.as_os_str());
 	let name = name.to_string_lossy();
+	let file = |why: &str| SaveError::File(name.to_string(), why.into());
 	// A link stays a link. The copy goes beside the file the link names,
 	// and that file is the one replaced.
 	let real = fs::canonicalize(path).unwrap_or_else(|_| path.into());
 	let path = real.as_path();
 	let (bytes, mp3) = match Source::read(path) {
 		Ok(Source::Mp3(bytes, mp3)) => (bytes, mp3),
-		Ok(Source::Other(_)) => bail!("{name}: {NOT_MP3}"),
-		Err(reason) => bail!("{name}: {reason}"),
+		Ok(Source::Other(_)) => return Err(file(NOT_MP3)),
+		Err(reason) => return Err(file(reason)),
 	};
 	if let Some(reason) = &mp3.locked {
-		bail!("{name}: {reason}");
+		return Err(file(reason));
 	}
-	ensure!(!fixed(path), "{name}: {FILE_LOCKED}");
+	if fixed(path) {
+		return Err(file(FILE_LOCKED));
+	}
 	// A file with no ID3v2 tag gains one of the writer's default version,
 	// v2.4.
 	let mut tag = mp3.file.id3v2().cloned().unwrap_or_default();
 	for (field, text) in edits {
 		if let Some(reason) = value(&tag, *field).locked {
-			bail!("{}: {reason}", field.label());
+			return Err(SaveError::Field(format!("{}: {reason}", field.label())));
 		}
-		set(&mut tag, *field, text)?;
+		set(&mut tag, *field, text).map_err(refused)?;
 	}
 	let mut tmp = path.as_os_str().to_owned();
 	tmp.push(".vibez.tmp");
@@ -334,9 +363,9 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<()> {
 			Err(why) if copy.tmp.symlink_metadata().is_ok() => {
 				let left = copy.tmp.file_name().unwrap_or(&tmp).to_string_lossy();
 				let left = COPY_LEFT.replace("<name>", &left);
-				anyhow!("{name}: {err:#}, and {left}: {why}")
+				file(&format!("{err:#}, and {left}: {why}"))
 			}
-			_ => anyhow!("{name}: {err:#}"),
+			_ => file(&format!("{err:#}")),
 		})
 }
 

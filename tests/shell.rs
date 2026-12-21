@@ -3752,3 +3752,66 @@ fn stale_tag_answer() {
 	assert_eq!(text_of(&a, "TIT2").as_deref(), Some("jane doe23"));
 	assert_eq!((wanted(), asked()), (vec![], vec![a]));
 }
+
+#[test]
+fn alert_named_like_field() {
+	let (music, _) = folders("alert_named_like_field", &[]);
+	// The file's whole name is a field's label. It is a real mp3 with an
+	// ID3v2.4 tag built here byte by byte, and the tag holds the title alone.
+	let file = music.join("title");
+	let audio = fs::read(concat!(
+		env!("CARGO_MANIFEST_DIR"),
+		"/tests/fixtures/quiet.mp3"
+	))
+	.unwrap();
+	let write = |title: &str| {
+		let frame = text_frame("TIT2", title);
+		let header = [b"ID3\x04\x00\x00\x00\x00\x00", &[frame.len() as u8][..]].concat();
+		fs::write(&file, [&header[..], &frame, &audio].concat()).unwrap();
+	};
+	write("one");
+
+	let mut ui = Ui::new(
+		61,
+		19,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			..quiet()
+		},
+	);
+	ui.leader('n');
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![file.clone()]);
+	ui.app
+		.update(Event::Player(player::Event::Track(0)), ui.now);
+	ui.app
+		.update(Event::Sheet(Box::new(Tags::read(&file))), ui.now);
+	ui.draw();
+	let row = |text: &str| format!("│{text:59}│");
+	assert_eq!(ui.rows()[1..3], ["title", "┃ title         one"].map(row));
+	// An edit of the title waits in the pane.
+	ui.code(KeyCode::Enter);
+	ui.key('2');
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[2], row("┃ title         one2 *"));
+
+	// Behind the pane the file's title gains a second value.
+	// ID3v2.4.0-frames §4.2, Text information frames: $00 separates the
+	// values. The save then refuses the one value, and the alert has the
+	// field's label in front of the reason, though the label is also the
+	// file's name.
+	write("one\0two");
+	ui.key('w');
+	let alert = format!("│ title: {SEVERAL} │");
+	assert!(ui.rows()[17].contains(&alert), "{}", ui.rows()[17]);
+	ui.wait(3000);
+	// An error of the file's own has the reason in front and the name after
+	// it. Here the file is away while `w` is pressed.
+	fs::rename(&file, music.join("away")).unwrap();
+	ui.key('w');
+	let alert = format!("│ {NO_FILE}: title │");
+	assert!(ui.rows()[17].contains(&alert), "{}", ui.rows()[17]);
+}
