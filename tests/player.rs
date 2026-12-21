@@ -625,3 +625,96 @@ fn position_capped() {
 		}
 	}
 }
+
+#[test]
+fn route_seek_end() {
+	let dir = common::tmp("route_seek_end");
+	// Each file is longer than one seek step and shorter than two.
+	let queue: Vec<_> = ["a.wav", "b.wav"]
+		.map(|name| wav(dir.join(name), 6_000))
+		.into();
+	let (player, events) = silent();
+	let send = |command| player.send(command).unwrap();
+	send(Command::Load(queue));
+	send(Command::Play);
+	wait(&events, |e| {
+		(*e == Event::State(State::Playing)).then_some(())
+	});
+
+	// Two steps from the start pass the end of the track, which ends it. The
+	// next track starts with no key, long before the first one would have
+	// played out.
+	let seeked = Instant::now();
+	send(Command::Forward);
+	send(Command::Forward);
+	wait(&events, |e| (*e == Event::Track(1)).then_some(()));
+	assert!(seeked.elapsed() < Duration::from_secs(3));
+	assert_eq!(next(&events), Event::State(State::Playing));
+	assert_eq!(next(&events), Event::Position(Duration::ZERO));
+
+	// The same seek in the last track stops the player.
+	let seeked = Instant::now();
+	send(Command::Forward);
+	send(Command::Forward);
+	wait(&events, |e| {
+		(*e == Event::State(State::Stopped)).then_some(())
+	});
+	assert!(seeked.elapsed() < Duration::from_secs(3));
+	assert_eq!(next(&events), Event::Position(Duration::ZERO));
+
+	// A stopped player has no track to seek in. The seek sends nothing, so
+	// the next event belongs to the command after.
+	send(Command::Forward);
+	send(Command::VolumeDown);
+	assert!(matches!(next(&events), Event::Volume(_)));
+}
+
+#[test]
+fn route_slow_start() {
+	// Longer than the 5 seconds of ticks an output may pull nothing before
+	// the player takes it for stalled.
+	const BLOCK: Duration = Duration::from_secs(6);
+	let dir = common::tmp("route_slow_start");
+	let queue: Vec<_> = ["a.wav", "b.wav"]
+		.map(|name| wav(dir.join(name), 12_000))
+		.into();
+	let (rig, player, events) = rigged();
+	player.send(Command::Load(queue)).unwrap();
+	player.send(Command::Play).unwrap();
+	wait(&events, |e| {
+		(*e == Event::State(State::Playing)).then_some(())
+	});
+	let mut held = past(&events, Duration::ZERO);
+
+	// The first track's source blocks. It has blocked once two positions in
+	// a row are the same.
+	rig.slow(true);
+	let stood = (0..PATIENCE).any(|_| match next(&events) {
+		Event::Position(at) if at == held => true,
+		Event::Position(at) => {
+			held = at;
+			false
+		}
+		other => panic!("{other:?}"),
+	});
+	assert!(stood, "the position moves through a blocked source");
+
+	// A key starts the next track during the wait, and it is answered.
+	player.send(Command::Next).unwrap();
+	let started = Instant::now();
+	wait(&events, |e| (*e == Event::Track(1)).then_some(()));
+	assert_eq!(next(&events), Event::State(State::Playing));
+	assert_eq!(next(&events), Event::Position(Duration::ZERO));
+
+	// The source still blocks, so the new track gives no audio either. The
+	// output asks for it all the while, so that is no stall and the player
+	// keeps its device. Nothing comes but the position, and it stands at the
+	// new track's start.
+	while started.elapsed() < BLOCK {
+		assert_eq!(next(&events), Event::Position(Duration::ZERO));
+	}
+
+	// The source gives its audio again, and the new track plays on.
+	rig.slow(false);
+	past(&events, Duration::ZERO);
+}
