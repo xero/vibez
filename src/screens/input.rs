@@ -19,12 +19,13 @@ pub struct Input {
 
 /// The character a key types, when it types one. A character typed with ctrl
 /// or alt held isn't text. With both held it is, because Windows reports
-/// AltGr as the two together.
+/// AltGr as the two together. A control character is never text, whatever
+/// the terminal reports it as.
 pub fn typed(key: KeyEvent) -> Option<char> {
 	let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
 	let held = key.modifiers - KeyModifiers::SHIFT;
 	match key.code {
-		KeyCode::Char(c) if held.is_empty() || held == altgr => Some(c),
+		KeyCode::Char(c) if (held.is_empty() || held == altgr) && !c.is_control() => Some(c),
 		_ => None,
 	}
 }

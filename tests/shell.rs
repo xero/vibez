@@ -3844,3 +3844,45 @@ fn paste_separators() {
 	ui.code(KeyCode::Enter);
 	assert!(lists.join("a b c.m3u8").exists());
 }
+
+#[test]
+fn typed_control() {
+	let (_, lists) = folders("typed_control", &[("ab", &[]), ("cd", &[])]);
+	let (mut ui, _) = browsing(
+		61,
+		9,
+		Settings {
+			library: config::Library {
+				path: None,
+				playlists: Some(lists.clone()),
+			},
+			..quiet()
+		},
+	);
+	let row = |text: &str| format!("│{text:59}│");
+	// A key that reports a control character as the character it types:
+	// bell, escape, tab, delete, and next line, which is a C1 control.
+	let controls = |ui: &mut Ui| {
+		for c in ['\u{7}', '\u{1b}', '\t', '\u{7f}', '\u{85}'] {
+			ui.key(c);
+		}
+	};
+
+	// The find takes none of them, so it holds the two letters alone and
+	// still shows the list `ab`.
+	ui.key('/');
+	ui.key('a');
+	controls(&mut ui);
+	ui.key('b');
+	assert_eq!(ui.rows()[1], row("find: ab  1 of 2"));
+	ui.code(KeyCode::Esc);
+	// A name takes none either, so the new list's file has exactly the two
+	// letters typed.
+	ui.key('n');
+	ui.key('x');
+	controls(&mut ui);
+	ui.key('y');
+	assert_eq!(ui.rows()[1], row("name: xy▏"));
+	ui.code(KeyCode::Enter);
+	assert!(lists.join("xy.m3u8").exists());
+}
