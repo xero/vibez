@@ -11,7 +11,7 @@ use std::{
 	io::BufReader,
 	path::{Path, PathBuf},
 	sync::{
-		Arc, Mutex, Weak,
+		Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak,
 		atomic::{AtomicBool, AtomicUsize, Ordering},
 		mpsc::{self, Receiver, RecvTimeoutError, Sender},
 	},
@@ -254,6 +254,7 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 			heard: None,
 			stuck: Duration::ZERO,
 			inside: Arc::default(),
+			outs: vec![],
 			told: vec![],
 		};
 		audio.turn(audio.volume);
@@ -335,14 +336,23 @@ fn drain(mut out: Pulled, rig: Option<Weak<Rig>>) {
 
 // The queue of one rodio player, as the output pulls it. It counts the pulls,
 // so the player can tell an output that asks for no audio from a source that
-// is slow to give it.
+// is slow to give it. The audio thread shares the queue, so it can free one
+// that the output holds and doesn't pull.
 struct Pulled {
-	out: SourcesQueueOutput,
+	out: Arc<Mutex<SourcesQueueOutput>>,
 	/// One more when a pull returns.
 	pulls: Arc<AtomicUsize>,
 	/// The pulls that have not returned, of this rodio player and of every
 	/// other one on the output.
 	inside: Arc<AtomicUsize>,
+}
+
+impl Pulled {
+	// A pull that panicked poisoned the lock. The queue under it can still
+	// be pulled and dropped.
+	fn out(&self) -> MutexGuard<'_, SourcesQueueOutput> {
+		self.out.lock().unwrap_or_else(PoisonError::into_inner)
+	}
 }
 
 impl Iterator for Pulled {
@@ -359,35 +369,35 @@ impl Iterator for Pulled {
 		}
 		self.inside.fetch_add(1, Ordering::Relaxed);
 		let _inside = Inside(&self.inside);
-		let sample = self.out.next();
+		let sample = self.out().next();
 		self.pulls.fetch_add(1, Ordering::Relaxed);
 		sample
 	}
 
 	fn size_hint(&self) -> (usize, Option<usize>) {
-		self.out.size_hint()
+		self.out().size_hint()
 	}
 }
 
 impl Source for Pulled {
 	fn current_span_len(&self) -> Option<usize> {
-		self.out.current_span_len()
+		self.out().current_span_len()
 	}
 
 	fn channels(&self) -> ChannelCount {
-		self.out.channels()
+		self.out().channels()
 	}
 
 	fn sample_rate(&self) -> SampleRate {
-		self.out.sample_rate()
+		self.out().sample_rate()
 	}
 
 	fn total_duration(&self) -> Option<Duration> {
-		self.out.total_duration()
+		self.out().total_duration()
 	}
 
 	fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
-		self.out.try_seek(pos)
+		self.out().try_seek(pos)
 	}
 }
 
@@ -458,6 +468,8 @@ struct Audio<F> {
 	/// How many of the output's pulls have not returned, over every rodio
 	/// player it still pulls.
 	inside: Arc<AtomicUsize>,
+	/// The queues of the earlier plays that the output may still hold.
+	outs: Vec<Weak<Mutex<SourcesQueueOutput>>>,
 	/// The device errors sent in the last `REPEAT`, and when each went out.
 	told: Vec<(String, Instant)>,
 }
@@ -679,11 +691,35 @@ impl<F: Fn(Event)> Audio<F> {
 		}
 	}
 
+	/// Frees the queue of each earlier play, with its track's source and the
+	/// file that source holds open. An output drops a queue only when a pull
+	/// finds it ended, so an output that pulls nothing would keep them all.
+	/// The empty queue left in its place ends at the output's next pull. A
+	/// pull that is inside a queue holds its lock, and the audio thread
+	/// waits on no pull, so that queue stays until the next play.
+	fn free(&mut self) {
+		self.outs.retain(|out| {
+			let Some(out) = out.upgrade() else {
+				return false;
+			};
+			let mut out = match out.try_lock() {
+				Ok(out) => out,
+				Err(TryLockError::Poisoned(e)) => e.into_inner(),
+				Err(TryLockError::WouldBlock) => return true,
+			};
+			*out = rodio::queue::queue(false).1;
+			false
+		});
+	}
+
 	/// Plays `source` on a new rodio player as the current track from `at`,
 	/// paused when the player is. The player before it is dropped, which
-	/// ends its sound.
+	/// ends its sound, and the queues of the earlier plays are freed.
 	fn play(&mut self, source: Decoder<BufReader<File>>, at: Duration) {
+		self.free();
 		let (rodio, out) = rodio::Player::new();
+		let out = Arc::new(Mutex::new(out));
+		self.outs.push(Arc::downgrade(&out));
 		rodio.set_volume(f32::from(self.volume) / 100.0);
 		if self.state == State::Paused {
 			rodio.pause();
