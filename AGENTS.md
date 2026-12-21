@@ -114,8 +114,8 @@ it first.
   `Command` enum, and gets an `Event` enum back. Both are plain data.
   Only `player` imports the audio crates.
 - **Audio crate:** `rodio`, with its default decoders. Only `player`
-  imports it or a crate under it. A comment in any file may name one,
-  because the fence script skips comments.
+  imports it or a crate under it. A `//` comment in any file may name
+  one, because the fence script cuts `//` comments and no other kind.
 - **Tag crate:** `lofty`. Only `model` imports it.
 - **Signal crate:** `signal-hook`, a direct dependency on Unix targets
   only, at the version crossterm already uses. Only `term.rs` imports
@@ -129,8 +129,9 @@ it first.
   the `Action` enum, and only `app` applies actions.
 - **Keymap type:** the default keymap has the type a config file fills
   later. Keys stay hardcoded for now.
-- **Arrow keys:** a key that moves or picks a direction with `h`, `j`,
-  `k`, or `l` has an arrow key bound to the same action.
+- **Arrow keys:** every row keyed by `h`, `j`, `k`, or `l` has its arrow
+  key bound to the same action, and every row keyed by `J` or `K` has
+  Shift+Down or Shift+Up bound to the same action, whatever the action.
 - **Lists wrap:** a cursor that steps through rows wraps from the last
   row to the first and back.
 - **Import fences:** the fence rules are in `docs/ARCHITECTURE.md`.
@@ -142,7 +143,8 @@ it first.
   color type and crossterm's key types; `app` uses only the terminal
   handle and crossterm's event types and draws nothing; `term.rs` uses
   both freely.
-- **Config:** one TOML file. A missing file means defaults. An invalid
+- **Config:** one TOML file. A missing file means defaults, except the file `--config` names, which must
+  exist. An invalid
   file or an unknown key exits with an error before the terminal is
   touched. `main` loads the config before it starts the TUI or a CLI
   command.
