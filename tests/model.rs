@@ -467,6 +467,7 @@ fn pipe(path: &Path) {
 // pipe that nothing writes to never returns, so a read that opens one fails
 // the test here in place of hanging it.
 #[cfg(unix)]
+#[track_caller]
 fn within<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> T {
 	let (answer, waits) = std::sync::mpsc::channel();
 	std::thread::spawn(move || answer.send(read()));
@@ -504,6 +505,36 @@ fn path_not_file() {
 	// A folder's search skips them, so the folder that holds the pipes still
 	// gives its one audio file.
 	assert_eq!(model::queue(&[dir], None).unwrap(), [file]);
+}
+
+#[cfg(unix)]
+#[test]
+fn tags_not_file() {
+	// A playlist written by hand can still hold a pipe. Neither tag read
+	// opens it, so each returns at once with what it gives for a folder: the
+	// row shows the file's name and is missing, and the full tags are
+	// read-only with no file.
+	let dir = tmp("tags_not_file");
+	let path = dir.join("pipe.mp3");
+	pipe(&path);
+	let (row, full) = (path.clone(), path.clone());
+	let track = within(move || Track::read(&row));
+	let sheet = within(move || Tags::read(&full));
+	assert!(track.missing);
+	assert_eq!(track.title, "pipe.mp3");
+	assert_eq!(sheet.locked.as_deref(), Some(tags::NO_FILE));
+	// Past the path and the name, a folder's reads give the same.
+	let folder = Track {
+		path: path.clone(),
+		title: "pipe.mp3".into(),
+		..Track::read(&dir)
+	};
+	assert_eq!(track, folder);
+	let folder = Tags {
+		path,
+		..Tags::read(&dir)
+	};
+	assert_eq!(sheet, folder);
 }
 
 // ID3v2.4.0-structure §6.2, Synchsafe integers. Seven bits to a byte.

@@ -638,12 +638,17 @@ enum Source {
 
 impl Source {
 	// The error is the reason nothing of the file can be shown. As in `open`,
-	// the file's content picks the format and its extension breaks a tie.
+	// the file's content picks the format and its extension breaks a tie. And
+	// as there, only a file is opened, because an open of a named pipe waits
+	// for something to write to it.
 	fn read(path: &Path) -> Result<Self, &'static str> {
 		let reason = || match path.is_file() {
 			true => UNREADABLE,
 			false => NO_FILE,
 		};
+		if !path.is_file() {
+			return Err(NO_FILE);
+		}
 		let probe = Probe::open(path).map_err(|_| reason())?;
 		let probe = probe.guess_file_type().map_err(|_| reason())?;
 		if probe.file_type() != Some(FileType::Mpeg) {

@@ -42,13 +42,18 @@ pub struct Track {
 	pub title: String,
 	pub album: Option<String>,
 	pub length: Duration,
-	/// No file is at the path. A folder there is no file.
+	/// No file is at the path. A folder there is no file, and neither is a
+	/// named pipe or a device.
 	pub missing: bool,
 }
 
 // The file's content picks the format, and its extension only breaks a tie,
-// because a file named on the command line can have any extension.
+// because a file named on the command line can have any extension. Only a
+// file is opened. A playlist written by hand can hold a named pipe, and an
+// open of one waits for something to write to it, which would stop the tag
+// worker for good.
 fn open(path: &Path) -> Result<TaggedFile> {
+	ensure!(path.is_file(), "{}: not a file", path.display());
 	Ok(Probe::open(path)?.guess_file_type()?.read()?)
 }
 
