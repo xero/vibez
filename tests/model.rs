@@ -148,8 +148,9 @@ fn search_rules() {
 	// before `9`, uppercase before lowercase, and a folder's contents sit at
 	// the folder's name's place. So `a/1.mp3` comes before `a b.mp3`, where a
 	// sort of each whole path as text would put the space first.
-	// Only Unix adds the link, so elsewhere the `mut` is unused.
-	#[cfg_attr(not(unix), allow(unused_mut))]
+	// Only Unix adds the link, so elsewhere the `mut` is unused and the
+	// `vec!` could be an array.
+	#[cfg_attr(not(unix), allow(unused_mut, clippy::useless_vec))]
 	let mut found = vec![
 		"._track.mp3",
 		".hidden/in.mp3",
