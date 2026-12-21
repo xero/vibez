@@ -718,3 +718,30 @@ fn route_slow_start() {
 	rig.slow(false);
 	past(&events, Duration::ZERO);
 }
+
+#[cfg(unix)]
+#[test]
+fn play_not_file() {
+	let dir = common::tmp("play_not_file");
+	// A named pipe with no writer. An open of it for reading never returns.
+	let pipe = dir.join("pipe.mp3");
+	let made = std::process::Command::new("mkfifo")
+		.arg(&pipe)
+		.status()
+		.unwrap();
+	assert!(made.success());
+	let queue = vec![pipe, wav(dir.join("a.wav"), 300)];
+	let (player, events) = silent();
+	player.send(Command::Load(queue)).unwrap();
+	wait(&events, |e| (*e == Event::Track(0)).then_some(()));
+
+	// Play skips the pipe as it skips a file it can't open, and lands on the
+	// next track. The error comes after that track's start, and its text
+	// starts with the pipe's name. A player that waited on the pipe would
+	// send nothing, and the wait for its event would run out.
+	player.send(Command::Play).unwrap();
+	assert_eq!(next(&events), Event::Track(1));
+	assert_eq!(next(&events), Event::State(State::Playing));
+	assert_eq!(next(&events), Event::Position(Duration::ZERO));
+	assert!(matches!(next(&events), Event::Error(e) if e.starts_with("pipe.mp3")));
+}
