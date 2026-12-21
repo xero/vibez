@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # The playlist check of docs/ARCHITECTURE.md, Around the code. Run it by hand
 # as `bash scripts/playlist_check.sh BINARY [MUSIC]`. BINARY is the vibez to
-# test, and MUSIC is the music folder, which defaults to `~/Music`. The script
-# makes playlists of MUSIC with the vibez flags, and it compares what vibez
-# prints and writes with lists it works out itself with find and sort. Every
-# expected value comes from docs/ARCHITECTURE.md, Player boundary and
-# Playlists, and none comes from vibez. It only reads MUSIC, and its playlists
-# go to a temp folder that a failing run keeps. MUSIC has to stay as it is
-# while the script runs. It exits with 0 when every check passes, 1 when one
-# fails, and 2 when it refuses to run or finds that MUSIC changed.
+# test, and MUSIC is the music folder. A MUSIC that is left out is `~/Music`,
+# and an empty one is refused. The script makes playlists of MUSIC with the
+# vibez flags, and it compares what vibez prints and writes with lists it
+# works out itself with find and sort. No expected value comes from vibez.
+# Each comes from docs/ARCHITECTURE.md, Player boundary and Playlists, and one
+# of them is a reading of it. The doc says a folder gives the audio files
+# under it, and the script takes a folder with none to give an empty playlist
+# and status 0. A folder that can't be read is left out of the lists, as the
+# doc says a folder search leaves it out. The script only reads MUSIC, and its
+# playlists go to a temp folder that a failing run keeps. MUSIC has to stay as
+# it is while the script runs. It exits with 0 when every check passes, 1 when
+# one fails, and 2 when it refuses to run or finds that MUSIC changed.
 set -u
 
 # The doc's order is byte order, and its extension match folds ASCII letters
