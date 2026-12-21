@@ -2822,6 +2822,51 @@ fn no_duplicate_row() {
 }
 
 #[test]
+fn bad_paths_shell() {
+	let (music, lists) = folders("bad_paths_shell", &[]);
+	let [a, b] = ["a.mp3", "b.mp3"].map(|name| music.join(name));
+	fs::write(&a, "").unwrap();
+	fs::write(&b, "").unwrap();
+	let line = |path: &Path| format!("{}\n", path.display());
+	let file = |name: &str| fs::read_to_string(lists.join(format!("{name}.m3u8"))).ok();
+	let (mut ui, _) = browsing(
+		31,
+		9,
+		Settings {
+			library: config::Library {
+				path: Some(music.clone()),
+				playlists: Some(lists.clone()),
+			},
+			..quiet()
+		},
+	);
+	// The test holds the far end of the tag worker's channel, and reads the
+	// paths `app` sent it. The cache holds the tags of `a` and none for `b`.
+	let (worker, asked) = mpsc::channel();
+	ui.app.tag(worker);
+	let asked = || asked.try_iter().collect::<Vec<PathBuf>>();
+	tags(&mut ui, &a, "jane doe", "converge");
+
+	// A list named on the pick page starts with the track. The worker is
+	// asked for a track of the new list that the cache lacks, and for none
+	// that it holds.
+	ui.code(KeyCode::Enter);
+	ui.key('a');
+	ui.key('n');
+	ui.key('x');
+	ui.code(KeyCode::Enter);
+	assert_eq!(file("x"), Some(line(&a)));
+	assert!(asked().is_empty());
+	ui.key('j');
+	ui.key('a');
+	ui.key('n');
+	ui.key('y');
+	ui.code(KeyCode::Enter);
+	assert_eq!(file("y"), Some(line(&b)));
+	assert_eq!(asked(), [b]);
+}
+
+#[test]
 fn tag_screen() {
 	let (music, lists) = folders("tag_screen", &[("mix", &["a.mp3", "b.mp3"])]);
 	let [a, b] = ["a.mp3", "b.mp3"].map(|name| music.join(name));
