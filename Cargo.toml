@@ -3,8 +3,10 @@ name = "vibez"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89.0"
+description = "a command line mp3 player"
 license = "MIT"
 authors = ["xero harrison (https://x-e.ro)"]
+repository = "https://github.com/xero/vibez"
 
 [dependencies]
 anyhow = "1.0.105"
