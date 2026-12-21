@@ -123,6 +123,64 @@ fn search() {
 	}
 }
 
+#[test]
+fn search_rules() {
+	let dir = tmp("search_rules");
+	let music = dir.join("music");
+	for file in [
+		"music/.mp3",
+		"music/._track.mp3",
+		"music/.hidden/in.mp3",
+		"music/10 x.mp3",
+		"music/9 x.mp3",
+		"music/B.mp3",
+		"music/a/1.mp3",
+		"music/a b.mp3",
+		"far/real.mp3",
+	] {
+		let file = dir.join(file);
+		fs::create_dir_all(file.parent().unwrap()).unwrap();
+		fs::write(file, "").unwrap();
+	}
+	// A name that starts with a period and has no other period has no
+	// extension, so `.mp3` isn't taken. Hidden files and folders are searched
+	// like any other. The paths sort name by name in byte order: `10` comes
+	// before `9`, uppercase before lowercase, and a folder's contents sit at
+	// the folder's name's place. So `a/1.mp3` comes before `a b.mp3`, where a
+	// sort of each whole path as text would put the space first.
+	// Only Unix adds the link, so elsewhere the `mut` is unused.
+	#[cfg_attr(not(unix), allow(unused_mut))]
+	let mut found = vec![
+		"._track.mp3",
+		".hidden/in.mp3",
+		"10 x.mp3",
+		"9 x.mp3",
+		"B.mp3",
+		"a/1.mp3",
+		"a b.mp3",
+	];
+	// A link to a file is taken under the link's own name. A link to a folder
+	// below the one searched isn't followed, so nothing under it is listed.
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::symlink;
+		symlink(dir.join("far"), music.join("z far")).unwrap();
+		symlink(dir.join("far/real.mp3"), music.join("z link.mp3")).unwrap();
+		found.push("z link.mp3");
+	}
+	let under = |root: &Path| found.iter().map(|name| root.join(name)).collect::<Vec<_>>();
+	assert_eq!(model::search(&music).unwrap(), under(&music));
+
+	// A folder given as the PATH is followed even when it is a link, and the
+	// link's name stays in each path.
+	#[cfg(unix)]
+	{
+		let door = dir.join("door");
+		std::os::unix::fs::symlink(&music, &door).unwrap();
+		assert_eq!(model::search(&door).unwrap(), under(&door));
+	}
+}
+
 /// Every file under `dir` with its bytes, sorted, so two calls show whether
 /// anything was written between them.
 fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
