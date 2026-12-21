@@ -114,9 +114,9 @@ pub enum Output {
 	/// the position and the end of a track come when they would with sound.
 	Silent,
 	/// `Silent` with the switches of a `Rig`, so a test can stall the output,
-	/// raise a device's error, or slow a track's source with no device. The
-	/// player takes it for a device, and gives it up for a plain `Silent` as
-	/// it does a real one.
+	/// raise a device's error, slow a track's source, or make a pull panic
+	/// with no device. The player takes it for a device, and gives it up for
+	/// a plain `Silent` as it does a real one.
 	Rigged(Rig),
 }
 
@@ -126,6 +126,7 @@ pub enum Output {
 pub struct Rig {
 	stalled: Arc<AtomicBool>,
 	slowed: Arc<AtomicBool>,
+	broken: Arc<AtomicBool>,
 	/// What the audio crate would call with a device's error. The audio
 	/// thread sets it when the output opens.
 	report: Arc<Mutex<Option<Report>>>,
@@ -144,6 +145,12 @@ impl Rig {
 	/// does on a read of a file that hangs. The output itself runs on.
 	pub fn slow(&self, on: bool) {
 		self.slowed.store(on, Ordering::Relaxed);
+	}
+
+	/// Makes the output's next pull of a track's source panic, once. The
+	/// thread that pulls dies with it, so the output pulls nothing after.
+	pub fn panic(&self) {
+		self.broken.store(true, Ordering::Relaxed);
 	}
 
 	/// Raises the error a sound device reports for `fault`. It takes the
@@ -342,10 +349,18 @@ impl Iterator for Pulled {
 	type Item = Sample;
 
 	fn next(&mut self) -> Option<Sample> {
+		// A pull that panics never returns. The count drops with this all
+		// the same, so the output isn't taken to wait on a pull for good.
+		struct Inside<'a>(&'a AtomicUsize);
+		impl Drop for Inside<'_> {
+			fn drop(&mut self) {
+				self.0.fetch_sub(1, Ordering::Relaxed);
+			}
+		}
 		self.inside.fetch_add(1, Ordering::Relaxed);
+		let _inside = Inside(&self.inside);
 		let sample = self.out.next();
 		self.pulls.fetch_add(1, Ordering::Relaxed);
-		self.inside.fetch_sub(1, Ordering::Relaxed);
 		sample
 	}
 
@@ -378,10 +393,17 @@ impl Source for Pulled {
 
 // A track's source on a rigged output. While the rig's slow switch is on, a
 // pull of it waits and doesn't return, as a pull waits on a read of a file
-// that hangs. The wait ends when the audio thread drops the rig.
+// that hangs. The wait ends when the audio thread drops the rig. A pull of it
+// panics when the rig says so.
 fn slow(source: Decoder<BufReader<File>>, rig: Weak<Rig>) -> impl Source + Send + 'static {
 	const CHECK: Duration = Duration::from_millis(10);
 	source.periodic_access(CHECK, move |_| {
+		if rig
+			.upgrade()
+			.is_some_and(|rig| rig.broken.swap(false, Ordering::Relaxed))
+		{
+			panic!("the rig broke this pull");
+		}
 		while rig
 			.upgrade()
 			.is_some_and(|rig| rig.slowed.load(Ordering::Relaxed))

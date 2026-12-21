@@ -559,3 +559,31 @@ fn slow_source() {
 	rig.slow(false);
 	past(&events, held);
 }
+
+#[test]
+fn pull_panic() {
+	let dir = common::tmp("pull_panic");
+	let (rig, player, events) = rigged();
+	let queue = vec![wav(dir.join("a.wav"), 12_000)];
+	player.send(Command::Load(queue)).unwrap();
+	player.send(Command::Play).unwrap();
+	wait(&events, |e| {
+		(*e == Event::State(State::Playing)).then_some(())
+	});
+	past(&events, Duration::ZERO);
+
+	// A pull panics inside the track's source and never returns, and the
+	// output pulls nothing after it. A pull that still counted as inside
+	// the source would pass for a slow read, which stalls nothing. So the
+	// player gives the device up: the no-device event, and then the error
+	// that says why.
+	rig.panic();
+	let gave_up = (0..PATIENCE).any(|_| match next(&events) {
+		Event::Position(_) => false,
+		Event::NoDevice => true,
+		other => panic!("{other:?}"),
+	});
+	assert!(gave_up, "a pull that panicked still counts as inside");
+	let error = "sound device: stalled, playing silent";
+	assert_eq!(next(&events), Event::Error(error.into()));
+}
