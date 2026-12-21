@@ -1,7 +1,17 @@
 # vibez
 
+```
+ _____      ___ _________  _____      _______
+_\    |____:_   \    __  \/   _//___ \\___   \_
+\     |     /   |    !   /   _)    //    _____/
+ \    :    /    |    |   \   |     |     |    |
+  \       /:    |__  :    \  :     |     :    |
+   \  __// |    /  \      /_       :       ___:
+    \//     \\_/    \____// \\_____X0____//
+```
+
 > [!NOTE]
-> A terminal mp3 player written in Rust for macOS, Linux, and Windows. This page says what vibez is, how to start it, and how it is licensed.
+> A cross-platform command line mp3 player written in Rust
 
 ---
 
