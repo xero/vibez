@@ -1024,7 +1024,9 @@ fn border_and_padding() {
 
 #[test]
 fn config() {
-	let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("config");
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("config");
 	fs::create_dir_all(&dir).unwrap();
 
 	// With no file, every key takes its default.
@@ -1436,7 +1438,9 @@ fn playback_keys() {
 
 #[test]
 fn media_config() {
-	let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("media_config");
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("media_config");
 	fs::create_dir_all(&dir).unwrap();
 	let glyphs = |s: &config::Symbols| {
 		[
@@ -1522,7 +1526,11 @@ silent = "j"
 /// folder. Each playlist is written with the paths of its tracks in the
 /// music folder. The playlist folder exists only once a playlist does.
 fn folders(test: &str, playlists: &[(&str, &[&str])]) -> (PathBuf, PathBuf) {
-	let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+	// The path takes the form vibez writes one in, and that form folds a
+	// `//` in the target folder's path.
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join(test);
 	let _ = fs::remove_dir_all(&dir);
 	let (music, lists) = (dir.join("music"), dir.join("lists"));
 	fs::create_dir_all(&music).unwrap();

@@ -8,16 +8,21 @@
 
 use std::{
 	fs,
-	path::{Path, PathBuf},
+	path::{self, Path, PathBuf},
 };
 
 /// One second of quiet mp3 audio with no tag. `tests/fixtures/NOTICE.txt`
 /// says where it came from.
 pub const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/quiet.mp3");
 
-/// An empty folder of one test's own.
+/// An empty folder of one test's own. Its path goes through
+/// `path::absolute`, the call vibez makes before it writes a path. That call
+/// folds a `//`, and the target folder's path can hold one, so without it a
+/// path a test expects as text would differ from the one vibez wrote.
 pub fn tmp(name: &str) -> PathBuf {
-	let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+	let dir = path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join(name);
 	let _ = fs::remove_dir_all(&dir);
 	fs::create_dir_all(&dir).unwrap();
 	dir

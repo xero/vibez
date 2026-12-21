@@ -49,7 +49,9 @@ fn fails(cmd: &mut Command, file: &Path, needles: &[&str]) {
 
 #[test]
 fn config_errors_and_path() {
-	let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli");
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("cli");
 	let _ = fs::remove_dir_all(&dir);
 	// Each fault sits on line 2.
 	let broken = "[pane]\npadding = \n";
@@ -159,7 +161,9 @@ Licensed MIT . MMXXVI . xero harrison . https://x-e.ro
 
 #[test]
 fn paths() {
-	let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("paths");
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("paths");
 	let _ = fs::remove_dir_all(&dir);
 
 	// The synopsis holds the path the binary was run by and the operand,
@@ -193,7 +197,11 @@ fn paths() {
 
 #[test]
 fn playlist_flags() {
-	let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("playlist_flags");
+	// The path takes the form vibez writes one in, and that form folds a
+	// `//` in the target folder's path.
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("playlist_flags");
 	let _ = fs::remove_dir_all(&dir);
 	// Every run but one names this playlist folder in its settings. Nothing
 	// has made the folder yet.
@@ -353,7 +361,11 @@ fn playlist_flags() {
 
 #[test]
 fn locked_list() {
-	let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("locked_list");
+	// The path takes the form vibez writes one in, and that form folds a
+	// `//` in the target folder's path.
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("locked_list");
 	let _ = fs::remove_dir_all(&dir);
 	let (lists, library) = (dir.join("lists"), dir.join("library"));
 	// The playlist holds one relative entry. Its file is under the library
