@@ -19,7 +19,7 @@ _\    |____:_   \    __  \/   _//___ \\___   \_
 
 vibez plays mp3s in a terminal. It splits the screen into panes the way tmux does, and you drive it with modes the way you drive vim. Each pane shows one of five screens: now playing, track metadata, playlist browser, visualizer, and album art. Any pane can show any screen.
 
-vibez is built in slices, and the first three exist. The panes, the modes, the alert, the border animation, and the settings file all work. The now-playing screen plays your files. The playlist browser lists your library and your playlists, plays a track from them, and changes the playlists. The other three screens are placeholders that show their names.
+vibez is built in slices, and the first four exist. The panes, the modes, the alert, the border animation, and the settings file all work. The now-playing screen plays your files. The playlist browser lists your library and your playlists, plays a track from them, and changes the playlists. The track metadata screen shows the tags of the current track, and it edits and saves them. The other two screens are placeholders that show their names.
 
 The design and the order of the slices are in [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
 
@@ -47,7 +47,9 @@ The playback keys belong to the now-playing screen, so they work in normal mode 
 | `+`, `=` | raise the volume by 5 percent |
 | `-` | lower the volume by 5 percent |
 
-The playlist browser has keys of its own, and they work in normal mode while its pane has the focus. `j` and `k` move, `Enter` opens a list or plays a track, and `/` starts a find. [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md#playlists) describes the browser.
+The playlist browser has keys of its own, and they work in normal mode while its pane has the focus. `j`, `k`, `Up`, and `Down` move, `Enter` opens a list or plays a track, and `/` starts a find. [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md#playlists) describes the browser.
+
+The track metadata screen has keys of its own, and they work in normal mode while its pane has the focus. `j`, `k`, `Up`, and `Down` move the cursor, `Enter` opens the field under it, `w` saves, and `u` drops every unsaved edit. [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md#tag-screen) describes the screen.
 
 Every command that isn't a screen's own starts with the leader, `ctrl-w`. Press it, then one of these keys:
 
