@@ -142,16 +142,19 @@ pub fn key(state: &mut State, _shared: &Shared, key: KeyEvent) -> Vec<Action> {
 		// Esc drops what was typed, and an edit accepted before it stays.
 		KeyCode::Esc => {}
 		KeyCode::Enter => {
+			let (field, text) = (*field, input.text().to_owned());
+			// A value typed back to what the file holds is no edit. It is
+			// never checked, so a file's own value closes its field even
+			// when the field would refuse it as a new one.
+			let held = state.held.as_ref().map(|tags| &tags.field(field).text);
+			let edit = held != Some(&text);
 			// A value the field can't hold stays open, so it can be fixed
 			// and tried again.
-			if let Err(why) = field.check(input.text()) {
+			if edit && let Err(why) = field.check(&text) {
 				return vec![Action::Alert(format!("{why:#}"))];
 			}
-			let (field, text) = (*field, input.text().to_owned());
 			state.edits.retain(|(edited, _)| *edited != field);
-			// A value typed back to what the file holds is no edit.
-			let held = state.held.as_ref().map(|tags| &tags.field(field).text);
-			if held != Some(&text) {
+			if edit {
 				state.edits.push((field, text));
 			}
 		}

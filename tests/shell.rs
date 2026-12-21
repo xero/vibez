@@ -3579,3 +3579,71 @@ fn narrow_tag_pane() {
 	ui.resize(27, 16);
 	assert_eq!(ui.rows()[5], "│┃ album arti…  converge …│");
 }
+
+#[test]
+fn held_bad_value() {
+	let (music, _) = folders("held_bad_value", &[]);
+	let a = music.join("a.mp3");
+	let mut ui = Ui::new(
+		61,
+		19,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			..quiet()
+		},
+	);
+	ui.leader('n');
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![a.clone()]);
+	ui.app
+		.update(Event::Player(player::Event::Track(0)), ui.now);
+	// The file's own track is no number. A side of a record is numbered so.
+	let mut sheet = Tags {
+		path: a,
+		..Tags::default()
+	};
+	sheet.fields[Field::Track as usize].text = "A1".into();
+	ui.app.update(Event::Sheet(Box::new(sheet)), ui.now);
+	for _ in 0..4 {
+		ui.key('j');
+	}
+	let row = |text: &str| format!("│{text:59}│");
+	let plain = ui.rows();
+	assert_eq!(plain[6], row("┃ track         A1"));
+
+	// Enter on the open field with the value the file holds is no edit. The
+	// value isn't checked, so the field closes with no alert and no marker.
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[6], row("┃ track         A1▏"));
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows(), plain);
+
+	// A value that differs is still checked, and a bad one stays open.
+	ui.code(KeyCode::Enter);
+	ui.key('x');
+	ui.code(KeyCode::Enter);
+	assert!(ui.rows()[17].contains(&format!("│ track: {NUMBER} │")));
+	assert_eq!(ui.rows()[6], row("┃ track         A1x▏"));
+	ui.wait(3000);
+	// With the `x` gone it is the file's value again, and the field closes.
+	ui.code(KeyCode::Backspace);
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows(), plain);
+
+	// The file's value typed back over an unsaved edit takes the edit away.
+	ui.code(KeyCode::Enter);
+	ui.code(KeyCode::Backspace);
+	ui.code(KeyCode::Backspace);
+	ui.key('7');
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[6], row("┃ track         7 *"));
+	ui.code(KeyCode::Enter);
+	ui.code(KeyCode::Backspace);
+	ui.key('A');
+	ui.key('1');
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows(), plain);
+}
