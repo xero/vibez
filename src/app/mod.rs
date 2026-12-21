@@ -674,12 +674,23 @@ impl App {
 				// the worker's answers do, so now playing, the file's row in
 				// the browser, and the tag screen show them with no wait. The
 				// full tags are read only for the current track. The focused
-				// pane asked for the save, so it is the one told.
+				// pane asked for the save, so it is the one told. The worker can
+				// still hold an answer it read before the save, and that answer
+				// would put the old tags back. So the worker gets the path again
+				// on each channel that took the new tags, and its fresh answer
+				// follows the late one. The full-tag channel comes first, as it
+				// does when a track becomes current.
 				Ok(()) => {
 					self.update(Event::Tags(Track::read(&path)), now);
 					let current = self.shared.track.as_ref();
 					if current.is_some_and(|track| track.path == path) {
 						self.update(Event::Sheet(Tags::read(&path).into()), now);
+						if let Some(full) = &self.full {
+							let _ = full.send(path.clone());
+						}
+					}
+					if let Some(worker) = &self.worker {
+						let _ = worker.send(path.clone());
 					}
 					if let Some(view) = self.shell.panes.focused_mut() {
 						view.saved();

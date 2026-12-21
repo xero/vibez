@@ -3647,3 +3647,108 @@ fn held_bad_value() {
 	ui.code(KeyCode::Enter);
 	assert_eq!(ui.rows(), plain);
 }
+
+#[test]
+fn stale_tag_answer() {
+	let (music, _) = folders("stale_tag_answer", &[]);
+	let [a, b] = ["a.mp3", "b.mp3"].map(|name| music.join(name));
+	// `a` is a real mp3 with an ID3v2.4 tag built here byte by byte, and `b`
+	// is the audio alone.
+	let audio = fs::read(concat!(
+		env!("CARGO_MANIFEST_DIR"),
+		"/tests/fixtures/quiet.mp3"
+	))
+	.unwrap();
+	let frames = [
+		text_frame("TIT2", "jane doe"),
+		text_frame("TPE1", "converge"),
+	]
+	.concat();
+	assert!(frames.len() < 128);
+	let header = [b"ID3\x04\x00\x00\x00\x00\x00", &[frames.len() as u8][..]].concat();
+	fs::write(&a, [&header[..], &frames, &audio].concat()).unwrap();
+	fs::write(&b, &audio).unwrap();
+
+	let mut ui = Ui::new(
+		61,
+		19,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			..quiet()
+		},
+	);
+	ui.leader('n');
+	// The test holds the far ends of the tag worker's two channels. It reads
+	// what `app` sent, and it answers as the worker does, with a read of the
+	// file as it is when the answer is made.
+	let (worker, asked) = mpsc::channel();
+	ui.app.tag(worker);
+	let (worker, wanted) = mpsc::channel();
+	ui.app.sheet(worker);
+	let asked = || asked.try_iter().collect::<Vec<PathBuf>>();
+	let wanted = || wanted.try_iter().collect::<Vec<PathBuf>>();
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![a.clone(), b.clone()]);
+	let hear = |ui: &mut Ui, event| {
+		ui.app.update(event, ui.now);
+		ui.draw();
+	};
+	let row = |text: &str| format!("│{text:59}│");
+	hear(&mut ui, Event::Player(player::Event::Track(0)));
+	assert_eq!((wanted(), asked()), (vec![a.clone()], vec![a.clone()]));
+	// The worker's two answers for `a`, read before any save.
+	let (track, sheet) = (Track::read(&a), Tags::read(&a));
+	hear(&mut ui, Event::Tags(track.clone()));
+	hear(&mut ui, Event::Sheet(Box::new(sheet.clone())));
+	assert_eq!(ui.rows()[2], row("┃ title         jane doe"));
+	let retitle = |ui: &mut Ui, end: char| {
+		ui.code(KeyCode::Enter);
+		ui.key(end);
+		ui.code(KeyCode::Enter);
+	};
+
+	// A save that fails sends the worker nothing. Here the file is away while
+	// `w` is pressed.
+	retitle(&mut ui, '2');
+	let away = music.join("away.mp3");
+	fs::rename(&a, &away).unwrap();
+	ui.key('w');
+	assert!(ui.rows()[17].contains(&format!("│ {NO_FILE}: a.mp3 │")));
+	fs::rename(&away, &a).unwrap();
+	assert_eq!((wanted(), asked()), (vec![], vec![]));
+	ui.wait(3000);
+
+	// A save that works sends the file's path on both channels, because `a`
+	// is the current track.
+	ui.key('w');
+	assert_eq!(text_of(&a, "TIT2").as_deref(), Some("jane doe2"));
+	let (full, paths) = (wanted(), asked());
+	assert_eq!((&full, &paths), (&vec![a.clone()], &vec![a.clone()]));
+	// The two answers read before the save arrive after it. The worker then
+	// answers each path it was sent, so the screens end on the saved values.
+	hear(&mut ui, Event::Tags(track));
+	hear(&mut ui, Event::Sheet(Box::new(sheet)));
+	for path in &paths {
+		hear(&mut ui, Event::Tags(Track::read(path)));
+	}
+	for path in &full {
+		hear(&mut ui, Event::Sheet(Box::new(Tags::read(path))));
+	}
+	assert_eq!(ui.rows()[2], row("┃ title         jane doe2"));
+	ui.leader('p');
+	assert_eq!(ui.rows()[1], row("converge jane doe2"));
+	ui.leader('n');
+
+	// The pane stays on `a` while it has an unsaved edit. Saved once `b` is
+	// current, the path goes on the first channel alone, because the full
+	// tags are read for the current track only.
+	retitle(&mut ui, '3');
+	hear(&mut ui, Event::Player(player::Event::Track(1)));
+	assert_eq!((wanted(), asked()), (vec![b.clone()], vec![b]));
+	ui.key('w');
+	assert_eq!(text_of(&a, "TIT2").as_deref(), Some("jane doe23"));
+	assert_eq!((wanted(), asked()), (vec![], vec![a]));
+}
