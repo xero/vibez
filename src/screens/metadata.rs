@@ -19,7 +19,7 @@ use ratatui::{
 
 use super::{
 	input::Input,
-	playlists::{cut, file_name, width, window},
+	list::{cut, file_name, width, window},
 };
 use crate::{
 	app::{Action, Shared, Tag},

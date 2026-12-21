@@ -22,7 +22,10 @@ use ratatui::{
 	widgets::Widget,
 };
 
-use super::input::{self, Input};
+use super::{
+	input::{self, Input},
+	list::{cut, file_name, width, window},
+};
 use crate::{
 	app::{Action, Browse, Change, Edit, Shared},
 	config::Settings,
@@ -113,12 +116,6 @@ fn rows<'a>(kind: &Kind, shared: &'a Shared) -> Rows<'a> {
 		Kind::Pick(..) => Rows::Lists(playlists.collect()),
 		Kind::Tracks(list) => Rows::Tracks(tracks(shared, list.as_deref()).unwrap_or_default()),
 	}
-}
-
-pub(super) fn file_name(path: &Path) -> Cow<'_, str> {
-	path.file_name()
-		.unwrap_or(path.as_os_str())
-		.to_string_lossy()
 }
 
 // A track's title and artist. They are its tags once the worker has read
@@ -506,52 +503,6 @@ pub fn changed(state: &mut State, shared: &Shared, asked: bool) {
 	for page in iter::once(&mut state.top).chain(&mut state.over) {
 		page.settle(shared);
 	}
-}
-
-// Text is measured and cut in terminal cells, so a wide character counts as
-// the two cells it takes.
-pub(super) fn width(text: &str) -> usize {
-	Span::raw(text).width()
-}
-
-// A text too wide for `max` cells is cut, and ends in the ellipsis.
-pub(super) fn cut(text: &str, max: usize, cfg: &Settings) -> String {
-	if width(text) <= max {
-		return text.into();
-	}
-	let ellipsis = &cfg.symbols.ellipsis;
-	let mut room = max.saturating_sub(width(ellipsis));
-	let mut kept = String::new();
-	for c in text.chars() {
-		let cells = width(c.encode_utf8(&mut [0; 4]));
-		if cells > room {
-			break;
-		}
-		room -= cells;
-		kept.push(c);
-	}
-	kept + ellipsis
-}
-
-// Where the window starts, given where it started in the last frame. The
-// cursor moves freely inside the window, and the window moves only when the
-// cursor comes within `margin` rows of an edge. A margin wider than half the
-// window would have the two edges fight, so it is cut to that.
-pub(super) fn window(
-	offset: usize,
-	cursor: usize,
-	room: usize,
-	total: usize,
-	margin: usize,
-) -> usize {
-	if room == 0 || total <= room {
-		return 0;
-	}
-	let margin = margin.min((room - 1) / 2);
-	offset
-		.min(cursor.saturating_sub(margin))
-		.max((cursor + margin + 1).saturating_sub(room))
-		.min(total - room)
 }
 
 // The header line. The first of these that holds is drawn: a name being

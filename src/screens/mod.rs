@@ -8,6 +8,7 @@
 
 mod album_art;
 mod input;
+mod list;
 mod metadata;
 mod now_playing;
 mod playlists;
