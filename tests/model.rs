@@ -568,6 +568,33 @@ fn rename_second_link() {
 	assert_eq!(store.names().unwrap(), ["One", "two"]);
 }
 
+#[test]
+fn lend_unreadable() {
+	let dir = tmp("lend_unreadable");
+	let lists = dir.join("lists");
+	let store = Store::new(&lists);
+	let (there, gone) = (dir.join("there.mp3"), dir.join("gone.mp3"));
+	fs::write(&there, "").unwrap();
+
+	// A list that reads and isn't locked lends a track with no file, because
+	// a dead absolute path locks nothing.
+	store.create("mix", &[there.clone(), gone.clone()]).unwrap();
+	store.lends("mix", &gone).unwrap();
+
+	// A list that can't be read can't say it isn't locked, so it lends no
+	// track without a file. The reason is the read's own, which names the
+	// file. A list that is gone lends none either.
+	let mix = lists.join("mix.m3u8");
+	fs::write(&mix, b"caf\xe9.mp3\n").unwrap();
+	let error = format!("{:#}", store.lends("mix", &gone).unwrap_err());
+	assert!(error.contains(&mix.display().to_string()), "{error}");
+	assert!(store.lends("nope", &gone).is_err());
+
+	// A track whose file is there goes on, whatever its list.
+	store.lends("mix", &there).unwrap();
+	store.lends("nope", &there).unwrap();
+}
+
 // ID3v2.4.0-structure §6.2, Synchsafe integers. Seven bits to a byte.
 fn synchsafe(n: usize) -> [u8; 4] {
 	assert!(n < 1 << 28);
