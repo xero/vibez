@@ -31,12 +31,16 @@ pub fn typed(key: KeyEvent) -> Option<char> {
 
 /// A paste as one line of text. A line break at the start or the end is
 /// dropped, and each run of them inside becomes one space, so no pasted
-/// break is ever Enter. A tab becomes a space, and every other control
-/// character is dropped.
+/// break is ever Enter. Unicode's line separator and paragraph separator are
+/// line breaks too. A tab becomes a space, and every other control character
+/// is dropped.
 pub fn pasted(text: &str) -> String {
+	// U+2028 and U+2029 are the two separators. Neither is a control
+	// character, so the filter below would keep them.
+	const BREAKS: [char; 4] = ['\r', '\n', '\u{2028}', '\u{2029}'];
 	let other = |c: char| c.is_control() && !matches!(c, '\r' | '\n' | '\t');
 	let text = text.replace(other, "").replace('\t', " ");
-	let lines = text.split(['\r', '\n']).filter(|line| !line.is_empty());
+	let lines = text.split(BREAKS).filter(|line| !line.is_empty());
 	lines.collect::<Vec<_>>().join(" ")
 }
 

@@ -3815,3 +3815,32 @@ fn alert_named_like_field() {
 	let alert = format!("│ {NO_FILE}: title │");
 	assert!(ui.rows()[17].contains(&alert), "{}", ui.rows()[17]);
 }
+
+#[test]
+fn paste_separators() {
+	let (_, lists) = folders("paste_separators", &[]);
+	let (mut ui, _) = browsing(
+		61,
+		9,
+		Settings {
+			library: config::Library {
+				path: None,
+				playlists: Some(lists.clone()),
+			},
+			..quiet()
+		},
+	);
+	let row = |text: &str| format!("│{text:59}│");
+	// U+2028 is Unicode's line separator and U+2029 its paragraph separator.
+	// In a paste each is a line break. One at either end is dropped, and a
+	// run of them, with a line feed among them, is one space.
+	ui.key('n');
+	let text = "\u{2028}a\u{2028}b\u{2029}\n\u{2028}c\u{2029}";
+	ui.app.update(Event::Paste(text.into()), ui.now);
+	ui.draw();
+	assert_eq!(ui.rows()[1], row("name: a b c▏"));
+	// The name holds two spaces and neither separator, so the new list's
+	// file has exactly that name.
+	ui.code(KeyCode::Enter);
+	assert!(lists.join("a b c.m3u8").exists());
+}
