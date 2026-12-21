@@ -222,7 +222,7 @@ pub fn draw(state: &State, shared: &Shared, cfg: &Settings, area: Rect, buf: &mu
 	state.offset.set(offset);
 	// The values start in one column, two cells after the widest label. The
 	// labels take at most half of the cells a row has after its bar, so a
-	// narrow pane cuts the long ones and every row keeps room for its value.
+	// narrow pane cuts the long ones. A value gets what is left, which can be none.
 	let max = usize::from(list.width).saturating_sub(width(&sym.bar) + 1);
 	let labels = rows
 		.iter()

@@ -3562,8 +3562,9 @@ fn narrow_tag_pane() {
 	]
 	.map(row);
 	assert_eq!(ui.rows()[1..14], page);
-	// An open field shows the end of its value and the cursor, so typing is
-	// never blind. An unsaved value keeps a cell beside its marker.
+	// An open field with no unsaved edit shows the end of its value and the
+	// cursor. An unsaved value keeps one cell in this pane, and the ellipsis
+	// fills it.
 	ui.code(KeyCode::Enter);
 	assert_eq!(ui.rows()[2], row("┃ title  oe▏"));
 	ui.key('x');
