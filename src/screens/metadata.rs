@@ -217,13 +217,16 @@ pub fn draw(state: &State, shared: &Shared, cfg: &Settings, area: Rect, buf: &mu
 		cfg.list.scrolloff.into(),
 	);
 	state.offset.set(offset);
-	// The values start in one column, two cells after the widest label.
+	// The values start in one column, two cells after the widest label. The
+	// labels take at most half of the cells a row has after its bar, so a
+	// narrow pane cuts the long ones and every row keeps room for its value.
+	let max = usize::from(list.width).saturating_sub(width(&sym.bar) + 1);
 	let labels = rows
 		.iter()
 		.map(|(label, _)| width(label))
 		.max()
-		.unwrap_or(0);
-	let max = usize::from(list.width).saturating_sub(width(&sym.bar) + 1);
+		.unwrap_or(0)
+		.min(max / 2);
 	for ((n, (label, value)), row) in rows.iter().enumerate().skip(offset).zip(list.rows()) {
 		// The selected row is drawn as the browser draws its own: its bar and
 		// its background have their own colors, and its value is bold in the
@@ -235,7 +238,7 @@ pub fn draw(state: &State, shared: &Shared, cfg: &Settings, area: Rect, buf: &mu
 		if n == at {
 			buf.set_style(row, Style::new().bg(colors.list_selected_bg));
 		}
-		let label = format!(" {:labels$}", cut(label, max, cfg));
+		let label = format!(" {:labels$}", cut(label, labels, cfg));
 		// A field shows its unsaved value with the marker after it, and an
 		// open field shows what is typed, with the cursor in it.
 		let field = Field::ALL.get(n);

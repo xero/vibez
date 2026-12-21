@@ -3504,3 +3504,78 @@ fn list_wrap() {
 	ui.code(KeyCode::Down);
 	assert_eq!((up, cursor(&ui)), (Some(11), Some(0)));
 }
+
+#[test]
+fn narrow_tag_pane() {
+	let (music, _) = folders("narrow_tag_pane", &[]);
+	let a = music.join("a.mp3");
+	// The smallest pane, 14 columns with 12 cells inside its border.
+	let mut ui = Ui::new(14, 16, quiet());
+	ui.leader('n');
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![a.clone()]);
+	ui.app
+		.update(Event::Player(player::Event::Track(0)), ui.now);
+	let value = |text: &str| Value {
+		text: text.into(),
+		locked: None,
+	};
+	let sheet = Tags {
+		path: a,
+		fields: [
+			"jane doe",
+			"converge",
+			"jane doe (album)",
+			"converge (band)",
+			"12/12",
+			"1",
+			"2001",
+			"",
+			"",
+			"loud",
+		]
+		.map(value),
+		format: "mp3, ID3v2.3".into(),
+		length: Duration::from_secs(694),
+		..Tags::default()
+	};
+	ui.app.update(Event::Sheet(Box::new(sheet)), ui.now);
+	ui.draw();
+
+	// A row has 10 cells after its bar. The labels take half of them, so a
+	// longer label is cut as a value is, and every value keeps three cells.
+	let row = |text: &str| format!("│{text:12}│");
+	let page = [
+		"a.mp3",
+		"┃ title  ja…",
+		"┃ arti…  co…",
+		"┃ album  ja…",
+		"┃ albu…  co…",
+		"┃ track  12…",
+		"┃ disc   1",
+		"┃ date   20…",
+		"┃ genre",
+		"┃ comp…",
+		"┃ comm…  lo…",
+		"┃ form…  mp…",
+		"┃ leng…  11…",
+	]
+	.map(row);
+	assert_eq!(ui.rows()[1..14], page);
+	// An open field shows the end of its value and the cursor, so typing is
+	// never blind. An unsaved value keeps a cell beside its marker.
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[2], row("┃ title  oe▏"));
+	ui.key('x');
+	assert_eq!(ui.rows()[2], row("┃ title  ex▏"));
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[2], row("┃ title  … *"));
+	ui.key('u');
+
+	// The widest label is `album artist`, 12 cells. At 28 columns half of a
+	// row's cells hold it, and the labels are whole. One column fewer cuts it.
+	ui.resize(28, 16);
+	assert_eq!(ui.rows()[5], "│┃ album artist  converge …│");
+	ui.resize(27, 16);
+	assert_eq!(ui.rows()[5], "│┃ album arti…  converge …│");
+}
