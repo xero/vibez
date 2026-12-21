@@ -945,7 +945,9 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 			),
 			lost("TDRC"),
 		),
-		// ID3v2.2.0 §4.2.1: `TDA` is a date as DDMM. It has no newer name.
+		// ID3v2.2.0 §4.2.1: `TDA` is a date as DDMM. ID3v2.3 §4.2.1, Text
+		// information frames - details, names it `TDAT`, and the reader's
+		// table of newer names has no `TDA`.
 		(
 			file(
 				"tda.mp3",
