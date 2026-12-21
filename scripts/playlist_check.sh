@@ -62,19 +62,17 @@ take=(\( "${take[@]:1}" \) \( -type f -o -type l -exec test -f {} \; \))
 
 # What a folder search of $1 gives, in the doc's order. Paths compare one
 # name at a time, and whole lines sort that way once the slash is the lowest
-# byte a line holds. The status is find's.
-want() {
-	find "$1" "${take[@]}" -print | tr / '\001' | sort | tr '\001' /
-	return "${PIPESTATUS[0]}"
-}
+# byte a line holds.
+want() { find "$1" "${take[@]}" -print | tr / '\001' | sort | tr '\001' /; }
 
-# The doc doesn't say what vibez does with a folder it can't read, so a tree
-# that find can't read all of has no expected side.
-want "$music" >"$w/all" || die "find can't read all of $music"
+# A folder search skips a subfolder it can't read, and find leaves the same
+# folder out, so find's status decides nothing. find names each such folder
+# on stderr here, and every later listing is silent.
+want "$music" >"$w/all"
 # A line break in a path would read as two entries, and a byte 0x01 would
 # come back from `want` as a slash.
 bad=$(find "$music" "${take[@]}" \
-	\( -path $'*\n*' -o -path $'*\r*' -o -path $'*\001*' \) -print)
+	\( -path $'*\n*' -o -path $'*\r*' -o -path $'*\001*' \) -print 2>/dev/null)
 [ -z "$bad" ] || die "a path holds a line break, a carriage return, or a byte 0x01: $bad"
 [ -s "$w/all" ] || die "no audio file under $music"
 # No UTF-8 sequence spans a line break, so a list that isn't UTF-8 has a
@@ -92,7 +90,7 @@ echo "music: $count $files under $music"
 # and a difference found on one is no fault of vibez.
 moved() { die "$music changed during the run, so run it again once the folder is still"; }
 still() {
-	want "$music" >"$tmp/now" || moved
+	want "$music" >"$tmp/now" 2>/dev/null
 	cmp -s "$w/all" "$tmp/now" || moved
 }
 
@@ -146,16 +144,18 @@ v --list; st 0; same "--list" "$w/none" "$tmp/out"; end list-empty
 v --new=all "$music"; quiet; holds all "$w/all"; end new-all
 
 # One playlist for each folder directly inside MUSIC, hidden ones too. A
-# glob takes any name, and a link to a folder gets no playlist. A folder's
-# name can hold a line break, which would print as a line of its own, so the
-# label shows each control character as `?`.
+# glob takes any name, and a link to a folder gets no playlist. Neither does
+# a folder that can't be read, which is an error as a PATH of its own and is
+# skipped only under one. A folder's name can hold a line break, which would
+# print as a line of its own, so the label shows each control character as
+# `?`.
 n=0 names=all
 for d in "$music"/* "$music"/.[!.]* "$music"/..?*; do
-	[ -d "$d" ] && [ ! -L "$d" ] || continue
+	[ -d "$d" ] && [ ! -L "$d" ] && [ -r "$d" ] || continue
 	n=$((n + 1))
 	name=$(printf 'dir-%03d' "$n")
 	names="$names"$'\n'"$name"
-	want "$d" >"$w/$name" || moved
+	want "$d" >"$w/$name" 2>/dev/null
 	v --new="$name" "$d"; quiet; same "$name.m3u8" "$w/$name" "$lists/$name.m3u8"; end "$name ${d//[[:cntrl:]]/?}"
 done
 
