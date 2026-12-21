@@ -181,6 +181,18 @@ fn search_rules() {
 	}
 }
 
+#[test]
+fn relative_folder() {
+	// The tests run in the package's folder, so the fixtures have a relative
+	// path. A search of it gives absolute paths, and so does the library
+	// folder's search when the queue comes from somewhere else.
+	let (rel, fixture) = (Path::new("tests/fixtures"), PathBuf::from(common::FIXTURE));
+	assert_eq!(model::search(rel).unwrap(), [&*fixture]);
+	let (queue, library) = model::pick(std::slice::from_ref(&fixture), None, Some(rel)).unwrap();
+	assert_eq!(queue, [&*fixture]);
+	assert_eq!(library, Some(vec![fixture]));
+}
+
 /// Every file under `dir` with its bytes, sorted, so two calls show whether
 /// anything was written between them.
 fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
