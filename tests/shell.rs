@@ -1544,7 +1544,8 @@ fn folders(test: &str, playlists: &[(&str, &[&str])]) -> (PathBuf, PathBuf) {
 }
 
 /// A pane on the playlist browser, and the paths the tag worker would get.
-/// The folders are read through the call `app::run` makes.
+/// The library's files come from `model::pick`, and the playlist folder is
+/// read through the call `app::run` makes.
 fn browsing(width: u16, height: u16, settings: Settings) -> (Ui, Vec<PathBuf>) {
 	let mut ui = Ui::new(width, height, settings);
 	// `main` gets the library's files from `pick` and hands them on.
