@@ -259,6 +259,14 @@ impl Store {
 		Ok(())
 	}
 
+	/// Says whether `create` would take `name`, which it does when a playlist
+	/// can have the name and none has it yet. The error is the one `create`
+	/// gives for the name. Nothing is written, so a caller can refuse a name
+	/// before it does the work of finding the entries.
+	pub fn vacant(&self, name: &str) -> Result<()> {
+		self.free(name).map(drop)
+	}
+
 	/// Makes the playlist `name` from `entries`. A name that exists is
 	/// refused.
 	pub fn create(&self, name: &str, entries: &[PathBuf]) -> Result<()> {
