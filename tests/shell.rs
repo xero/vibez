@@ -2686,6 +2686,87 @@ fn browser_refresh() {
 }
 
 #[test]
+fn pick_lost_source() {
+	let (music, lists) = folders("pick_lost_source", &[("to", &[])]);
+	fs::write(music.join("a.mp3"), "").unwrap();
+	let line = |path: &Path| format!("{}\n", path.display());
+	let path = |name: &str| lists.join(format!("{name}.m3u8"));
+	let file = |name: &str| fs::read_to_string(path(name)).ok();
+	// The one entry of `stuck` is relative and names no file, so the list is
+	// locked, and the entry keeps its path beside the playlist.
+	fs::write(path("stuck"), "far.mp3\n").unwrap();
+	let (dead, far) = (lists.join("far.mp3"), music.join("far.mp3"));
+	let (mut ui, _) = browsing(
+		61,
+		9,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			library: config::Library {
+				path: Some(music.clone()),
+				playlists: Some(lists.clone()),
+			},
+			..quiet()
+		},
+	);
+	let row = |text: &str| format!("│{text:59}│");
+	let stuck = |ui: &Ui| ui.app.shared.playlists[0].tracks.clone();
+
+	// The worker hasn't answered for the dead row, so the row isn't grey, and
+	// `a` on it opens the pick page. The page keeps the path the row held.
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[1..4], ["‹ stuck  Esc", "", "┃ far.mp3"].map(row));
+	assert_eq!(stuck(&ui), Ok(vec![dead]));
+	ui.key('a');
+	assert_eq!(
+		ui.rows()[1..5],
+		["‹ add to  Esc", "", "┃ ▶ stuck · 1", "┃ ▶ to · 0"].map(row)
+	);
+
+	// The file turns up under the library folder behind vibez. `stuck` now
+	// reads with the entry at that path, and its lock is gone, so the path
+	// the pick page kept is one `stuck` no longer holds. It still names no
+	// file. A list that exists and a new one both refuse it, nothing is
+	// written, and the pick page stays up.
+	fs::write(&far, "").unwrap();
+	let refused = |ui: &mut Ui| {
+		let alert = &ui.rows()[7];
+		assert!(
+			alert.contains("stuck: no longer holds this track"),
+			"{alert}"
+		);
+		assert_eq!(["to", "z"].map(file), [Some(String::new()), None]);
+		ui.wait(3000);
+		assert_eq!(ui.rows()[7], row(""));
+	};
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	refused(&mut ui);
+	assert_eq!(ui.rows()[1], row("‹ add to  Esc"));
+	ui.key('n');
+	ui.key('z');
+	ui.code(KeyCode::Enter);
+	refused(&mut ui);
+	assert_eq!(ui.rows()[1], row("name: z▏"));
+	ui.code(KeyCode::Esc);
+
+	// Opening `stuck` again reads its file again, and the row holds the path
+	// under the library folder. That one goes into the other list.
+	ui.code(KeyCode::Esc);
+	ui.code(KeyCode::Esc);
+	ui.code(KeyCode::Enter);
+	assert_eq!(stuck(&ui), Ok(vec![far.clone()]));
+	ui.key('a');
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	assert_eq!(file("to"), Some(line(&far)));
+	assert_eq!(ui.rows()[1..4], ["‹ stuck  Esc", "", "┃ far.mp3"].map(row));
+}
+
+#[test]
 fn tag_screen() {
 	let (music, lists) = folders("tag_screen", &[("mix", &["a.mp3", "b.mp3"])]);
 	let [a, b] = ["a.mp3", "b.mp3"].map(|name| music.join(name));

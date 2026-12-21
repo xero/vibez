@@ -14,7 +14,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use crossterm::event::{KeyEvent, KeyEventKind};
 use ratatui::DefaultTerminal;
 
@@ -535,9 +535,16 @@ impl App {
 		// A track on its way into a list names the playlist the browser showed
 		// it in. `model` refuses it while that playlist is locked and no file
 		// is at the track's path, so the dead path is written nowhere else.
-		let lent = |from: &Option<String>, track: &Path| match from {
-			Some(from) => store.lends(from, track),
-			None => Ok(()),
+		// A pick page keeps the path its row held, and the playlist can have
+		// lost that path since, as it does when a relative entry's file turns
+		// up under the library folder. A path with no file that its playlist
+		// no longer holds is refused here.
+		let lent = |from: &Option<String>, track: &Path| {
+			let Some(from) = from else { return Ok(()) };
+			store.lends(from, track)?;
+			let held = track.is_file() || store.read(from)?.iter().any(|held| held == track);
+			ensure!(held, "{from}: no longer holds this track");
+			Ok(())
 		};
 		let mut landed = true;
 		match edit {
