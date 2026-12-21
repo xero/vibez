@@ -19,7 +19,10 @@ die() { echo "playlist_check: $1" >&2; exit 2; }
 
 case $# in 1 | 2) ;; *) die "usage: bash scripts/playlist_check.sh BINARY [MUSIC]" ;; esac
 bin=$1
-music=${2:-${HOME:-}/Music}
+# Only a MUSIC that is left out is the default. An empty one is most likely
+# an unset variable, and the default would be a run on the wrong tree.
+music=${2-${HOME:-}/Music}
+[ -n "$music" ] || die "MUSIC is empty"
 [ -f "$bin" ] && [ -x "$bin" ] || die "no program at $bin"
 # The shell looks up a name with no slash on PATH.
 case $bin in */*) ;; *) bin=./$bin ;; esac
