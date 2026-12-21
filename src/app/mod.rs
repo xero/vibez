@@ -554,6 +554,10 @@ impl App {
 				let tracks = written(&name, tracks);
 				late(&tracks);
 				let tracks = Ok(tracks);
+				// A playlist whose file went away outside vibez keeps its row,
+				// and the new file has just taken that row's name. The row
+				// goes, so the name has one.
+				lists.retain(|list| list.name != name);
 				// The file was just written, and a written list holds no
 				// relative entry.
 				lists.push(Playlist {
@@ -597,6 +601,9 @@ impl App {
 			}
 			Edit::Rename(from, to) => {
 				store.rename(&from, &to)?;
+				// A row whose file went away outside vibez can still hold the
+				// new name. It goes, as it does when a new list takes its name.
+				lists.retain(|list| list.name != to);
 				if let Some(list) = lists.iter_mut().find(|list| list.name == from) {
 					list.name = to;
 				}

@@ -2767,6 +2767,61 @@ fn pick_lost_source() {
 }
 
 #[test]
+fn no_duplicate_row() {
+	let (_, lists) = folders(
+		"no_duplicate_row",
+		&[("loud", &["a.mp3", "b.mp3"]), ("soft", &["a.mp3"])],
+	);
+	let path = |name: &str| lists.join(format!("{name}.m3u8"));
+	let file = |name: &str| fs::read_to_string(path(name)).ok();
+	let (mut ui, _) = browsing(
+		31,
+		9,
+		Settings {
+			library: config::Library {
+				path: None,
+				playlists: Some(lists.clone()),
+			},
+			..quiet()
+		},
+	);
+	let row = |text: &str| format!("│{text:29}│");
+	assert_eq!(
+		ui.rows()[1..5],
+		["playlists · 2", "", "┃ ▶ loud · 2", "┃ ▶ soft · 1"].map(row)
+	);
+
+	// A playlist whose file goes away behind vibez keeps its row. A new list
+	// of that name takes the row's place, so the name has one row, and the
+	// row holds what the new file does.
+	fs::remove_file(path("soft")).unwrap();
+	ui.key('n');
+	"soft".chars().for_each(|c| ui.key(c));
+	ui.code(KeyCode::Enter);
+	assert_eq!(file("soft").as_deref(), Some(""));
+	assert_eq!(
+		ui.rows()[1..6],
+		["playlists · 2", "", "┃ ▶ loud · 2", "┃ ▶ soft · 0", ""].map(row)
+	);
+
+	// A rename onto the name of such a row takes the row's place too. The
+	// cursor is on `soft`, the list just made.
+	fs::remove_file(path("loud")).unwrap();
+	ui.key('r');
+	assert_eq!(ui.rows()[1], row("name: soft▏"));
+	for _ in 0..4 {
+		ui.code(KeyCode::Backspace);
+	}
+	"loud".chars().for_each(|c| ui.key(c));
+	ui.code(KeyCode::Enter);
+	assert_eq!((file("soft"), file("loud").as_deref()), (None, Some("")));
+	assert_eq!(
+		ui.rows()[1..5],
+		["playlists · 1", "", "┃ ▶ loud · 0", ""].map(row)
+	);
+}
+
+#[test]
 fn tag_screen() {
 	let (music, lists) = folders("tag_screen", &[("mix", &["a.mp3", "b.mp3"])]);
 	let [a, b] = ["a.mp3", "b.mp3"].map(|name| music.join(name));
