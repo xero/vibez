@@ -525,6 +525,25 @@ fn bad_paths() {
 	assert!(!Track::read(Path::new(common::FIXTURE)).missing);
 }
 
+#[test]
+fn bad_paths_model() {
+	let dir = tmp("bad_paths_model");
+	let (lists, library) = (dir.join("lists"), dir.join("library"));
+	let far = library.join("far.mp3");
+	for dir in [&lists, &library] {
+		fs::create_dir_all(dir).unwrap();
+	}
+	fs::write(&far, "").unwrap();
+	fs::write(lists.join("mix.m3u8"), "far.mp3\n").unwrap();
+
+	// The playlist `--playlist` names is read with the library folder too, so
+	// a relative entry with no file beside the playlist is found under it.
+	// With no library folder the entry keeps its path beside the playlist.
+	let pick = |library| model::pick(&[], Some((&lists, "mix")), library).unwrap();
+	assert_eq!(pick(Some(&*library)), (vec![far.clone()], Some(vec![far])));
+	assert_eq!(pick(None), (vec![lists.join("far.mp3")], None));
+}
+
 // A named pipe. The system's `mkfifo` makes it, because Rust's standard
 // library makes none.
 #[cfg(unix)]
