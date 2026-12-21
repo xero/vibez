@@ -75,7 +75,9 @@ bad=$(find "$music" "${take[@]}" \
 [ -z "$bad" ] || die "a path holds a line break, a carriage return, or a byte 0x01: $bad"
 [ -s "$w/all" ] || die "no audio file under $music"
 utf8 "$w/all" || die "a path under $music isn't UTF-8"
-echo "music: $(grep -c '' "$w/all") files under $music"
+count=$(grep -c '' "$w/all") files=files
+[ "$count" -ne 1 ] || files=file
+echo "music: $count $files under $music"
 
 # vibez searches MUSIC again on every call, so the lists hold only while the
 # tree stays as find first saw it. A tree that changed has no expected side,
