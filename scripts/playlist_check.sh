@@ -6,8 +6,9 @@
 # prints and writes with lists it works out itself with find and sort. Every
 # expected value comes from docs/ARCHITECTURE.md, Player boundary and
 # Playlists, and none comes from vibez. It only reads MUSIC, and its playlists
-# go to a temp folder that a failing run keeps. It exits with 0 when every
-# check passes, 1 when one fails, and 2 when it refuses to run.
+# go to a temp folder that a failing run keeps. MUSIC has to stay as it is
+# while the script runs. It exits with 0 when every check passes, 1 when one
+# fails, and 2 when it refuses to run or finds that MUSIC changed.
 set -u
 
 # The doc's order is byte order, and its extension match folds ASCII letters
@@ -30,8 +31,8 @@ music=$(CDPATH='' cd -- "$music" && pwd -P) || die "can't open $music"
 # The system's mktemp ignores TMPDIR unless it gets a template.
 t=${TMPDIR:-/tmp}
 tmp=$(mktemp -d "${t%/}/playlist_check.XXXXXX") || die "can't make a temp folder"
-fail=0
-trap '[ "$fail" -gt 0 ] || rm -rf "$tmp"' EXIT
+fail=0 keep=
+trap '[ -n "$keep" ] || rm -rf "$tmp"' EXIT
 lists="$tmp/lists" conf="$tmp/settings.toml" w="$tmp/want"
 mkdir "$tmp/home" "$w"
 
@@ -76,6 +77,15 @@ bad=$(find "$music" "${take[@]}" \
 utf8 "$w/all" || die "a path under $music isn't UTF-8"
 echo "music: $(grep -c '' "$w/all") files under $music"
 
+# vibez searches MUSIC again on every call, so the lists hold only while the
+# tree stays as find first saw it. A tree that changed has no expected side,
+# and a difference found on one is no fault of vibez.
+moved() { die "$music changed during the run, so run it again once the folder is still"; }
+still() {
+	want "$music" >"$tmp/now" || moved
+	cmp -s "$w/all" "$tmp/now" || moved
+}
+
 # Runs vibez with a flag and its PATHs. The settings file pins the playlist
 # folder, and the home and XDG folders keep a run that lost it off the real
 # ones. Leaves the output in `out` and `err` and the status in `s`.
@@ -87,6 +97,7 @@ v() {
 
 # A check gathers the reasons it failed, and `end` prints its line. The
 # reasons are indented, so no line of a difference reads as a result line.
+# A failure is reported only once MUSIC is seen to be still.
 pass=0 why=
 no() { why="$why$1"$'\n'; }
 end() {
@@ -94,6 +105,7 @@ end() {
 		pass=$((pass + 1))
 		echo "ok $1"
 	else
+		still
 		fail=$((fail + 1))
 		echo "FAIL $1"
 		printf '%s' "$why" | sed 's/^/	/'
@@ -131,7 +143,7 @@ for d in "$music"/* "$music"/.[!.]* "$music"/..?*; do
 	n=$((n + 1))
 	name=$(printf 'dir-%03d' "$n")
 	names="$names"$'\n'"$name"
-	want "$d" >"$w/$name"
+	want "$d" >"$w/$name" || moved
 	v --new="$name" "$d"; quiet; same "$name.m3u8" "$w/$name" "$lists/$name.m3u8"; end "$name $d"
 done
 
@@ -167,5 +179,6 @@ v --new=.hid "$first"; refused; end new-period
 v --add=all; st 2; mute; end add-no-path
 v --list "$music"; st 2; mute; end list-path
 
+still
 echo "result: $pass passed, $fail failed"
-[ "$fail" -eq 0 ] || { echo "kept $tmp"; exit 1; }
+[ "$fail" -eq 0 ] || { keep=1; echo "kept $tmp"; exit 1; }
