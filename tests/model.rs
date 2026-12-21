@@ -537,6 +537,37 @@ fn tags_not_file() {
 	assert_eq!(sheet, folder);
 }
 
+#[cfg(unix)]
+#[test]
+fn rename_second_link() {
+	use std::os::unix::fs::symlink;
+	let dir = tmp("rename_second_link");
+	let (lists, real) = (dir.join("lists"), dir.join("real.m3u8"));
+	let store = Store::new(&lists);
+	fs::create_dir(&lists).unwrap();
+	fs::write(&real, "").unwrap();
+	symlink(&real, lists.join("one.m3u8")).unwrap();
+
+	// Another letter case of a link's own name is that link, so the rename
+	// works on every file system, as it does for a plain file.
+	store.rename("one", "One").unwrap();
+	assert_eq!(store.names().unwrap(), ["One"]);
+
+	// A second link to the same file is a playlist of its own. A rename onto
+	// it is refused from either side, and both links stay.
+	symlink(&real, lists.join("two.m3u8")).unwrap();
+	let before = tree(&dir);
+	assert!(store.rename("One", "two").is_err());
+	assert!(store.rename("two", "One").is_err());
+	// Where the folder ignores letter case, `ONE` names the first link, and
+	// it is no spelling of the second.
+	if lists.join("ONE.m3u8").exists() {
+		assert!(store.rename("two", "ONE").is_err());
+	}
+	assert_eq!(tree(&dir), before);
+	assert_eq!(store.names().unwrap(), ["One", "two"]);
+}
+
 // ID3v2.4.0-structure §6.2, Synchsafe integers. Seven bits to a byte.
 fn synchsafe(n: usize) -> [u8; 4] {
 	assert!(n < 1 << 28);

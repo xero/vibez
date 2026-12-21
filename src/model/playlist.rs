@@ -137,13 +137,25 @@ fn check(name: &str) -> Result<()> {
 // file system ignores what tells them apart, such as letter case. The file
 // system is asked, and the names are never compared. Two plain files are one
 // entry when they resolve to one path. A link resolves to the file it names,
-// so a link is only ever the same entry as a link to the same place.
+// and so does a second link to that file. So two links are one entry only
+// when they read alike and their folder holds one link that reads so. With
+// two such links there, a name can't be told from another spelling of either
+// one, and it counts as an entry of its own.
 fn same(a: &Path, b: &Path) -> bool {
 	match (fs::read_link(a).ok(), fs::read_link(b).ok()) {
 		(None, None) => fs::canonicalize(a)
 			.and_then(|a| Ok(a == fs::canonicalize(b)?))
 			.unwrap_or(false),
-		(a, b) => a == b,
+		(Some(to), Some(b)) if to == b => {
+			// An entry that can't be read could be the second link.
+			let alike = |entry: &io::Result<fs::DirEntry>| match entry {
+				Ok(entry) => fs::read_link(entry.path()).is_ok_and(|link| link == to),
+				Err(_) => true,
+			};
+			let entries = a.parent().and_then(|dir| fs::read_dir(dir).ok());
+			entries.is_some_and(|entries| entries.filter(alike).count() == 1)
+		}
+		_ => false,
 	}
 }
 
