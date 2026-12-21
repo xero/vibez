@@ -360,6 +360,63 @@ fn playlist_flags() {
 }
 
 #[test]
+fn name_first() {
+	// The path takes the form vibez writes one in, and that form folds a
+	// `//` in the target folder's path.
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("name_first");
+	let _ = fs::remove_dir_all(&dir);
+	let lists = dir.join("lists");
+	let config = write(
+		dir.join("settings.toml"),
+		&format!("[library]\nplaylists = '{}'\n", lists.display()),
+	);
+	let z = write(dir.join("z.mp3"), "");
+	let line = format!("{}\n", z.display());
+	let mix = write(lists.join("mix.m3u8"), &line);
+	let missing = dir.join("missing.mp3");
+	// The exit status, standard output, and standard error of one run.
+	let run = |flag: &str, name: &str, path: &Path| {
+		let out = vibez()
+			.arg("--config")
+			.arg(&config)
+			.args([flag, name])
+			.arg(path)
+			.output()
+			.unwrap();
+		let text = |bytes| String::from_utf8(bytes).unwrap();
+		(out.status.code(), text(out.stdout), text(out.stderr))
+	};
+
+	// Each name is at fault: `--new` gets one that is refused and one that is
+	// taken, and `--add` gets one that is refused and one with no playlist.
+	// The PATH is at fault too, and the reason is still the name's, the same
+	// one a good PATH gets.
+	for (flag, name) in [
+		("--new", "../out"),
+		("--new", "mix"),
+		("--add", "../out"),
+		("--add", "nope"),
+	] {
+		let (code, out, err) = run(flag, name, &missing);
+		assert_eq!((code, &*out), (Some(1), ""), "{flag} {name}: {err}");
+		assert!(err.contains(&format!("{name:?}")), "{flag} {name}: {err}");
+		assert!(!err.contains("missing.mp3"), "{flag} {name}: {err}");
+		assert_eq!(err, run(flag, name, &z).2, "{flag} {name}");
+	}
+
+	// No run wrote a file.
+	let files: Vec<_> = fs::read_dir(&lists)
+		.unwrap()
+		.map(|entry| entry.unwrap().path())
+		.collect();
+	assert_eq!(files, [&*mix]);
+	assert_eq!(fs::read_to_string(&mix).unwrap(), line);
+	assert!(!dir.join("out.m3u8").exists());
+}
+
+#[test]
 fn locked_list() {
 	// The path takes the form vibez writes one in, and that form folds a
 	// `//` in the target folder's path.

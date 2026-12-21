@@ -173,7 +173,8 @@ fn print(lines: impl IntoIterator<Item: Display>) -> io::Result<()> {
 /// Runs `op` on the playlists in the folder `dir`, and prints what it asks
 /// for. `--new` and `--add` take each PATH the way the queue does, so a
 /// folder gives the audio files under it. A playlist file that is locked is
-/// refused, and then nothing is written. `library` is the `[library]` folder,
+/// refused, and then nothing is written. Both report a fault of the playlist
+/// they name before a fault of a PATH. `library` is the `[library]` folder,
 /// where a relative entry of a playlist is looked for second, as it is in the
 /// TUI.
 pub fn run(op: Op, paths: &[PathBuf], dir: &Path, library: Option<&Path>) -> Result<()> {
@@ -187,8 +188,17 @@ pub fn run(op: Op, paths: &[PathBuf], dir: &Path, library: Option<&Path>) -> Res
 	match op {
 		Op::List => print(store.names()?)?,
 		Op::Show(name) => print(store.read(&name)?.iter().map(|path| path.display()))?,
-		Op::New(name) => store.create(&name, &given()?)?,
-		Op::Add(name) => store.add(&name, &given()?)?,
+		// The name is checked before a PATH is read, so a PATH's fault never
+		// hides the name's, and no folder is searched for a list that can't
+		// be written. `create` and `add` check again when they write.
+		Op::New(name) => {
+			store.vacant(&name)?;
+			store.create(&name, &given()?)?
+		}
+		Op::Add(name) => {
+			store.unlocked(&name)?;
+			store.add(&name, &given()?)?
+		}
 		Op::Delete(name) => store.delete(&name)?,
 	}
 	Ok(())
