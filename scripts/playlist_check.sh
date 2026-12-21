@@ -146,7 +146,9 @@ v --list; st 0; same "--list" "$w/none" "$tmp/out"; end list-empty
 v --new=all "$music"; quiet; holds all "$w/all"; end new-all
 
 # One playlist for each folder directly inside MUSIC, hidden ones too. A
-# glob takes any name, and a link to a folder gets no playlist.
+# glob takes any name, and a link to a folder gets no playlist. A folder's
+# name can hold a line break, which would print as a line of its own, so the
+# label shows each control character as `?`.
 n=0 names=all
 for d in "$music"/* "$music"/.[!.]* "$music"/..?*; do
 	[ -d "$d" ] && [ ! -L "$d" ] || continue
@@ -154,7 +156,7 @@ for d in "$music"/* "$music"/.[!.]* "$music"/..?*; do
 	name=$(printf 'dir-%03d' "$n")
 	names="$names"$'\n'"$name"
 	want "$d" >"$w/$name" || moved
-	v --new="$name" "$d"; quiet; same "$name.m3u8" "$w/$name" "$lists/$name.m3u8"; end "$name $d"
+	v --new="$name" "$d"; quiet; same "$name.m3u8" "$w/$name" "$lists/$name.m3u8"; end "$name ${d//[[:cntrl:]]/?}"
 done
 
 v --new=mix "$music"; quiet; holds mix "$w/all"; end new-mix
