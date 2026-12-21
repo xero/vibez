@@ -455,6 +455,57 @@ fn bad_paths() {
 	assert!(!Track::read(Path::new(common::FIXTURE)).missing);
 }
 
+// A named pipe. The system's `mkfifo` makes it, because Rust's standard
+// library makes none.
+#[cfg(unix)]
+fn pipe(path: &Path) {
+	let made = std::process::Command::new("mkfifo").arg(path).status();
+	assert!(made.unwrap().success(), "mkfifo {}", path.display());
+}
+
+// What `read` gives, run on a thread of its own and waited for. An open of a
+// pipe that nothing writes to never returns, so a read that opens one fails
+// the test here in place of hanging it.
+#[cfg(unix)]
+fn within<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> T {
+	let (answer, waits) = std::sync::mpsc::channel();
+	std::thread::spawn(move || answer.send(read()));
+	let wait = std::time::Duration::from_secs(5);
+	waits.recv_timeout(wait).expect("the read never returned")
+}
+
+// The pipes need `mkfifo`, and `/dev/null` is Unix's too.
+#[cfg(unix)]
+#[test]
+fn path_not_file() {
+	let dir = tmp("path_not_file");
+	let file = dir.join("a.mp3");
+	fs::write(&file, "").unwrap();
+	// The second pipe has a playlist file's name. Taken as one, it would be
+	// read for its entries, and that read never returns.
+	let pipes = [dir.join("pipe.mp3"), dir.join("pipe.m3u8")];
+	pipes.iter().for_each(|path| pipe(path));
+
+	// A PATH that is neither a file nor a folder is refused with an error
+	// that names it, by the queue and by `--new` and `--add` alike. A file
+	// given with it changes nothing.
+	for path in pipes.into_iter().chain(["/dev/null".into()]) {
+		let reason = format!("{}: not a file or a folder", path.display());
+		for strict in [false, true] {
+			let given = [file.clone(), path.clone()];
+			let taken = within(move || match strict {
+				true => model::unlocked(&given, None),
+				false => model::queue(&given, None),
+			});
+			assert_eq!(format!("{:#}", taken.unwrap_err()), reason);
+		}
+	}
+
+	// A folder's search skips them, so the folder that holds the pipes still
+	// gives its one audio file.
+	assert_eq!(model::queue(&[dir], None).unwrap(), [file]);
+}
+
 // ID3v2.4.0-structure §6.2, Synchsafe integers. Seven bits to a byte.
 fn synchsafe(n: usize) -> [u8; 4] {
 	assert!(n < 1 << 28);

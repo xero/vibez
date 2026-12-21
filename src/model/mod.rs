@@ -16,7 +16,7 @@ use std::{
 	time::Duration,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use lofty::{
 	file::{AudioFile, TaggedFile, TaggedFileExt},
 	probe::Probe,
@@ -132,7 +132,8 @@ fn audio(path: &Path) -> bool {
 /// The paths the player's queue starts with: the command line's paths when
 /// there are any, else the library folder, else nothing. A folder stands
 /// for the files a search finds in it, and a playlist file for its entries.
-/// Any other file named directly is taken whatever its extension.
+/// Any other file named directly is taken whatever its extension. A path
+/// that is neither a file nor a folder, such as a named pipe, is refused.
 ///
 /// A relative path is made absolute first, so a track has one path wherever
 /// it is listed. A playlist's entries come back as the playlist's read gave
@@ -164,9 +165,14 @@ fn taken(paths: &[PathBuf], library: Option<&Path>, strict: bool) -> Result<Vec<
 		// An error names the path as it was given.
 		let named = || given.display().to_string();
 		let root = &path::absolute(given).with_context(named)?;
-		let is_dir = fs::metadata(root).with_context(named)?.is_dir();
-		if is_dir {
+		let kind = fs::metadata(root).with_context(named)?;
+		if kind.is_dir() {
 			queue.extend(search(root)?);
+		} else if !kind.is_file() {
+			// A named pipe or a device. An open of a pipe waits for something
+			// to write to it, so a read of one as a playlist or for its tags
+			// would never return.
+			bail!("{}: not a file or a folder", named());
 		} else if playlist::is_file(root) {
 			let (entries, locked) = playlist::load(root, library)?;
 			let name = root.file_name().unwrap_or(root.as_os_str());
