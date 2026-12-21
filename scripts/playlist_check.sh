@@ -157,17 +157,21 @@ v --add=mix "$first"; quiet; holds mix "$w/mix"; end add-file
 printf '%s\nmix\n' "$names" | sort >"$w/list"
 v --list; st 0; same "--list" "$w/list" "$tmp/out"; end list
 
+# With `mix` gone, the folder holds `all` and each `dir-NNN` and no other
+# file. This copy comes from find's lists, so a flag that wrote to a playlist
+# it wasn't given shows here.
+mkdir "$w/folder"
+for name in $names; do cp "$w/$name" "$w/folder/$name.m3u8"; done
 printf '%s\n' "$names" | sort >"$w/list"
-v --delete=mix; quiet; [ ! -e "$lists/mix.m3u8" ] || no "mix.m3u8 is still there"
+v --delete=mix; quiet; same "the playlist folder" "$w/folder" "$lists"
 v --list; st 0; same "--list" "$w/list" "$tmp/out"; end delete
 
 # An error that is no usage error exits with status 1, prints nothing on
 # stdout and `vibez:` with the reason on stderr, and changes no file.
-cp -R "$lists" "$tmp/before"
 refused() {
 	st 1; mute
 	grep -q '^vibez:.' "$tmp/err" || no "stderr has no line of vibez: and a reason"
-	same "the playlist folder" "$tmp/before" "$lists"
+	same "the playlist folder" "$w/folder" "$lists"
 }
 # Two PATHs, so a list made again differs from `all` even when MUSIC holds
 # one file.
