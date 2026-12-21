@@ -1787,3 +1787,40 @@ fn date_refused() {
 	tags::save(&file, &edits(&[(Field::Date, "2000-02-29")])).unwrap();
 	assert_eq!(Tags::read(&file).field(Field::Date).text, "2000-02-29");
 }
+
+#[cfg(unix)]
+#[test]
+fn locked_at_read() {
+	use std::os::unix::fs::PermissionsExt;
+	let dir = tmp("locked_at_read");
+	let file = mp3(dir.join("shut.mp3"), &id3(3, 0, &rich(3)), b"");
+	let mode = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+	assert_eq!(Tags::read(&file).locked, None);
+
+	// A file its owner can't write reads as read-only, and its tags still
+	// show. The reason is one of the read's, and not the save's "not saved".
+	mode(0o444);
+	let read = Tags::read(&file);
+	let why = read.locked.as_deref().unwrap();
+	assert_eq!(why, tags::UNWRITABLE);
+	assert!(why.starts_with("read-only, ") && why != tags::FILE_LOCKED);
+	assert_eq!(read.field(Field::Title).text, "a title");
+	// Each read looks at the file as it is then.
+	mode(0o644);
+	assert_eq!(Tags::read(&file).locked, None);
+
+	// This clause is macOS only, as the one in `tag_refuse` is. The lock
+	// comes off before the check, so that a failure leaves a folder the next
+	// run can clear.
+	#[cfg(target_os = "macos")]
+	{
+		let flag = |flag: &str| {
+			let mut run = std::process::Command::new("chflags");
+			run.arg(flag).arg(&file).status().unwrap().success()
+		};
+		assert!(flag("uchg"));
+		let read = Tags::read(&file);
+		flag("nouchg");
+		assert_eq!(read.locked, Some(tags::UNWRITABLE.into()));
+	}
+}

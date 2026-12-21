@@ -56,6 +56,9 @@ pub const FRAME_DROPPED: &str =
 /// Why a file can't be edited when a trial save moves or cuts what follows
 /// the tag.
 pub const AUDIO_CHANGED: &str = "read-only, a save would change the file's audio";
+/// Why a file that is locked, or that its owner can't write, can't be
+/// edited. A read gives this reason, and a save gives [`FILE_LOCKED`].
+pub const UNWRITABLE: &str = "read-only, the file is locked or has no write permission";
 /// Why a save is refused when an edited field does not read back from the
 /// copy as typed. `<label>` stands for the field's label.
 pub const FIELD_NOT_SAVED: &str = "not saved, <label> did not read back as typed";
@@ -205,7 +208,8 @@ impl Tags {
 	/// Reads the full tags of the file at `path`. An mp3 gets a trial save in
 	/// memory, and the file is read-only when the tag, or what follows it,
 	/// would not come back the same. The trial copies the whole file in
-	/// memory and writes nothing to disk.
+	/// memory and writes nothing to disk. An mp3 that passes the trial is
+	/// read-only too when it is locked or its owner can't write it.
 	pub fn read(path: &Path) -> Self {
 		let mut tags = Self {
 			path: path.to_path_buf(),
@@ -220,7 +224,11 @@ impl Tags {
 					tags.fields = Field::ALL.map(|field| value(tag, field));
 					tags.rows = rows(tag);
 				}
-				tags.locked = mp3.locked;
+				// The lock is looked up here and not in `Source::read`, so a
+				// save makes its own check and gives its own reason. A lock
+				// set or lifted later shows at the next read.
+				let shut = || fixed(path).then(|| UNWRITABLE.into());
+				tags.locked = mp3.locked.or_else(shut);
 			}
 			Ok(Source::Other(file)) => {
 				tags.generic(&file);
