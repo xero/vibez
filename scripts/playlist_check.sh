@@ -189,6 +189,11 @@ refused() {
 # one file.
 v --new=all "$first" "$first"; refused; end new-exists
 v --new=.hid "$first"; refused; end new-period
+# A name no playlist has is such an error too. `--add` gets a PATH, so the
+# missing playlist is the call's only fault.
+v --show=nope; refused; end show-missing
+v --add=nope "$first"; refused; end add-missing
+v --delete=nope; refused; end delete-missing
 
 # The doc gives a usage error its status and an empty stdout, and no more.
 # `all` exists, so the missing PATH is the call's only fault.
