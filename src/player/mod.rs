@@ -731,6 +731,9 @@ impl<F: Fn(Event)> Audio<F> {
 		source
 			.try_seek(at)
 			.map_err(|e| format!("can't seek: {e}"))?;
+		// The audio crate holds a seek past the end at the track's length,
+		// when it knows the length. The position is counted from there.
+		let at = source.total_duration().map_or(at, |end| at.min(end));
 		self.play(source, at);
 		Ok(())
 	}
@@ -803,7 +806,7 @@ impl<F: Fn(Event)> Audio<F> {
 			pos.saturating_sub(SEEK_STEP)
 		};
 		match self.cue(to) {
-			Ok(()) => self.emit(Event::Position(to)),
+			Ok(()) => self.emit(Event::Position(self.base)),
 			Err(e) => self.emit(Event::Error(e)),
 		}
 	}

@@ -587,3 +587,41 @@ fn pull_panic() {
 	let error = "sound device: stalled, playing silent";
 	assert_eq!(next(&events), Event::Error(error.into()));
 }
+
+#[test]
+fn position_capped() {
+	const LENGTH: Duration = Duration::from_secs(6);
+	let dir = common::tmp("position_capped");
+	let (player, events) = silent();
+	let send = |command| player.send(command).unwrap();
+	send(Command::Load(vec![wav(dir.join("a.wav"), 6_000)]));
+	send(Command::Play);
+	wait(&events, |e| {
+		(*e == Event::State(State::Playing)).then_some(())
+	});
+
+	// The seeks run while paused, so the position moves by nothing but the
+	// step. Two steps from a pause near the start pass the track's end, and
+	// the position rests at its length.
+	send(Command::Pause);
+	wait(&events, |e| {
+		(*e == Event::State(State::Paused)).then_some(())
+	});
+	wait(&events, position);
+	send(Command::Forward);
+	wait(&events, position);
+	send(Command::Forward);
+	let end = wait(&events, position);
+	assert!(end <= LENGTH && near(end, LENGTH), "{end:?}");
+
+	// The track ends once it plays, and no position on the way is past its
+	// length.
+	send(Command::Play);
+	loop {
+		match next(&events) {
+			Event::State(State::Stopped) => break,
+			Event::Position(at) => assert!(at <= LENGTH, "{at:?}"),
+			_ => {}
+		}
+	}
+}
