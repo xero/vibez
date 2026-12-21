@@ -1739,3 +1739,51 @@ fn tag_refuse() {
 	drop(handle);
 	assert!(clean(&dir));
 }
+
+#[test]
+fn date_refused() {
+	let date = format!("date: {}", tags::DATE);
+	// ID3v2.4.0-structure §4, ID3v2 frame overview, bases a timestamp on ISO
+	// 8601, whose calendar is the Gregorian one. Each of these has a
+	// timestamp's form, and its year is 0000 or its month lacks its day.
+	// 1900 is no leap year, and 2000 is one.
+	for typed in [
+		"0000",
+		"0000-06-25",
+		"1999-02-29",
+		"1900-02-29",
+		"2000-02-30",
+		"1999-02-31",
+		"1999-04-31",
+		"1999-06-31",
+		"1999-09-31",
+		"1999-11-31",
+		"1999-02-29T12:34",
+	] {
+		let err = Field::Date.check(typed).unwrap_err();
+		assert_eq!(format!("{err:#}"), date, "{typed}");
+	}
+	for typed in [
+		"0001",
+		"1999-02",
+		"1999-02-28",
+		"1996-02-29",
+		"2000-02-29",
+		"2000-02-29T12:34:56",
+		"1999-04-30",
+		"1999-12-31",
+	] {
+		assert!(Field::Date.check(typed).is_ok(), "{typed}");
+	}
+
+	// A save refuses such a date before it makes a copy, and a leap day
+	// reads back from the file as typed.
+	let dir = tmp("date_refused");
+	let file = mp3(dir.join("v4.mp3"), &id3(4, 0, &rich(4)), b"");
+	let before = tree(&dir);
+	let err = tags::save(&file, &edits(&[(Field::Date, "1999-02-31")])).unwrap_err();
+	assert_eq!(format!("{err:#}"), date);
+	assert!(tree(&dir) == before);
+	tags::save(&file, &edits(&[(Field::Date, "2000-02-29")])).unwrap();
+	assert_eq!(Tags::read(&file).field(Field::Date).text, "2000-02-29");
+}

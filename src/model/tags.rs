@@ -126,9 +126,9 @@ impl Field {
 	}
 
 	/// Checks a value typed into the field. A track or a disc is a number, or
-	/// a number, a slash, and a total. A date is a timestamp. An empty value
-	/// clears the field, so it passes. The error starts with the field's
-	/// label.
+	/// a number, a slash, and a total. A date is a timestamp of a day the
+	/// calendar has, in a year other than 0000. An empty value clears the
+	/// field, so it passes. The error starts with the field's label.
 	pub fn check(self, text: &str) -> Result<()> {
 		// ID3v2.4.0-frames §4.2.1, Identification frames. `TRCK` and `TPOS`
 		// hold a numeric string, which a "/" and a total may follow.
@@ -463,7 +463,8 @@ fn set_old(mut old: [u8; 128], edits: &[(Field, String)], tag: &Id3v2Tag) -> [u8
 
 // ID3v2.4.0-structure §4, ID3v2 frame overview. A timestamp is yyyy,
 // yyyy-MM, yyyy-MM-dd, yyyy-MM-ddTHH, yyyy-MM-ddTHH:mm, or
-// yyyy-MM-ddTHH:mm:ss.
+// yyyy-MM-ddTHH:mm:ss. A year of 0000 is refused, and so is a day its month
+// lacks.
 fn timestamp(text: &str) -> Option<Timestamp> {
 	// The mark in front of each part after the year, and the part's range.
 	const PARTS: [(u8, u8, u8); 5] = [
@@ -493,7 +494,18 @@ fn timestamp(text: &str) -> Option<Timestamp> {
 		at += 3;
 	}
 	let [month, day, hour, minute, second] = parts;
-	(at == text.len()).then_some(Timestamp {
+	// ID3v2.4.0-structure §4 bases a timestamp on ISO 8601, whose calendar
+	// is the Gregorian one. A century is a leap year only when 400 divides
+	// it.
+	let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+	let last = match month {
+		Some(2) if leap => 29,
+		Some(2) => 28,
+		Some(4 | 6 | 9 | 11) => 30,
+		_ => 31,
+	};
+	let real = year != 0 && day.is_none_or(|day| day <= last);
+	(real && at == text.len()).then_some(Timestamp {
 		year,
 		month,
 		day,
