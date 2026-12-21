@@ -77,7 +77,12 @@ bad=$(find "$music" "${take[@]}" \
 	\( -path $'*\n*' -o -path $'*\r*' -o -path $'*\001*' \) -print)
 [ -z "$bad" ] || die "a path holds a line break, a carriage return, or a byte 0x01: $bad"
 [ -s "$w/all" ] || die "no audio file under $music"
-utf8 "$w/all" || die "a path under $music isn't UTF-8"
+# No UTF-8 sequence spans a line break, so a list that isn't UTF-8 has a
+# line that isn't.
+utf8 "$w/all" || while IFS= read -r p; do
+	printf '%s\n' "$p" >"$tmp/line"
+	utf8 "$tmp/line" || die "a path isn't UTF-8: $p"
+done <"$w/all"
 count=$(grep -c '' "$w/all") files=files
 [ "$count" -ne 1 ] || files=file
 echo "music: $count $files under $music"
