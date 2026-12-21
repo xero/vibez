@@ -169,14 +169,17 @@ v --add=mix "$first"; quiet; holds mix "$w/mix"; end add-file
 printf '%s\nmix\n' "$names" | sort >"$w/list"
 v --list; st 0; same "--list" "$w/list" "$tmp/out"; end list
 
+printf '%s\n' "$names" | sort >"$w/list"
+v --delete=mix; quiet
+v --list; st 0; same "--list" "$w/list" "$tmp/out"; end delete
+
 # With `mix` gone, the folder holds `all` and each `dir-NNN` and no other
 # file. This copy comes from find's lists, so a flag that wrote to a playlist
-# it wasn't given shows here.
+# it wasn't given shows here. Any flag above can be the one, so the check has
+# a label of its own.
 mkdir "$w/folder"
 for name in $names; do cp "$w/$name" "$w/folder/$name.m3u8"; done
-printf '%s\n' "$names" | sort >"$w/list"
-v --delete=mix; quiet; same "the playlist folder" "$w/folder" "$lists"
-v --list; st 0; same "--list" "$w/list" "$tmp/out"; end delete
+same "the playlist folder" "$w/folder" "$lists"; end playlist-folder
 
 # An error that is no usage error exits with status 1, prints nothing on
 # stdout and `vibez:` with the reason on stderr, and changes no file.
