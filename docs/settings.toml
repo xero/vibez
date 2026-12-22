@@ -136,7 +136,11 @@ interval_ms = 100
 [library]
 # Both keys are unset by default, and TOML can't write an unset value, so
 # each one sits here commented out with a sample. Each takes a path in
-# quotes. vibez does not expand a ~ in it.
+# quotes. vibez does not expand a ~ in it. Write a Windows path in single
+# quotes, such as 'C:\Users\you\Music', where TOML keeps each backslash as
+# written. In double quotes a backslash starts an escape, so write each one
+# twice, as in "C:\\Users\\you\\Music". A path that holds a ' takes the
+# double quotes.
 
 # The folder searched for tracks when the command line names none. A
 # playlist's relative entry with no file beside the playlist is looked for
