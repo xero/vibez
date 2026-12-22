@@ -66,7 +66,7 @@ Every command that isn't a screen's own starts with the leader, `ctrl-w`. Press 
 
 A mode holds until you press `Esc`. Inside a mode, `h`, `j`, `k`, and `l` or the arrow keys pick the direction. `ctrl-c` quits from anywhere.
 
-Settings are optional. On macOS and Linux vibez reads `$XDG_CONFIG_HOME/vibez/settings.toml`, or `~/.config/vibez/settings.toml` when that variable isn't set. On Windows it reads `%APPDATA%\vibez\settings.toml`. Pass `--config=FILE` to read another file, and run `vibez --help` for the other options.
+Settings are optional. On macOS and Linux vibez reads `$XDG_CONFIG_HOME/vibez/settings.toml`, or `~/.config/vibez/settings.toml` when that variable isn't set. On Windows it reads `%APPDATA%\vibez\settings.toml`. [docs/settings.toml](./docs/settings.toml) is an example file that loads as the defaults. It names every key and says in comments what each one takes. Pass `--config=FILE` to read another file, and run `vibez --help` for the other options.
 
 ---
 
