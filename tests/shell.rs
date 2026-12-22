@@ -1557,6 +1557,79 @@ silent = "j"
 	}
 }
 
+#[test]
+fn library_home() {
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("library_home");
+	let _ = fs::remove_dir_all(&dir);
+	// Three home folders of the test's own. One holds a `Music` folder, one
+	// holds nothing, and in one `Music` is a file.
+	let [home, bare, file] = ["home", "bare", "file"].map(|name| dir.join(name));
+	fs::create_dir_all(home.join("Music")).unwrap();
+	fs::create_dir_all(&bare).unwrap();
+	fs::create_dir_all(&file).unwrap();
+	fs::write(file.join("Music"), "").unwrap();
+
+	// `path` and `playlists` after the settling step, each as its exact text,
+	// so a separator left at the end of one would show.
+	let settle = |path: Option<&str>, playlists: Option<&str>, home: Option<&Path>| {
+		let library = config::Library {
+			path: path.map(PathBuf::from),
+			playlists: playlists.map(PathBuf::from),
+		};
+		let settings = Settings {
+			library,
+			..Settings::default()
+		};
+		let library = config::settle(settings, home).library;
+		[library.path, library.playlists].map(|path| path.map(PathBuf::into_os_string))
+	};
+	let at = |path: &Path| Some(path.as_os_str().to_owned());
+	// Both keys written the same way, and both expected as `want`.
+	let both = |text: &str, home: Option<&Path>, want: &Path| {
+		assert_eq!(settle(Some(text), Some(text), home), [at(want), at(want)]);
+	};
+
+	// An unset `path` is the home folder's `Music` when that is a folder, and
+	// an unset `playlists` stays unset.
+	assert_eq!(
+		settle(None, None, Some(&home)),
+		[at(&home.join("Music")), None]
+	);
+	// It stays unset with no `Music` in the home folder, with a file of that
+	// name, and with no home folder.
+	for home in [Some(&*bare), Some(&*file), None] {
+		assert_eq!(settle(None, None, home), [None, None], "{home:?}");
+	}
+
+	// A `~` is the home folder, and `~/x` is `x` under it, in both keys.
+	both("~", Some(&bare), &bare);
+	both("~/x", Some(&bare), &bare.join("x"));
+
+	// `~name`, a `~` that isn't the first part, and an absolute path stay as
+	// written. The home folder here holds a `Music`, and the written `path`
+	// still wins over it.
+	let audio = dir.join("audio");
+	for text in ["~name/x", "x/~", audio.to_str().unwrap()] {
+		both(text, Some(&home), Path::new(text));
+	}
+
+	// With no home folder, or one that is not an absolute path, a `~` stays
+	// as written.
+	for home in [None, Some(Path::new("home"))] {
+		both("~/x", home, Path::new("~/x"));
+	}
+
+	// A `\` separates the parts of a path on Windows only, so `~\x` expands
+	// there and stays as written on macOS and Linux.
+	let want = match cfg!(windows) {
+		true => bare.join("x"),
+		false => PathBuf::from(r"~\x"),
+	};
+	both(r"~\x", Some(&bare), &want);
+}
+
 /// A fresh folder of one test's own, as its music folder and its playlist
 /// folder. Each playlist is written with the paths of its tracks in the
 /// music folder. The playlist folder exists only once a playlist does.

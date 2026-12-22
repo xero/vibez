@@ -178,14 +178,15 @@ impl Default for Animation {
 pub struct Library {
 	/// The folder searched for tracks when the command line names none. A
 	/// playlist's relative entry with no file beside the playlist is looked
-	/// for here too.
+	/// for here too. It is unset by default, and `settle` fills an unset one
+	/// with the home folder's `Music` when that is a folder.
 	pub path: Option<PathBuf>,
 	/// The folder that holds the playlists, when it isn't the default one.
 	pub playlists: Option<PathBuf>,
 }
 
 impl Library {
-	/// The folder that holds the playlists: `playlists` as written, or else
+	/// The folder that holds the playlists: `playlists` when it is set, or else
 	/// `vibez/playlists` in the base strategy's data folder. That folder is
 	/// `$XDG_DATA_HOME`, falling back to `~/.local/share`, on macOS and
 	/// Linux. On Windows it is `%APPDATA%`, so the playlists sit beside the
@@ -337,11 +338,54 @@ pub fn read(path: &Path, required: bool) -> Result<Settings, Error> {
 	}
 }
 
-/// Loads the file `--config` names, or the default file when it names none.
-/// Only the default file may be missing.
-pub fn load(flag: Option<&Path>) -> Result<Settings, Error> {
-	match flag {
-		Some(path) => read(path, true),
-		None => default_path().map_or_else(|| Ok(Settings::default()), |p| read(&p, false)),
+// A path whose first component is exactly `~` gets `home` in its place. The
+// match goes by component, so `~name` and a `~` further along stay as
+// written, and `~\x` expands on Windows alone, where `\` separates
+// components. A home folder that is not absolute counts as none, because
+// `~/Music` joined to a relative one would land under the working folder.
+fn expand(path: &Path, home: Option<&Path>) -> PathBuf {
+	let home = home.filter(|home| home.is_absolute());
+	match path.strip_prefix("~").ok().zip(home) {
+		// Joining an empty rest would leave a separator at the end.
+		Some((rest, home)) if rest.as_os_str().is_empty() => home.into(),
+		Some((rest, home)) => home.join(rest),
+		None => path.into(),
 	}
+}
+
+/// Settles the two `[library]` paths against `home`, the home folder. A
+/// leading `~` in either one becomes `home`. An unset `path` becomes `Music`
+/// in `home` when that is a folder, and stays unset when it isn't, so a
+/// missing `Music` folder is no error. With no `home`, or one that is not an
+/// absolute path, a `~` stays as written and `path` gets no default.
+///
+/// `load` passes the real home folder. A test passes one of its own, so it
+/// never reads the home folder of whoever runs it.
+pub fn settle(mut settings: Settings, home: Option<&Path>) -> Settings {
+	let library = &mut settings.library;
+	let paths = [&mut library.path, &mut library.playlists];
+	for path in paths.into_iter().flatten() {
+		*path = expand(path, home);
+	}
+	if library.path.is_none() {
+		let home = home.filter(|home| home.is_absolute());
+		let music = home.map(|home| home.join("Music"));
+		library.path = music.filter(|music| music.is_dir());
+	}
+	settings
+}
+
+/// Loads the file `--config` names, or the default file when it names none.
+/// Only the default file may be missing. A leading `~` in the file `--config`
+/// names becomes the home folder, and `settle` runs on the loaded settings.
+/// Nothing else looks up the home folder for a `~` or for the default
+/// library, so `read` and `settle` never touch the real one.
+pub fn load(flag: Option<&Path>) -> Result<Settings, Error> {
+	let dirs = etcetera::choose_base_strategy().ok();
+	let home = dirs.as_ref().map(|dirs| dirs.home_dir());
+	let settings = match flag {
+		Some(path) => read(&expand(path, home), true),
+		None => default_path().map_or_else(|| Ok(Settings::default()), |p| read(&p, false)),
+	}?;
+	Ok(settle(settings, home))
 }

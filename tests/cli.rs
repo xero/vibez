@@ -14,10 +14,12 @@ use std::{
 
 const BIN: &str = env!("CARGO_BIN_EXE_vibez");
 
-/// The built binary, cut off from the settings and the playlists of whoever
-/// runs the suite. Removing `HOME` or `APPDATA` isn't enough, because the
-/// real folder then comes from the user's record, or on Windows from the
-/// system. So both name a folder that no test writes into.
+/// The built binary, cut off from the settings, the playlists, and the home
+/// folder of whoever runs the suite. Windows takes the home folder from
+/// `USERPROFILE`, and macOS and Linux take it from `HOME`. Removing one of
+/// them or `APPDATA` isn't enough, because the real folder then comes from
+/// the user's record, or on Windows from the system. So all three name a
+/// folder that no test writes into.
 fn vibez() -> Command {
 	let nobody = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nobody");
 	let mut cmd = Command::new(BIN);
@@ -25,6 +27,7 @@ fn vibez() -> Command {
 		.env_remove("XDG_CONFIG_HOME")
 		.env_remove("XDG_DATA_HOME")
 		.env("HOME", &nobody)
+		.env("USERPROFILE", &nobody)
 		.env("APPDATA", &nobody);
 	cmd
 }
@@ -509,4 +512,93 @@ fn locked_list() {
 		(Some(0), String::new(), String::new())
 	);
 	assert_eq!(fs::read_to_string(lists.join("empty.m3u8")).unwrap(), "");
+}
+
+#[test]
+fn home_paths() {
+	// The path takes the form vibez writes one in, and that form folds a
+	// `//` in the target folder's path.
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("home_paths");
+	let _ = fs::remove_dir_all(&dir);
+	// Every child gets this home folder and this working folder. A `~` that
+	// nothing expands would name a folder under the working folder.
+	let (home, cwd) = (dir.join("home"), dir.join("cwd"));
+	fs::create_dir_all(&cwd).unwrap();
+	let lists = home.join("lists");
+	// The playlist holds one relative entry, with no file beside it. A file of
+	// that name is in the home folder's `Music`, and another is in a folder
+	// outside the home folder.
+	write(lists.join("mix.m3u8"), "far.mp3\n");
+	let audio = dir.join("audio");
+	let far = write(home.join("Music").join("far.mp3"), "");
+	let other = write(audio.join("far.mp3"), "");
+	// Each settings file writes the playlist folder with a `~`. The first has
+	// no `path` key, and it sits in the home folder for the `--config` run.
+	let playlists = "[library]\nplaylists = \"~/lists\"\n";
+	let config = |name: &str, path: &str| write(dir.join(name), &format!("{playlists}{path}"));
+	let unset = write(home.join("settings.toml"), playlists);
+	let tilde = config("tilde.toml", "path = \"~/Music\"\n");
+	let set = config("set.toml", &format!("path = '{}'\n", audio.display()));
+	let nope = config("nope.toml", "path = \"~/nope\"\n");
+
+	let child = || {
+		let mut cmd = vibez();
+		cmd.current_dir(&cwd)
+			.env("HOME", &home)
+			.env("USERPROFILE", &home);
+		cmd
+	};
+	// Standard output of a run that works and prints nothing to standard
+	// error.
+	let run = |config: &Path, args: &[&str]| {
+		let out = child()
+			.arg("--config")
+			.arg(config)
+			.args(args)
+			.output()
+			.unwrap();
+		let text = |bytes| String::from_utf8(bytes).unwrap();
+		assert_eq!(
+			(out.status.code(), &*text(out.stderr)),
+			(Some(0), ""),
+			"{args:?}"
+		);
+		text(out.stdout)
+	};
+	let line = |path: &Path| format!("{}\n", path.display());
+
+	// `playlists = "~/lists"` is the home folder's `lists`, so `--list` prints
+	// the playlist there and `--new` writes its file there.
+	assert_eq!(run(&unset, &["--list"]), "mix\n");
+	assert_eq!(run(&unset, &["--new", "fresh"]), "");
+	assert_eq!(fs::read_to_string(lists.join("fresh.m3u8")).unwrap(), "");
+
+	// `path = "~/Music"` is the home folder's `Music`, so the entry is found
+	// under it.
+	assert_eq!(run(&tilde, &["--show", "mix"]), line(&far));
+	// With no `path` key, that folder is the default library.
+	assert_eq!(run(&unset, &["--show", "mix"]), line(&far));
+	// A written `path` wins over the default, though the home folder's
+	// `Music` still holds its own file.
+	assert_eq!(run(&set, &["--show", "mix"]), line(&other));
+	assert!(far.is_file());
+
+	// `--config=~/settings.toml` reads the file of that name in the home
+	// folder. No shell is between the test and the binary, so the `~` reaches
+	// vibez as written.
+	let out = child()
+		.args(["--config=~/settings.toml", "--list"])
+		.output()
+		.unwrap();
+	assert!(out.status.success() && out.stderr.is_empty());
+	assert_eq!(String::from_utf8(out.stdout).unwrap(), "fresh\nmix\n");
+
+	// A written `path` that names no folder is still an error before the
+	// terminal is taken, and the error names the path under the home folder.
+	fails(child().arg("--config").arg(&nope), &home.join("nope"), &[]);
+
+	// No run made a folder named `~`.
+	assert!(!cwd.join("~").exists());
 }
