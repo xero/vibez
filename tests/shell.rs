@@ -132,9 +132,19 @@ impl Ui {
 	}
 }
 
+/// The border on every pane in every mode, which the frames written before
+/// `[border] always` expect.
+fn bordered() -> Border {
+	Border {
+		always: true,
+		..Border::default()
+	}
+}
+
 /// Settings with no alert and no animation, for tests about neither.
 fn quiet() -> Settings {
 	Settings {
+		border: bordered(),
 		alert: Alert {
 			duration_ms: 0,
 			error_ms: 0,
@@ -681,6 +691,7 @@ fn alert() {
 		"└────────────────┴────────────┘",
 	];
 	let settings = |show_normal| Settings {
+		border: bordered(),
 		colors: loud(),
 		alert: Alert {
 			show_normal,
@@ -764,6 +775,7 @@ fn alert() {
 #[test]
 fn error_alert() {
 	let settings = |error_ms| Settings {
+		border: bordered(),
 		colors: loud(),
 		alert: Alert {
 			error_ms,
@@ -899,6 +911,7 @@ fn border_and_padding() {
 		16,
 		5,
 		Settings {
+			border: bordered(),
 			alert: no_alert.clone(),
 			..Settings::default()
 		},
@@ -932,6 +945,7 @@ fn border_and_padding() {
 		29,
 		9,
 		Settings {
+			border: bordered(),
 			colors: loud(),
 			alert: no_alert,
 			..Settings::default()

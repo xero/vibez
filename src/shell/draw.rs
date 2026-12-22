@@ -17,7 +17,7 @@ use ratatui::{
 	widgets::{Block, Clear, Padding, Widget},
 };
 
-use super::Shell;
+use super::{Mode, Shell};
 use crate::{
 	app::Shared,
 	config::{Border, Settings},
@@ -54,14 +54,19 @@ pub fn draw(shell: &mut Shell, shared: &Shared, cfg: &Settings, frame: &mut Fram
 	// The rectangle of every pane whose border is drawn.
 	let mut drawn = vec![];
 	for pane in &panes {
-		// The block only measures. vibez draws the border itself.
+		// The block only measures. vibez draws the border itself, so a pane
+		// keeps its border cells when no border is drawn.
 		let inner = Block::bordered()
 			.padding(Padding::uniform(cfg.pane.padding))
 			.inner(pane.rect);
 		pane.item.draw(shared, cfg, inner, buf);
-		drawn.push(pane.rect);
-		if pane.focused {
-			focused = Some(pane.rect);
+		// Without `[border] always`, only the focused pane has a border, and
+		// only outside normal mode.
+		if cfg.border.always || (pane.focused && shell.mode != Mode::Normal) {
+			drawn.push(pane.rect);
+			if pane.focused {
+				focused = Some(pane.rect);
+			}
 		}
 	}
 	for r in &drawn {
