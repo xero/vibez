@@ -164,6 +164,13 @@ it first.
   `~/.local/share/vibez/playlists`, on macOS and Linux, and
   `%APPDATA%\vibez\playlists` on Windows. No test reads or writes the
   real data folder.
+- **Library folder:** `[library] path` when it is set. Otherwise `Music`
+  in the home folder when that is a folder, and no library when it
+  isn't. `config::load` fills that default in, and it expands a leading
+  `~` to the home folder in both `[library]` paths and in the file
+  `--config` names. A path expands only when its first part is exactly
+  `~`, so `~name` stays as written, and `~\` expands on Windows only. No
+  test reads the real home folder.
 - **Typed text:** a name or a find is typed in the header line of the
   playlist browser, and a tag's value is typed on its field's row on the
   tag screen. There is no fifth mode and no overlay for text.

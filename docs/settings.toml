@@ -134,19 +134,27 @@ enabled = true
 interval_ms = 100
 
 [library]
-# Both keys are unset by default, and TOML can't write an unset value, so
+# Neither key has a fixed default, and TOML can't write an unset value, so
 # each one sits here commented out with a sample. Each takes a path in
-# quotes. vibez does not expand a ~ in it. Write a Windows path in single
-# quotes, such as 'C:\Users\you\Music', where TOML keeps each backslash as
-# written. In double quotes a backslash starts an escape, so write each one
-# twice, as in "C:\\Users\\you\\Music". A path that holds a ' takes the
-# double quotes.
+# quotes. A path that is ~ alone, or that starts with ~/, has the ~ replaced
+# by your home folder, so "~/Music" is Music in it. On Windows a path that
+# starts with ~\ gets the same. A ~ anywhere else in a path stays as written,
+# and so does ~name, which vibez never reads as another user's home folder.
+# With no home folder a ~ stays as written too. Write a Windows path in
+# single quotes, such as 'C:\Users\you\Music', where TOML keeps each
+# backslash as written. In double quotes a backslash starts an escape, so
+# write each one twice, as in "C:\\Users\\you\\Music". A path that holds a '
+# takes the double quotes.
 
 # The folder searched for tracks when the command line names none. A
 # playlist's relative entry with no file beside the playlist is looked for
-# here too. Unset, a vibez started with no path and no playlist has an empty
-# queue, and the playlist browser lists no library.
-# path = "/home/you/music"
+# here too. Unset, it is Music in your home folder when that folder exists.
+# With no Music folder there, a vibez started with no path and no playlist
+# has an empty queue, and the playlist browser lists no library. A path
+# written here takes the default's place, and vibez uses it whether its
+# folder exists or not. So a written path whose folder is missing is an
+# error when vibez starts with no path and no playlist.
+# path = "~/Music"
 
 # The folder that holds the playlists, when it isn't the default one. Unset,
 # it is vibez/playlists in the data folder. On macOS and Linux that folder is
