@@ -906,7 +906,12 @@ fn border_and_padding() {
 	let middle = &solid[1..4];
 
 	// xero's three frames. The dashes run along the top and bottom edges
-	// and shift one cell every 100 ms. The sides stay solid.
+	// and shift one cell every 100 ms. The sides run the same pattern from
+	// the row under the top corners, and it shifts one row down. xero said
+	// of the sides: "i forgot to draw the verticle dashes in my origional
+	// example animations. but it's the same idea as the horizontal ones".
+	// The pane has three side rows, so one is dashed at a time, and `side`
+	// is its row in the frame.
 	let mut ui = Ui::new(
 		16,
 		5,
@@ -918,18 +923,21 @@ fn border_and_padding() {
 	);
 	assert_eq!(ui.rows(), solid);
 	ui.leader('f');
-	let frame = |ui: &Ui, top: &str, bottom: &str| {
+	let frame = |ui: &Ui, top: &str, bottom: &str, side: usize| {
 		let rows = ui.rows();
 		assert_eq!((rows[0].as_str(), rows[4].as_str()), (top, bottom));
-		assert_eq!(rows[1..4], *middle);
+		for (y, row) in (1..).zip(middle) {
+			let glyph = if y == side { "┆" } else { "│" };
+			assert_eq!(rows[y], row.replace('│', glyph));
+		}
 	};
-	frame(&ui, "┌┄─────┄────┄──┐", "└┄─────┄────┄──┘");
+	frame(&ui, "┌┄─────┄────┄──┐", "└┄─────┄────┄──┘", 1);
 	ui.wait(99);
-	frame(&ui, "┌┄─────┄────┄──┐", "└┄─────┄────┄──┘");
+	frame(&ui, "┌┄─────┄────┄──┐", "└┄─────┄────┄──┘", 1);
 	ui.wait(1);
-	frame(&ui, "┌─┄─────┄────┄─┐", "└─┄─────┄────┄─┘");
+	frame(&ui, "┌─┄─────┄────┄─┐", "└─┄─────┄────┄─┘", 2);
 	ui.wait(100);
-	frame(&ui, "┌──┄─────┄────┄┐", "└──┄─────┄────┄┘");
+	frame(&ui, "┌──┄─────┄────┄┐", "└──┄─────┄────┄┘", 3);
 
 	// No dashes in normal mode, and none with the animation off.
 	ui.code(KeyCode::Esc);

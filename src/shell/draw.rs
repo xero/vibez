@@ -147,18 +147,21 @@ fn tint(buf: &mut Buffer, r: Rect, color: Color) {
 
 // A dash goes by the cell and not by its glyph. It replaces only a cell that
 // is a plain line, so corners, tees, and crosses stay whole even in a set
-// where they share a glyph with the lines.
+// where they share a glyph with the lines. The top and bottom count the
+// pattern from the cell after the left corner, and the sides count it from
+// the row under the top corner. A step moves it one cell right and one down.
 fn march(buf: &mut Buffer, r: Rect, drawn: &[Rect], set: &Border, step: u64) {
 	let len = DASHES.len();
 	let shift = (step % len as u64) as usize;
 	for p in edge(r) {
 		// A plain line is never a corner cell, so `i` is at least 1.
-		let i = match lines(drawn, p) {
-			ways if ways == LEFT | RIGHT => p.x - r.x,
+		let (i, dash) = match lines(drawn, p) {
+			ways if ways == LEFT | RIGHT => (p.x - r.x, set.horizontal_dash),
+			ways if ways == UP | DOWN => (p.y - r.y, set.vertical_dash),
 			_ => continue,
 		};
 		if DASHES[(usize::from(i) - 1 + len - shift) % len] == b'x' {
-			buf[p].set_char(set.horizontal_dash);
+			buf[p].set_char(dash);
 		}
 	}
 }
