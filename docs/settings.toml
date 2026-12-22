@@ -85,7 +85,9 @@ artist = "reset"
 # The title on the now-playing screen.
 title = "reset"
 
-# An unselected list row's bar, and the scrollbar's track.
+# An unselected row's bar in the playlist browser and on the tag screen, the
+# marker on a list's row, the separator before a subtitle, and the
+# scrollbar's track.
 list_bar = "dark-gray"
 
 # The selected row's bar, the back glyph, and the bold text in the first
@@ -98,7 +100,8 @@ list_selected_bg = "reset"
 # Unselected text, subtitles, and the scrollbar's thumb.
 list_muted = "gray"
 
-# The marker on the current track.
+# The marker on the current track's row while a track plays, and the marker
+# after a tag field's unsaved value.
 list_accent = "cyan"
 
 # A track whose file is missing. Unselected text is list_muted, so this has
@@ -114,7 +117,10 @@ duration_ms = 1000
 # Flash the alert on the way back to normal mode too. Takes true or false.
 show_normal = false
 
-# How long a player error shows. Zero shows none.
+# How long an error or a refusal shows: a player error, a playlist or the
+# playlist folder that can't be read, a playlist change or a tag save that
+# fails, a key the playlist browser or the tag screen refuses, and a tag
+# value its field can't hold. Zero shows none.
 error_ms = 3000
 
 [animation]

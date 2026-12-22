@@ -98,13 +98,16 @@ pub struct Colors {
 	/// The artist and the title on the now-playing screen.
 	pub artist: Color,
 	pub title: Color,
-	/// An unselected list row's bar, and the scrollbar's track.
+	/// An unselected row's bar in the playlist browser and on the tag screen,
+	/// the marker on a list's row, the separator before a subtitle, and the
+	/// scrollbar's track.
 	pub list_bar: Color,
 	pub list_bar_selected: Color,
 	pub list_selected_bg: Color,
 	/// Unselected text, subtitles, and the scrollbar's thumb.
 	pub list_muted: Color,
-	/// The marker on the current track.
+	/// The marker on the current track's row while a track plays, and the
+	/// marker after a tag field's unsaved value.
 	pub list_accent: Color,
 	/// A track whose file is missing. Unselected text is `list_muted`, so
 	/// this has to be dimmer than that to show.
@@ -136,7 +139,10 @@ pub struct Alert {
 	pub duration_ms: u32,
 	/// Flash the alert on the way back to normal mode too.
 	pub show_normal: bool,
-	/// How long a player error shows. Zero shows none.
+	/// How long an error or a refusal shows: a player error, a playlist or
+	/// the playlist folder that can't be read, a playlist change or a tag
+	/// save that fails, a key the playlist browser or the tag screen refuses,
+	/// and a tag value its field can't hold. Zero shows none.
 	pub error_ms: u32,
 }
 
