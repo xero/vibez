@@ -3998,3 +3998,230 @@ cross = "╬"
 		assert!(err.contains("line 2"), "line 2 is missing from: {err}");
 	}
 }
+
+#[test]
+fn borders_off() {
+	// The `[border]` table is the default one, so `always` is off.
+	let settings = |enabled| Settings {
+		colors: loud(),
+		alert: Alert {
+			duration_ms: 0,
+			..Alert::default()
+		},
+		animation: Animation {
+			enabled,
+			..Animation::default()
+		},
+		..Settings::default()
+	};
+	let colors = loud();
+	let one = [
+		"                               ",
+		" now playing                   ",
+		"                               ",
+		"                               ",
+		"                               ",
+		"                               ",
+		"                               ",
+	];
+	let two = [
+		"                               ",
+		" now playing    now playing    ",
+		"                               ",
+		"                               ",
+		"                               ",
+		"                               ",
+		"                               ",
+	];
+
+	// Normal mode draws no border, with one pane and with two.
+	let mut ui = Ui::new(31, 7, settings(true));
+	assert_eq!(ui.rows(), one);
+	ui.leader('v');
+	assert_eq!(ui.rows(), two);
+
+	// The content sits in the cells it has with `always = true`.
+	let mut twin = Ui::new(
+		31,
+		7,
+		Settings {
+			border: bordered(),
+			..settings(true)
+		},
+	);
+	twin.leader('v');
+	assert_eq!(twin.rows()[1].replace('│', " "), two[1]);
+
+	// Every other mode draws the focused pane's rectangle and no other
+	// border cell. The right pane has the focus. Its left corners stay
+	// corners beside the neighbour, every cell of it has the focus color,
+	// and all four edges carry the dashes.
+	let right = Rect::new(15, 0, 16, 7);
+	for mode in ['f', 'r', 'm'] {
+		ui.leader(mode);
+		assert_eq!(
+			ui.rows(),
+			[
+				"               ┌┄─────┄────┄──┐",
+				" now playing   ┆now playing   ┆",
+				"               │              │",
+				"               │              │",
+				"               │              │",
+				"               │              │",
+				"               └┄─────┄────┄──┘",
+			],
+			"after the leader and {mode}"
+		);
+		assert_border_colors(&ui, &[right], right, colors.border, colors.border_focus);
+	}
+
+	// A step of the clock moves the dashes one cell right along the top and
+	// bottom, and one row down the sides.
+	ui.wait(100);
+	assert_eq!(
+		ui.rows(),
+		[
+			"               ┌─┄─────┄────┄─┐",
+			" now playing   │now playing   │",
+			"               ┆              ┆",
+			"               │              │",
+			"               │              │",
+			"               │              │",
+			"               └─┄─────┄────┄─┘",
+		]
+	);
+
+	// Back in normal mode the border is gone.
+	ui.code(KeyCode::Esc);
+	assert_eq!(ui.rows(), two);
+
+	// With the animation off the rectangle has no dash.
+	let mut ui = Ui::new(31, 7, settings(false));
+	ui.leader('v');
+	ui.leader('f');
+	ui.wait(100);
+	assert_eq!(
+		ui.rows(),
+		[
+			"               ┌──────────────┐",
+			" now playing   │now playing   │",
+			"               │              │",
+			"               │              │",
+			"               │              │",
+			"               │              │",
+			"               └──────────────┘",
+		]
+	);
+}
+
+#[test]
+fn border_glyphs() {
+	// Thirteen different glyphs. The alert and the animation are on.
+	let double = Border {
+		always: true,
+		horizontal: '═',
+		vertical: '║',
+		horizontal_dash: '┅',
+		vertical_dash: '┇',
+		top_left: '╔',
+		top_right: '╗',
+		bottom_left: '╚',
+		bottom_right: '╝',
+		tee_top: '╦',
+		tee_bottom: '╩',
+		tee_left: '╠',
+		tee_right: '╣',
+		cross: '╬',
+	};
+	let mut ui = Ui::new(
+		31,
+		9,
+		Settings {
+			border: double,
+			..Settings::default()
+		},
+	);
+
+	// Two panes over two, so the frame holds a cross and all four tees. The
+	// focus ends on the bottom-left pane. Each cell takes the glyph for the
+	// directions its lines leave it in.
+	ui.leader('v');
+	ui.leader('s');
+	ui.leader('f');
+	ui.key('h');
+	ui.code(KeyCode::Esc);
+	ui.leader('s');
+	assert_eq!(
+		ui.rows(),
+		[
+			"╔══════════════╦══════════════╗",
+			"║now playing   ║now playing   ║",
+			"║              ║              ║",
+			"║              ║              ║",
+			"╠══════════════╬══════════════╣",
+			"║now playing   ║now playing   ║",
+			"║              ║              ║",
+			"║              ║              ║",
+			"╚══════════════╩══════════════╝",
+		]
+	);
+
+	// In focus mode the focused pane's top and bottom edges take
+	// `horizontal_dash` and its sides take `vertical_dash`, on the pattern.
+	// Its corner, its tees, and the cross stay whole. The alert box draws
+	// with the same lines and corners, and it takes a tee where the frame's
+	// right line and the bottom-right pane's bottom line end at it.
+	ui.leader('f');
+	assert_eq!(
+		ui.rows(),
+		[
+			"╔══════════════╦══════════════╗",
+			"║now playing   ║now playing   ║",
+			"║              ║              ║",
+			"║              ║              ║",
+			"╠┅═════┅════┅══╬══════════════╣",
+			"┇now playing   ┇now playing   ║",
+			"║              ║ ╔════════════╣",
+			"║              ║ ║ focus mode ║",
+			"╚┅═════┅════┅══╩═╩════════════╝",
+		]
+	);
+
+	// xero's shade set, where the corners and the lines share a glyph. The
+	// corners keep it while the dashes run.
+	let shade = Border {
+		always: true,
+		horizontal: '▒',
+		vertical: '▒',
+		horizontal_dash: '░',
+		vertical_dash: '░',
+		top_left: '▒',
+		top_right: '▒',
+		bottom_left: '▒',
+		bottom_right: '▒',
+		..Border::default()
+	};
+	let mut ui = Ui::new(
+		16,
+		5,
+		Settings {
+			border: shade,
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			..Settings::default()
+		},
+	);
+	ui.leader('f');
+	assert_eq!(
+		ui.rows(),
+		[
+			"▒░▒▒▒▒▒░▒▒▒▒░▒▒▒",
+			"░now playing   ░",
+			"▒              ▒",
+			"▒              ▒",
+			"▒░▒▒▒▒▒░▒▒▒▒░▒▒▒",
+		]
+	);
+}
