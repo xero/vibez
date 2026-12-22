@@ -38,6 +38,13 @@ use vibez::model::tags::{Field, NO_FILE, NUMBER, Row, SEVERAL, TWO_TAGS, Tags, V
 // The border tests use this.
 use vibez::config::Border;
 
+// The example settings test uses these.
+use serde::{
+	Deserialize,
+	de::{self, DeserializeSeed, Deserializer, IntoDeserializer, MapAccess, Visitor},
+	forward_to_deserialize_any,
+};
+
 // The default colors.
 const BORDER: Color = Color::Reset;
 const FOCUS: Color = Color::Cyan;
@@ -4224,4 +4231,121 @@ fn border_glyphs() {
 			"▒░▒▒▒▒▒░▒▒▒▒░▒▒▒",
 		]
 	);
+}
+
+// Each table of the settings and its keys, in the order the code declares
+// them.
+type Seen = Vec<(&'static str, &'static [&'static str])>;
+
+/// A deserializer with no input. serde's derive hands `deserialize_struct`
+/// the field names of a settings type, and this records them. So the list
+/// comes from the code, and it holds a key whose default is unset, which a
+/// serialized `Settings::default()` would leave out.
+struct Probe<'a> {
+	seen: &'a mut Seen,
+	table: Option<&'static str>,
+}
+
+struct Keys<'a> {
+	seen: &'a mut Seen,
+	left: std::slice::Iter<'static, &'static str>,
+	table: Option<&'static str>,
+}
+
+impl<'de> MapAccess<'de> for Keys<'_> {
+	type Error = de::value::Error;
+
+	fn next_key_seed<K: DeserializeSeed<'de>>(
+		&mut self,
+		seed: K,
+	) -> Result<Option<K::Value>, Self::Error> {
+		self.table = self.left.next().copied();
+		self.table
+			.map(|table| seed.deserialize(table.into_deserializer()))
+			.transpose()
+	}
+
+	fn next_value_seed<V: DeserializeSeed<'de>>(
+		&mut self,
+		seed: V,
+	) -> Result<V::Value, Self::Error> {
+		seed.deserialize(Probe {
+			seen: self.seen,
+			table: self.table,
+		})
+	}
+}
+
+impl<'de> Deserializer<'de> for Probe<'_> {
+	type Error = de::value::Error;
+
+	// A table that is no struct has no field list to record.
+	fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+		Err(de::Error::custom(format!("{:?} is no struct", self.table)))
+	}
+
+	fn deserialize_struct<V: Visitor<'de>>(
+		self,
+		_: &'static str,
+		fields: &'static [&'static str],
+		visitor: V,
+	) -> Result<V::Value, Self::Error> {
+		// The root gives a probe for each table. A table records its keys
+		// and gives none of them, so serde fills it with its defaults.
+		let left: &[&str] = match self.table {
+			Some(table) => {
+				self.seen.push((table, fields));
+				&[]
+			}
+			None => fields,
+		};
+		visitor.visit_map(Keys {
+			seen: self.seen,
+			left: left.iter(),
+			table: None,
+		})
+	}
+
+	forward_to_deserialize_any! {
+		bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes
+		byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map
+		enum identifier ignored_any
+	}
+}
+
+#[test]
+fn example_config() {
+	// Read when the test runs and not when it is built, so an edit to the
+	// file needs no rebuild.
+	let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/settings.toml"));
+	assert_eq!(config::read(path, true).unwrap(), Settings::default());
+
+	let mut code = Seen::new();
+	Settings::deserialize(Probe {
+		seen: &mut code,
+		table: None,
+	})
+	.unwrap();
+	let code: Vec<_> = code.iter().map(|(t, keys)| (*t, keys.to_vec())).collect();
+
+	// A key is `key = value` at the start of a line, and a key whose default
+	// is unset is `# key = value`. No other comment in the file has that
+	// shape. The key is a bare key of the TOML specification, Keys, which
+	// holds only ASCII letters, digits, underscores, and hyphens.
+	let text = fs::read_to_string(path).unwrap();
+	let mut file: Vec<(&str, Vec<&str>)> = vec![];
+	for line in text.lines() {
+		if let Some(table) = line.strip_prefix('[') {
+			file.push((table.trim_end_matches(']'), vec![]));
+		} else if let Some((key, _)) = line.strip_prefix("# ").unwrap_or(line).split_once(" = ")
+			&& key
+				.bytes()
+				.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+		{
+			let table = file.last_mut().expect("a key above the first table");
+			table.1.push(key);
+		}
+	}
+	// Every table and key of the code, in the code's order, and no other.
+	assert_eq!(file, code);
 }
