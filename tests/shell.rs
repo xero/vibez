@@ -39,6 +39,7 @@ use vibez::model::tags::{Field, NO_FILE, NUMBER, Row, SEVERAL, TWO_TAGS, Tags, V
 use vibez::config::Border;
 
 // The example settings test uses these.
+use serde::de::value::MapDeserializer;
 use serde::{
 	Deserialize,
 	de::{self, DeserializeSeed, Deserializer, IntoDeserializer, MapAccess, Visitor},
@@ -4334,6 +4335,7 @@ fn example_config() {
 	// holds only ASCII letters, digits, underscores, and hyphens.
 	let text = fs::read_to_string(path).unwrap();
 	let mut file: Vec<(&str, Vec<&str>)> = vec![];
+	let mut commented = vec![];
 	for line in text.lines() {
 		if let Some(table) = line.strip_prefix('[') {
 			file.push((table.trim_end_matches(']'), vec![]));
@@ -4344,8 +4346,27 @@ fn example_config() {
 		{
 			let table = file.last_mut().expect("a key above the first table");
 			table.1.push(key);
+			if line.starts_with('#') {
+				commented.push((table.0, key));
+			}
 		}
 	}
 	// Every table and key of the code, in the code's order, and no other.
 	assert_eq!(file, code);
+
+	// A key is commented out when its default is unset, and only then. The
+	// code says which keys those are. Here serde gets one key with no value.
+	// An `Option` takes that as `None`, and a type that needs a value refuses
+	// it. The key's default is unset when the load gives the defaults.
+	let unset = |table: &'static str, key: &'static str| {
+		let key = MapDeserializer::<_, de::value::Error>::new([(key, ())].into_iter());
+		let table = MapDeserializer::<_, de::value::Error>::new([(table, key)].into_iter());
+		Settings::deserialize(table).is_ok_and(|set| set == Settings::default())
+	};
+	let unset: Vec<_> = code
+		.iter()
+		.flat_map(|(table, keys)| keys.iter().map(move |key| (*table, *key)))
+		.filter(|(table, key)| unset(table, key))
+		.collect();
+	assert_eq!(commented, unset);
 }
