@@ -35,6 +35,9 @@ use std::path::PathBuf;
 // The tag slice's tests use these.
 use vibez::model::tags::{Field, NO_FILE, NUMBER, Row, SEVERAL, TWO_TAGS, Tags, Value};
 
+// The border tests use this.
+use vibez::config::Border;
+
 // The default colors.
 const BORDER: Color = Color::Reset;
 const FOCUS: Color = Color::Cyan;
@@ -1032,6 +1035,7 @@ fn config() {
 	// With no file, every key takes its default.
 	let defaults = Settings {
 		pane: Pane { padding: 0 },
+		border: Border::default(),
 		colors: Colors {
 			border: Color::Reset,
 			border_focus: Color::Cyan,
@@ -1117,6 +1121,7 @@ interval_ms = 40
 		config::read(&file, true).unwrap(),
 		Settings {
 			pane: Pane { padding: 2 },
+			border: Border::default(),
 			colors: Colors {
 				border: Color::Rgb(0x10, 0x20, 0x30),
 				border_focus: Color::LightRed,
@@ -3886,4 +3891,88 @@ fn typed_control() {
 	assert_eq!(ui.rows()[1], row("name: xy▏"));
 	ui.code(KeyCode::Enter);
 	assert!(lists.join("xy.m3u8").exists());
+}
+
+#[test]
+fn border_config() {
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("border_config");
+	fs::create_dir_all(&dir).unwrap();
+	let read = |text: &str| {
+		let file = dir.join("settings.toml");
+		fs::write(&file, text).unwrap();
+		config::read(&file, true).map(|settings| settings.border)
+	};
+
+	// Each of the fourteen keys lands in its own field.
+	let set = r#"
+[border]
+always = true
+horizontal = "═"
+vertical = "║"
+horizontal_dash = "┅"
+vertical_dash = "┇"
+top_left = "╔"
+top_right = "╗"
+bottom_left = "╚"
+bottom_right = "╝"
+tee_top = "╦"
+tee_bottom = "╩"
+tee_left = "╠"
+tee_right = "╣"
+cross = "╬"
+"#;
+	assert_eq!(
+		read(set).unwrap(),
+		Border {
+			always: true,
+			horizontal: '═',
+			vertical: '║',
+			horizontal_dash: '┅',
+			vertical_dash: '┇',
+			top_left: '╔',
+			top_right: '╗',
+			bottom_left: '╚',
+			bottom_right: '╝',
+			tee_top: '╦',
+			tee_bottom: '╩',
+			tee_left: '╠',
+			tee_right: '╣',
+			cross: '╬',
+		}
+	);
+
+	// A file with no `[border]` table leaves the borders off and the glyphs
+	// at their defaults.
+	assert_eq!(
+		read("[pane]\npadding = 1\n").unwrap(),
+		Border {
+			always: false,
+			horizontal: '─',
+			vertical: '│',
+			horizontal_dash: '┄',
+			vertical_dash: '┆',
+			top_left: '┌',
+			top_right: '┐',
+			bottom_left: '└',
+			bottom_right: '┘',
+			tee_top: '┬',
+			tee_bottom: '┴',
+			tee_left: '├',
+			tee_right: '┤',
+			cross: '┼',
+		}
+	);
+
+	// An unknown key is an error, and so is a glyph that is empty or longer
+	// than one character. Each fault sits on line 2.
+	for text in [
+		"[border]\ngap = 1\n",
+		"[border]\nvertical = \"\"\n",
+		"[border]\nvertical = \"││\"\n",
+	] {
+		let err = read(text).unwrap_err().to_string();
+		assert!(err.contains("line 2"), "line 2 is missing from: {err}");
+	}
 }

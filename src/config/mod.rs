@@ -24,6 +24,7 @@ pub use keymap::Keymap;
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
 	pub pane: Pane,
+	pub border: Border,
 	pub colors: Colors,
 	pub alert: Alert,
 	pub animation: Animation,
@@ -37,6 +38,54 @@ pub struct Settings {
 pub struct Pane {
 	/// Blank cells between a pane's border and its content.
 	pub padding: u16,
+}
+
+/// When a pane's border is drawn, and the glyph for each of its cells. A
+/// glyph is a `char`, so the type refuses an empty one and a longer one at
+/// load. Nothing checks how wide the character draws.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Border {
+	/// Draw every pane's border in every mode. Without it only the focused
+	/// pane has one, and only outside normal mode.
+	pub always: bool,
+	pub horizontal: char,
+	pub vertical: char,
+	/// What the animation puts in the focused pane's lines.
+	pub horizontal_dash: char,
+	pub vertical_dash: char,
+	pub top_left: char,
+	pub top_right: char,
+	pub bottom_left: char,
+	pub bottom_right: char,
+	/// A tee is named for the frame edge it sits on, so `tee_top` has no
+	/// line going up.
+	pub tee_top: char,
+	pub tee_bottom: char,
+	pub tee_left: char,
+	pub tee_right: char,
+	pub cross: char,
+}
+
+impl Default for Border {
+	fn default() -> Self {
+		Self {
+			always: false,
+			horizontal: '─',
+			vertical: '│',
+			horizontal_dash: '┄',
+			vertical_dash: '┆',
+			top_left: '┌',
+			top_right: '┐',
+			bottom_left: '└',
+			bottom_right: '┘',
+			tee_top: '┬',
+			tee_bottom: '┴',
+			tee_left: '├',
+			tee_right: '┤',
+			cross: '┼',
+		}
+	}
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
