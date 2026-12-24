@@ -8,12 +8,14 @@
 
 // The radial mode and the scope's gain are ported from sawari-vis at
 // dfce8b5, src/modes.rs and src/dsp.rs. The Lorenz mode is ported from
-// cli-visualizer at 5ef9681, src/Transformer/LorenzTransformer.cpp. Both
-// projects come under the license that follows. The other modes are written
-// from the math of the sources their comments name.
+// cli-visualizer at 5ef9681, src/Transformer/LorenzTransformer.cpp. The
+// scope's columns are ported from cava at 73496b1, waveform_envelope of
+// waveform.h. All three projects come under the license that follows. The
+// other modes are written from the math of the sources their comments name.
 //
 // Copyright (c) 2026 Mortal
 // Copyright (c) 2015 Darby A Payne
+// Copyright (c) 2015 Karl Stavestrand <karl@stavestrand.no>
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
