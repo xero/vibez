@@ -76,11 +76,10 @@ fn child() {
 		// The mark is lifted once the guarded read ends, so the same
 		// thread's next panic is not taken for a caught one.
 		"fatal after caught" => die(|| assert_eq!(caught(), None)),
-		// ratatui's init takes the current hook and sets one that restores
-		// the terminal and then calls the taken hook. The stand-in is put
-		// on the same way, and it prints where ratatui's restores. The
-		// second call of `hook` is the step `term::init` runs after that
-		// init.
+		// A hook put on top of vibez's, the way ratatui's init adds one
+		// that restores and then calls the hook under it. A later call of
+		// `hook` drops it, so it never runs. The stand-in prints where
+		// such a hook would restore.
 		"rehook" => {
 			let under = panic::take_hook();
 			panic::set_hook(Box::new(move |info| {
