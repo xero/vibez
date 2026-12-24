@@ -14,4 +14,5 @@ pub mod model;
 pub mod player;
 pub mod screens;
 pub mod shell;
+pub mod synesthesia;
 pub mod term;

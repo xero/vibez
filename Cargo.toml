@@ -18,6 +18,7 @@ png = "0.18.1"
 ratatui = { version = "0.30.2", features = ["serde"] }
 ratatui-hypertile = "0.4.2"
 rodio = "0.23.0"
+rustfft = "6.4.1"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 zune-jpeg = { version = "0.5.19", default-features = false, features = ["std"] }
