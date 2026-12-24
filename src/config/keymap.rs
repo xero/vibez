@@ -70,13 +70,15 @@ impl Leader {
 	// src/event/sys/unix/parse.rs reports that byte as Tab, as Enter, as
 	// Esc, as space with ctrl, as a small letter with ctrl, or as a digit
 	// from `4` to `7` with ctrl. Alt is an Esc sent first, and it stays on
-	// every one of them but Esc.
+	// every one of them but Esc, because two Escs are reported as one. So
+	// alt with Esc arrives as Esc too.
 	fn sent(&self) -> Option<String> {
-		let KeyCode::Char(c) = self.code else {
-			return None;
+		let c = match self.code {
+			KeyCode::Esc if self.mods == KeyModifiers::ALT => return Some("Escape".into()),
+			KeyCode::Char(c) if self.mods.contains(KeyModifiers::CONTROL) => c,
+			_ => return None,
 		};
 		let (ctrl, key) = match c {
-			_ if !self.mods.contains(KeyModifiers::CONTROL) => return None,
 			'i' | 'I' => ("", "Tab".into()),
 			'm' | 'M' => ("", "Enter".into()),
 			'[' => return Some("Escape".into()),
@@ -91,6 +93,13 @@ impl Leader {
 			""
 		};
 		Some(format!("{ctrl}{alt}{key}"))
+	}
+
+	// Whether a press of the leader arrives as no key on macOS and Linux.
+	// The Esc that alt sends, with `[` or `O` after it, starts an escape
+	// sequence, and `parse_event` holds it until the next key ends it.
+	fn opens(&self) -> bool {
+		self.mods == KeyModifiers::ALT && matches!(self.code, KeyCode::Char('[' | 'O'))
 	}
 }
 
@@ -208,13 +217,18 @@ impl FromStr for Leader {
 
 	/// Reads a leader as tmux spells a key. A key that is spelled wrong is
 	/// an error, and so is one that a keymap table binds or a screen takes
-	/// with no row. A ctrl key that macOS and Linux report as another key
-	/// could never be pressed there, so it is an error that names the key
-	/// it arrives as.
+	/// with no row. A ctrl or alt key that macOS and Linux report as another
+	/// key, or as none, could never be pressed there, so it is an error
+	/// that names the key it arrives as.
 	fn from_str(text: &str) -> Result<Self, String> {
 		let leader = spelled(text).ok_or_else(|| {
 			format!("{text:?} is no key as tmux spells one, such as \"C-w\", \"M-a\", or \"~\"")
 		})?;
+		if leader.opens() {
+			return Err(format!(
+				"{text:?} arrives as no key on macOS and Linux, where it starts an escape sequence"
+			));
+		}
 		if let Some(sent) = leader.sent() {
 			let fix = match sent.parse::<Self>() {
 				Ok(_) => "so spell the leader that way".into(),

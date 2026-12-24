@@ -5942,18 +5942,28 @@ fn leader_key_config() {
 		"F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "Home", "IC", "NPage",
 		"PageDown", "PgDn", "PPage", "PageUp", "PgUp", "Space", "Tab",
 	];
-	let keys: Vec<_> = names
-		.iter()
-		.map(|name| key(&format!("M-{name}")).unwrap_or_else(|e| panic!("{name}: {e}")))
-		.collect();
+	let keys: Vec<_> = names.iter().map(|name| key(&format!("M-{name}"))).collect();
+	// A name that is no key fails as one tmux doesn't spell. Alt with Esc is
+	// a key vibez can't take, and its error shows the name is a key.
+	let taken = ["Escape"];
 	// The section gives page down three names and page up three, and every
 	// other name is a key of its own.
 	for (a, name) in names.iter().enumerate() {
+		match &keys[a] {
+			Ok(_) => assert!(!taken.contains(name), "{name}"),
+			Err(e) => assert!(
+				taken.contains(name) && e.contains("is already a key in"),
+				"{name}: {e}"
+			),
+		}
 		for (b, other) in names.iter().enumerate() {
+			let (Ok(key), Ok(twin)) = (&keys[a], &keys[b]) else {
+				continue;
+			};
 			let page = |n: &&str| ["NPage", "PageDown", "PgDn"].contains(n);
 			let up = |n: &&str| ["PPage", "PageUp", "PgUp"].contains(n);
 			let same = a == b || page(name) && page(other) || up(name) && up(other);
-			assert_eq!(keys[a] == keys[b], same, "{name} {other}");
+			assert_eq!(key == twin, same, "{name} {other}");
 		}
 	}
 	// The names vibez binds nowhere load bare too.
@@ -6007,6 +6017,8 @@ fn leader_key_config() {
 		("C-m", "Enter", "the track metadata screen"),
 		("C-[", "Escape", "focus mode"),
 		("C-M-[", "Escape", "focus mode"),
+		// Alt is an Esc sent first, and two Escs are reported as one.
+		("M-Escape", "Escape", "focus mode"),
 	] {
 		let error = load(spelling).unwrap_err();
 		let said = format!(
@@ -6014,6 +6026,14 @@ fn leader_key_config() {
 		);
 		assert!(error.contains(&said), "{spelling}: {error}");
 	}
+	// The Esc that alt sends, with `[` or `O` after it, starts an escape
+	// sequence there, so the key never arrives. A small `o` starts none.
+	for spelling in ["M-[", "M-O"] {
+		let error = load(spelling).unwrap_err();
+		let said = format!("{spelling:?} arrives as no key on macOS and Linux");
+		assert!(error.contains(&said), "{spelling}: {error}");
+	}
+	assert!(load("M-o").is_ok());
 	// A control character is no key either, and the value is a string.
 	for value in ["\"\\t\"", "\"\\u001b\"", "5", "[\"~\"]"] {
 		let text = format!("[keys]\nleader = {value}\n");
@@ -6156,7 +6176,6 @@ fn leader_key_custom() {
 		("M-Right", KeyCode::Right, alt),
 		("M-End", End, alt),
 		("M-Enter", Enter, alt),
-		("M-Escape", Esc, alt),
 		("M-Home", Home, alt),
 		("M-NPage", PageDown, alt),
 		("M-PageDown", PageDown, alt),
