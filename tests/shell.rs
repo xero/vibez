@@ -5846,16 +5846,18 @@ fn held_release() {
 	let mut ui = long_list("held_release");
 	let j = KeyCode::Char('j');
 
-	// Windows sends a release after each press of a held key. A release
-	// never acts, and the presses around it are still one step.
+	// Windows sends a release when a key comes up, and none while the key
+	// is held. So a release between two presses of one key means two taps.
+	// The release never acts, and each of the three taps does.
 	let kind = crossterm::event::KeyEventKind::Release;
 	let up = Event::Key(KeyEvent::new_with_kind(j, KeyModifiers::NONE, kind));
 	let waiting = [pressed(j), up.clone(), pressed(j), up, pressed(j)];
 	let left = turn(&mut ui, waiting);
-	assert_eq!((place(&ui), left), (("01".into(), Some(4)), 0));
+	assert_eq!((place(&ui), left), (("01".into(), Some(6)), 0));
 
 	// While a Synesthesia pane plays, the player's sample events land
-	// between the presses of a held key, and those presses are one step too.
+	// between the presses of a held key, and those presses are one step.
+	// The cursor is on the fourth row, so that step moves the window.
 	let sound = || {
 		Event::Player(player::Event::Samples {
 			rate: 44100,
@@ -5866,5 +5868,5 @@ fn held_release() {
 	let (a, b, c, d) = (sound(), sound(), sound(), sound());
 	let waiting = [pressed(j), a, b, pressed(j), c, d, pressed(j)];
 	let left = turn(&mut ui, waiting);
-	assert_eq!((place(&ui), left), (("01".into(), Some(5)), 0));
+	assert_eq!((place(&ui), left), (("02".into(), Some(6)), 0));
 }

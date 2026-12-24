@@ -570,9 +570,10 @@ impl App {
 	/// frame for each of them, and none of them can pile up when a frame takes
 	/// longer than the time between two of them. A held key's waiting repeats
 	/// act once. A press of the key that was pressed last is dropped while
-	/// `merged` holds for it, whatever releases, tags, and sample events came
-	/// between the two. Once an event quits vibez, the turn takes no more. A
-	/// test calls this, because `run` takes the real terminal.
+	/// `merged` holds for it, whatever tags and sample events came between
+	/// the two. A release of that key ends the merge, so the press after it
+	/// acts. Once an event quits vibez, the turn takes no more. A test calls
+	/// this, because `run` takes the real terminal.
 	pub fn turn(&mut self, event: Event, events: &Receiver<Event>) -> Result<()> {
 		let (mut event, mut held, quit) = (Some(event), None, self.quit);
 		while let Some(next) = event {
@@ -581,12 +582,19 @@ impl App {
 			}
 			// With no keyboard protocol on, a terminal marks no repeat, so a
 			// repeat is a press of the same key with the same modifiers.
-			let press = match next {
-				Event::Key(key) if key.kind == KeyEventKind::Press => Some(key),
+			let key = match next {
+				Event::Key(key) => Some(key),
 				_ => None,
 			};
-			let same = |key: KeyEvent| held == Some((key.code, key.modifiers));
-			if !press.is_some_and(|key| same(key) && self.merged(key)) {
+			let same = key.is_some_and(|key| held == Some((key.code, key.modifiers)));
+			let kind = |kind| key.filter(|key| key.kind == kind);
+			// Windows sends a release when a key comes up and none while it
+			// is held, so the next press of that key is a new tap.
+			if same && kind(KeyEventKind::Release).is_some() {
+				held = None;
+			}
+			let press = kind(KeyEventKind::Press);
+			if !press.is_some_and(|key| same && self.merged(key)) {
 				held = press.map(|key| (key.code, key.modifiers)).or(held);
 				self.update(next, Instant::now());
 			}
