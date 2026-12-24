@@ -30,8 +30,9 @@ use crate::{
 		tags::{self, Field, SaveError, Tags},
 	},
 	player::{self, Command, Output, State},
-	screens::View,
+	screens::{Screen, View},
 	shell::{self, Dir, Lookup, Mode, Shell, Split},
+	synesthesia::Analyzer,
 	term,
 };
 
@@ -245,6 +246,9 @@ pub struct Shared {
 	pub sheet: Option<Tags>,
 	/// The current track's cover.
 	pub cover: Cover,
+	/// What Synesthesia draws from. It holds nothing until samples come, and
+	/// nothing again once no pane shows that screen.
+	pub synesthesia: Analyzer,
 }
 
 // The longer side of a cover as the worker keeps it, in pixels. A cover can
@@ -409,6 +413,8 @@ pub struct App {
 	/// The sender of the path whose full tags the tag worker reads. There is
 	/// none until `sheet`.
 	full: Option<Sender<PathBuf>>,
+	/// What the player was last told: whether to send its samples.
+	listening: bool,
 	quit: bool,
 }
 
@@ -423,6 +429,7 @@ impl App {
 			player: None,
 			worker: None,
 			full: None,
+			listening: false,
 			quit: false,
 		}
 	}
@@ -463,6 +470,9 @@ impl App {
 		self.player = Some(player);
 		self.shared.queue = queue.clone();
 		self.send(Command::Load(queue));
+		// This player has heard no `Listen` yet.
+		self.listening = false;
+		self.listen();
 	}
 
 	/// Takes the sender of the paths the tag worker reads. A test holds the
@@ -495,6 +505,23 @@ impl App {
 
 	fn alert(&mut self, text: &str, now: Instant) {
 		self.shell.flash(text, self.settings.alert.error_ms, now);
+	}
+
+	// Tells the player whether any pane shows Synesthesia, and only when the
+	// answer changes. The player sends its samples while one does. When the
+	// last one leaves, what the analyzer made of the sound goes too, so a
+	// pane that comes back later never draws a sound that is long over.
+	fn listen(&mut self) {
+		let mut shown = false;
+		let panes = &mut self.shell.panes;
+		panes.each_mut(|view, _| shown |= view.screen == Screen::Synesthesia);
+		if shown != self.listening {
+			self.listening = shown;
+			self.send(Command::Listen(shown));
+			if !shown {
+				self.shared.synesthesia = Analyzer::default();
+			}
+		}
 	}
 
 	pub fn quit(&self) -> bool {
@@ -655,8 +682,19 @@ impl App {
 			player::Event::Position(at) => shared.position = at,
 			player::Event::Volume(volume) => shared.volume = volume,
 			player::Event::NoDevice => shared.silent = true,
-			// Nothing draws the samples yet.
-			player::Event::Samples { .. } => {}
+			// An event can hold no samples, and the rate and the channel count
+			// can change from one track to the next. The analyzer takes both.
+			// A few events can still be on their way when the last Synesthesia
+			// pane leaves, and those are dropped, so the analyzer stays empty.
+			player::Event::Samples {
+				rate,
+				channels,
+				samples,
+			} => {
+				if self.listening {
+					shared.synesthesia.feed(rate, channels, &samples);
+				}
+			}
 			player::Event::Error(error) => {
 				self.shell.flash(&error, self.settings.alert.error_ms, now);
 			}
@@ -806,8 +844,16 @@ impl App {
 			Action::Quit => self.quit = true,
 			Action::Leader => self.shell.lead(),
 			Action::Mode(mode) => self.shell.set_mode(mode, &self.settings, now),
-			Action::Split(how) => panes.split(how, |from| View::new(from.screen)),
-			Action::Close => panes.close(),
+			// A split, a close, and a screen step each change the panes or
+			// what one shows, so the player hears of each.
+			Action::Split(how) => {
+				panes.split(how, |from| View::new(from.screen));
+				self.listen();
+			}
+			Action::Close => {
+				panes.close();
+				self.listen();
+			}
 			Action::Focus(dir) => panes.focus(dir),
 			Action::Move(dir) => panes.swap(dir),
 			Action::Resize(dir) => panes.resize(dir),
@@ -815,6 +861,7 @@ impl App {
 				if let Some(view) = panes.focused_mut() {
 					view.screen = view.screen.step(action == Action::NextScreen);
 				}
+				self.listen();
 			}
 			// The alert names the style the pane lands on, for as long as it
 			// names a mode.

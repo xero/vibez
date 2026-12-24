@@ -5148,3 +5148,68 @@ fn unread() {
 	assert_eq!(ui.rows()[1], text("no album art"));
 	assert!(ui.rows()[6].contains(alert), "{}", ui.rows()[6]);
 }
+
+/// The name each pane draws on line 1, from left to right.
+fn screens(ui: &Ui) -> Vec<String> {
+	let row = &ui.rows()[1];
+	let names = row.split('│').map(|name| name.trim().to_string());
+	names.filter(|name| !name.is_empty()).collect()
+}
+
+#[test]
+fn listen() {
+	// The test holds the far end of the app's player handle.
+	let mut ui = Ui::new(61, 9, quiet());
+	let (player, sent) = mpsc::channel();
+	ui.app.load(player, vec![]);
+	let sent = || sent.try_iter().collect::<Vec<_>>();
+	// The first pane shows now playing, so the load asks for no samples.
+	assert_eq!(sent(), [Command::Load(vec![])]);
+
+	// A step to a screen that isn't Synesthesia sends nothing. The step that
+	// makes a pane the first to show Synesthesia asks the player to listen.
+	ui.leader('n');
+	ui.leader('n');
+	assert_eq!(screens(&ui), ["playlists · 0"]);
+	assert_eq!(sent(), []);
+	ui.leader('n');
+	assert_eq!(screens(&ui), ["synesthesia"]);
+	assert_eq!(sent(), [Command::Listen(true)]);
+
+	// A split copies the pane's screen, so two panes show Synesthesia now,
+	// and the player has heard of the first already.
+	ui.leader('v');
+	assert_eq!(screens(&ui), ["synesthesia", "synesthesia"]);
+	assert_eq!(sent(), []);
+	// One of the two leaves by a screen step and comes back, and then it
+	// leaves by a close. The other still shows Synesthesia each time.
+	ui.leader('n');
+	assert_eq!(screens(&ui), ["synesthesia", "album art"]);
+	ui.leader('p');
+	ui.leader('x');
+	assert_eq!(screens(&ui), ["synesthesia"]);
+	assert_eq!(sent(), []);
+
+	// The last one leaves by a screen step, and comes back by one.
+	ui.leader('n');
+	assert_eq!(screens(&ui), ["album art"]);
+	assert_eq!(sent(), [Command::Listen(false)]);
+	ui.leader('p');
+	assert_eq!(sent(), [Command::Listen(true)]);
+	// The only pane stays when it is closed, so nothing changes.
+	ui.leader('x');
+	assert_eq!(screens(&ui), ["synesthesia"]);
+	assert_eq!(sent(), []);
+
+	// The last one leaves by a close. The pane beside it shows album art.
+	ui.leader('v');
+	ui.leader('n');
+	ui.leader('f');
+	ui.key('h');
+	ui.code(KeyCode::Esc);
+	assert_eq!(screens(&ui), ["synesthesia", "album art"]);
+	assert_eq!(sent(), []);
+	ui.leader('x');
+	assert_eq!(screens(&ui), ["album art"]);
+	assert_eq!(sent(), [Command::Listen(false)]);
+}
