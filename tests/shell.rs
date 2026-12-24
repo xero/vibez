@@ -354,7 +354,7 @@ fn focus_and_move() {
 	ui.leader('p');
 	let start = [
 		"┌─────────────────────────────┬──────────────┬──────────────┐",
-		"│now playing                  │album art     │visualizer    │",
+		"│now playing                  │album art     │synesthesia   │",
 		"│                             │              │              │",
 		"│                             │              │              │",
 		"└─────────────────────────────┴──────────────┴──────────────┘",
@@ -392,7 +392,7 @@ fn focus_and_move() {
 		ui.rows(),
 		[
 			"┌─────────────────────────────┬──────────────┬──────────────┐",
-			"│album art                    │now playing   │visualizer    │",
+			"│album art                    │now playing   │synesthesia   │",
 			"│                             │              │              │",
 			"│                             │              │              │",
 			"└─────────────────────────────┴──────────────┴──────────────┘",
@@ -402,7 +402,7 @@ fn focus_and_move() {
 	ui.code(KeyCode::Right);
 	let end = [
 		"┌─────────────────────────────┬──────────────┬──────────────┐",
-		"│album art                    │visualizer    │now playing   │",
+		"│album art                    │synesthesia   │now playing   │",
 		"│                             │              │              │",
 		"│                             │              │              │",
 		"└─────────────────────────────┴──────────────┴──────────────┘",
@@ -445,7 +445,7 @@ fn focus_and_move() {
 			"│                   │                   │",
 			"│                   │                   │",
 			"│                   ├───────────────────┤",
-			"│                   │visualizer         │",
+			"│                   │synesthesia        │",
 			"│                   │                   │",
 			"│                   │                   │",
 			"│                   │                   │",
@@ -665,7 +665,7 @@ fn modes_and_screens() {
 	for name in [
 		"track metadata",
 		"playlists · 0",
-		"visualizer",
+		"synesthesia",
 		"album art",
 		"now playing",
 	] {
@@ -674,7 +674,7 @@ fn modes_and_screens() {
 	}
 	for name in [
 		"album art",
-		"visualizer",
+		"synesthesia",
 		"playlists · 0",
 		"track metadata",
 		"now playing",

@@ -24,5 +24,5 @@ pub fn key(_state: &mut State, _shared: &Shared, _key: KeyEvent) -> Vec<Action> 
 }
 
 pub fn draw(_state: &State, _shared: &Shared, _cfg: &Settings, area: Rect, buf: &mut Buffer) {
-	Line::from("visualizer").render(area, buf);
+	Line::from("synesthesia").render(area, buf);
 }

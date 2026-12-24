@@ -12,7 +12,7 @@ mod list;
 mod metadata;
 mod now_playing;
 mod playlists;
-mod visualizer;
+mod synesthesia;
 
 use crossterm::event::KeyEvent;
 use ratatui::{buffer::Buffer, layout::Rect};
@@ -29,7 +29,7 @@ pub enum Screen {
 	NowPlaying,
 	Metadata,
 	Playlists,
-	Visualizer,
+	Synesthesia,
 	AlbumArt,
 }
 
@@ -39,7 +39,7 @@ impl Screen {
 		Screen::NowPlaying,
 		Screen::Metadata,
 		Screen::Playlists,
-		Screen::Visualizer,
+		Screen::Synesthesia,
 		Screen::AlbumArt,
 	];
 
@@ -60,7 +60,7 @@ pub struct View {
 	now_playing: now_playing::State,
 	metadata: metadata::State,
 	playlists: playlists::State,
-	visualizer: visualizer::State,
+	synesthesia: synesthesia::State,
 	album_art: album_art::State,
 }
 
@@ -79,7 +79,7 @@ impl View {
 			Screen::NowPlaying => now_playing::key(&mut self.now_playing, shared, key),
 			Screen::Metadata => metadata::key(&mut self.metadata, shared, key),
 			Screen::Playlists => playlists::key(&mut self.playlists, shared, key),
-			Screen::Visualizer => visualizer::key(&mut self.visualizer, shared, key),
+			Screen::Synesthesia => synesthesia::key(&mut self.synesthesia, shared, key),
 			Screen::AlbumArt => album_art::key(&mut self.album_art, shared, key),
 		}
 	}
@@ -140,7 +140,7 @@ impl View {
 			Screen::NowPlaying => now_playing::draw(&self.now_playing, shared, cfg, area, buf),
 			Screen::Metadata => metadata::draw(&self.metadata, shared, cfg, area, buf),
 			Screen::Playlists => playlists::draw(&self.playlists, shared, cfg, area, buf),
-			Screen::Visualizer => visualizer::draw(&self.visualizer, shared, cfg, area, buf),
+			Screen::Synesthesia => synesthesia::draw(&self.synesthesia, shared, cfg, area, buf),
 			Screen::AlbumArt => album_art::draw(&self.album_art, shared, cfg, area, buf),
 		}
 	}
