@@ -73,7 +73,8 @@ pub(super) const WINDOW: usize = 2048;
 /// It is plain data, so a test can build one by hand.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sound {
-	/// The sample rate, in hertz. It is 0 until samples come.
+	/// The sample rate, in hertz. It is 0 in an analyzer that has heard no
+	/// sample, which is how a reader tells an idle one.
 	pub rate: u32,
 	/// The bars of the left channel and of the right, the lowest pitch
 	/// first, each from 0 to 1. Autosens scales them, so they don't follow

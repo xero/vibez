@@ -5398,6 +5398,110 @@ fn synesthesia_draw() {
 }
 
 #[test]
+fn idle_after_stop() {
+	// One pane on the Synesthesia screen, 40 columns by 10 rows inside its
+	// border, that has drawn a sound.
+	let mut ui = Ui::new(42, 12, quiet());
+	for _ in 0..3 {
+		ui.leader('n');
+	}
+	let inner = Rect::new(1, 1, 40, 10);
+	let idle = format!("│{:40}│", "synesthesia");
+	let hear = |ui: &mut Ui, event| {
+		ui.app.update(Event::Player(event), ui.now);
+		ui.draw();
+	};
+	play(&mut ui);
+	assert_ne!(ui.rows()[1], idle);
+	assert!(!inked(&ui, inner).is_empty());
+
+	// A stop and the end of the queue send the same three events. The last
+	// one says the sound is over, and the pane names its screen again and
+	// draws nothing else.
+	hear(&mut ui, player::Event::State(State::Stopped));
+	hear(&mut ui, player::Event::Position(Duration::ZERO));
+	assert_ne!(ui.rows()[1], idle);
+	hear(&mut ui, player::Event::Quiet);
+	assert_eq!(ui.rows()[1], idle);
+	assert_eq!(inked(&ui, Rect::new(1, 2, 40, 9)), []);
+
+	// It stays so through every event that holds no frames.
+	let empty = player::Event::Samples {
+		rate: 44100,
+		channels: 2,
+		samples: vec![],
+	};
+	for event in [empty, player::Event::Volume(0.5), player::Event::Quiet] {
+		hear(&mut ui, event);
+		assert_eq!(ui.rows()[1], idle);
+		assert_eq!(inked(&ui, Rect::new(1, 2, 40, 9)), []);
+	}
+
+	// The next track's samples bring the picture back.
+	play(&mut ui);
+	let bars = engine(&ui, &default_look(synesthesia::Mode::Bars), inner);
+	assert_eq!(shown(&ui, inner), bars);
+	assert!(!inked(&ui, inner).is_empty());
+}
+
+#[test]
+fn idle_after_pause() {
+	let mut ui = Ui::new(42, 12, quiet());
+	for _ in 0..3 {
+		ui.leader('n');
+	}
+	let inner = Rect::new(1, 1, 40, 10);
+	let idle = format!("│{:40}│", "synesthesia");
+	let hear = |ui: &mut Ui, event| {
+		ui.app.update(Event::Player(event), ui.now);
+		ui.draw();
+	};
+	// A sample event of a sixtieth of a second, with these frames.
+	let samples = |frames: &[f32]| player::Event::Samples {
+		rate: 44100,
+		channels: 2,
+		samples: frames.to_vec(),
+	};
+	play(&mut ui);
+	let playing = shown(&ui, inner);
+	assert!(!inked(&ui, inner).is_empty());
+
+	// While a track plays, an event that holds no samples is a late burst
+	// and not the end of the sound. The picture stays as it is.
+	hear(&mut ui, samples(&[]));
+	assert_eq!(shown(&ui, inner), playing);
+
+	// A paused track sends a second of silence. The pane draws the sound
+	// all the while, as its bars fall, and never its idle text.
+	hear(&mut ui, player::Event::State(State::Paused));
+	for event in 0..60 {
+		hear(&mut ui, samples(&[0.0; 1470]));
+		assert_ne!(ui.rows()[1], idle, "event {event}");
+		assert!(
+			event >= 10 || !inked(&ui, inner).is_empty(),
+			"event {event}"
+		);
+	}
+
+	// The event that ends the silence says the sound is over, and the pane
+	// names its screen again.
+	hear(&mut ui, player::Event::Quiet);
+	assert_eq!(ui.rows()[1], idle);
+	assert_eq!(inked(&ui, Rect::new(1, 2, 40, 9)), []);
+
+	// The first sample event of the sound that resumes ends the idle text,
+	// and the picture is the engine's again.
+	hear(&mut ui, player::Event::State(State::Playing));
+	assert_eq!(ui.rows()[1], idle);
+	hear(&mut ui, samples(&[0.25; 1470]));
+	assert_ne!(ui.rows()[1], idle);
+	play(&mut ui);
+	let bars = engine(&ui, &default_look(synesthesia::Mode::Bars), inner);
+	assert_eq!(shown(&ui, inner), bars);
+	assert!(!inked(&ui, inner).is_empty());
+}
+
+#[test]
 fn synesthesia_keys() {
 	let settings = Settings {
 		border: bordered(),

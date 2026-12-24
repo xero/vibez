@@ -59,8 +59,10 @@ pub fn flip(state: &mut State, cfg: &Settings) -> Orientation {
 	way.flip()
 }
 
-/// The sound as the pane's mode draws it, over the whole pane. Until the
-/// analyzer has heard a sample there is only a line that names the screen.
+/// The sound as the pane's mode draws it, over the whole pane. While the
+/// analyzer is idle there is only a line that names the screen. It is idle
+/// until it has heard a sample, and again once the app has started it over,
+/// which it does when the player says the sound is over.
 /// The gradient comes from `[synesthesia]`, and a cell's shape and the color
 /// depth from `[art]`.
 pub fn draw(state: &State, shared: &Shared, cfg: &Settings, area: Rect, buf: &mut Buffer) {

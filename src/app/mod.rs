@@ -254,7 +254,8 @@ pub struct Shared {
 	/// The current track's cover.
 	pub cover: Cover,
 	/// What Synesthesia draws from. It holds nothing until samples come, and
-	/// nothing again once no pane shows that screen.
+	/// nothing again once the player says the sound is over or no pane shows
+	/// that screen.
 	pub synesthesia: Analyzer,
 }
 
@@ -758,12 +759,12 @@ impl App {
 			player::Event::NoDevice => shared.silent = true,
 			// Each event holds about a sixtieth of a second of sound, so each
 			// makes a new picture. One that holds no samples changes nothing.
-			// The analyzer leaves it, and a pane that has heard no sample
-			// stays on its idle text. The rate and the channel count can change
-			// from one track to the next, and the analyzer starts over at a new
-			// rate. A few events can still be on their way when the last
-			// Synesthesia pane leaves, and those are dropped, so the analyzer
-			// stays empty.
+			// The analyzer leaves it, so an idle pane stays on its idle text
+			// and a drawn one keeps its picture. The rate and the channel
+			// count can change from one track to the next, and the analyzer
+			// starts over at a new rate. A few events can still be on their
+			// way when the last Synesthesia pane leaves, and those are
+			// dropped, so the analyzer stays empty.
 			player::Event::Samples {
 				rate,
 				channels,
@@ -773,7 +774,11 @@ impl App {
 					shared.synesthesia.feed(rate, channels, &samples);
 				}
 			}
-			player::Event::Quiet => {}
+			// The sound is over, because a track stopped, the queue ended,
+			// or a paused track's bars have fallen. The analyzer goes back
+			// to how it starts, so a Synesthesia pane shows its idle text
+			// until the next samples come.
+			player::Event::Quiet => shared.synesthesia = Analyzer::default(),
 			player::Event::Error(error) => {
 				self.shell.flash(&error, self.settings.alert.error_ms, now);
 			}
