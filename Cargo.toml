@@ -14,11 +14,13 @@ clap = "4.6.10"
 crossterm = "0.29.0"
 etcetera = "0.11.0"
 lofty = "0.26.0"
+png = "0.18.1"
 ratatui = { version = "0.30.2", features = ["serde"] }
 ratatui-hypertile = "0.4.2"
 rodio = "0.23.0"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
+zune-jpeg = { version = "0.5.19", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 signal-hook = "0.3.18"

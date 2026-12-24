@@ -7,6 +7,7 @@
 //     \//     \\_/    \____// \\_____X0____//
 
 pub mod app;
+pub mod art;
 pub mod cli;
 pub mod config;
 pub mod model;
