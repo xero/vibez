@@ -63,6 +63,21 @@ if hits 'signal_hook' | grep -v '^src/term\.rs:'; then
 	fail "signal-hook outside term.rs"
 fi
 
+hits '^src/art/.*zune_jpeg' >/dev/null || fail "art holds no JPEG decoder"
+if hits 'zune_jpeg|zune_core' | grep -v '^src/art/'; then
+	fail "the JPEG decoder outside art"
+fi
+
+# `png` is also a word in a MIME type such as "image/png", so only an import
+# of the crate counts: a path that starts with its name, or its name in a
+# `use` item or an `extern crate` item.
+item="^[^:]*:[0-9]*:[[:space:]]*(pub(\\([^)]*\\))? +)?(use|extern +crate)[[:space:]]"
+png="(^|$W)png::|$item(.*$W)?png($W|\$)"
+hits "^src/art/.*$W(png)::" >/dev/null || fail "art holds no PNG decoder"
+if hits "$png" | grep -v '^src/art/'; then
+	fail "the PNG decoder outside art"
+fi
+
 # A path that starts at one of the four modules, and a `crate::` import that
 # names one anywhere on its line.
 fenced='(app|shell|screens|config)'
@@ -70,8 +85,8 @@ if hits "^src/player/.*($W$fenced::|crate::(.*$W)?$fenced($W|\$))"; then
 	fail "player imports a UI module or config"
 fi
 
-if hits "$W(ratatui|crossterm)($W|\$)" | grep -E '^src/((cli|model|player)/|(main|lib)\.rs:)'; then
-	fail "ratatui or crossterm in cli, model, player, main.rs, or lib.rs"
+if hits "$W(ratatui|crossterm)($W|\$)" | grep -E '^src/((art|cli|model|player)/|(main|lib)\.rs:)'; then
+	fail "ratatui or crossterm in art, cli, model, player, main.rs, or lib.rs"
 fi
 
 # config may write `ratatui::style::Color` and a `Key` type under
