@@ -19,6 +19,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use lofty::{
 	file::{AudioFile, TaggedFile, TaggedFileExt},
+	picture::{Picture, PictureType},
 	probe::Probe,
 	tag::{Accessor, Tag},
 };
@@ -86,10 +87,13 @@ impl Track {
 	}
 }
 
-/// The bytes of the first picture embedded in the file's tags.
+/// The bytes of the file's cover: the front cover when the tags hold one,
+/// and their first picture when they don't.
 pub fn picture(path: &Path) -> Option<Vec<u8>> {
 	let file = open(path).ok()?;
-	let picture = file.tags().iter().flat_map(Tag::pictures).next()?;
+	let mut pictures = file.tags().iter().flat_map(Tag::pictures);
+	let front = |picture: &&Picture| picture.pic_type() == PictureType::CoverFront;
+	let picture = pictures.clone().find(front).or_else(|| pictures.next())?;
 	Some(picture.data().to_vec())
 }
 

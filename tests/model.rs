@@ -1825,3 +1825,32 @@ fn locked_at_read() {
 		assert_eq!(read.locked, Some(tags::UNWRITABLE.into()));
 	}
 }
+
+#[test]
+fn art_picture() {
+	let dir = tmp("art_picture");
+	// ID3v2.3 §4.15, Attached picture. The picture type is $03 for the front
+	// cover, $04 for the back cover, and $00 for any other picture. A tag
+	// holds one picture to a description, so each gets its own.
+	let apic = |kind: u8, name: &str| {
+		let body = [
+			b"\0image/png\0",
+			&[kind][..],
+			name.as_bytes(),
+			b"\0",
+			name.as_bytes(),
+		];
+		frame(3, "APIC", &body.concat())
+	};
+	let cover = |file: &Path| model::picture(file).map(|bytes| String::from_utf8(bytes).unwrap());
+
+	// The front cover is the track's picture, though another comes first.
+	let frames = [apic(4, "back"), apic(3, "front"), apic(0, "other")].concat();
+	let file = mp3(dir.join("front.mp3"), &id3(3, 0, &frames), b"");
+	assert_eq!(cover(&file).as_deref(), Some("front"));
+
+	// With no front cover, the first picture is.
+	let frames = [apic(4, "back"), apic(0, "other")].concat();
+	let file = mp3(dir.join("back.mp3"), &id3(3, 0, &frames), b"");
+	assert_eq!(cover(&file).as_deref(), Some("back"));
+}
