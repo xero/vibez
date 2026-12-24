@@ -23,7 +23,10 @@ use serde::{
 
 pub use keymap::Keymap;
 
-use crate::art::{Depth, Style};
+use crate::{
+	art::{Depth, Style},
+	synesthesia::{Mode, Orientation},
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -37,6 +40,7 @@ pub struct Settings {
 	pub list: List,
 	pub symbols: Symbols,
 	pub art: Art,
+	pub synesthesia: Synesthesia,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -328,6 +332,63 @@ fn aspect<'de, D: Deserializer<'de>>(from: D) -> Result<f64, D::Error> {
 		let got = Unexpected::Float(aspect);
 		Err(D::Error::invalid_value(got, &"a finite number above zero"))
 	}
+}
+
+/// How the Synesthesia screen draws the sound. It takes a cell's shape and
+/// the color depth from `[art]`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Synesthesia {
+	/// The mode a pane starts in.
+	pub mode: Mode,
+	/// The style a pane starts in.
+	pub style: Style,
+	/// Which way a pane's goniometer stands at first.
+	pub goniometer: Orientation,
+	/// The colors of every mode, from quiet to loud, each as red, green,
+	/// and blue.
+	#[serde(deserialize_with = "gradient")]
+	pub gradient: Vec<[u8; 3]>,
+}
+
+impl Default for Synesthesia {
+	fn default() -> Self {
+		Self {
+			mode: Mode::default(),
+			style: Style::Braille,
+			goniometer: Orientation::default(),
+			// The five stops of sawari-vis's tokyo-night theme.
+			gradient: vec![
+				[0x3d, 0x59, 0xa1],
+				[0x7a, 0xa2, 0xf7],
+				[0x7d, 0xcf, 0xff],
+				[0xbb, 0x9a, 0xf7],
+				[0xf7, 0x76, 0x8e],
+			],
+		}
+	}
+}
+
+// A gradient runs from one color to another, so it holds at least two. Each
+// is a `#` and six hex digits, and the load refuses any other form, a color's
+// name included.
+fn gradient<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<[u8; 3]>, D::Error> {
+	let stop = |text: &String| {
+		let hex = text.strip_prefix('#').filter(|hex| hex.len() == 6);
+		// A sign is no digit, and the parse alone would take one.
+		let hex = hex.filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
+		let [_, r, g, b] = u32::from_str_radix(hex?, 16).ok()?.to_be_bytes();
+		Some([r, g, b])
+	};
+	let texts = Vec::<String>::deserialize(from)?;
+	if texts.len() < 2 {
+		return Err(D::Error::invalid_length(texts.len(), &"two colors or more"));
+	}
+	let stops = texts.iter().map(|text| {
+		let got = Unexpected::Str(text);
+		stop(text).ok_or_else(|| D::Error::invalid_value(got, &"a color such as \"#7aa2f7\""))
+	});
+	stops.collect()
 }
 
 /// A settings file that can't be used. It prints as the file's path and

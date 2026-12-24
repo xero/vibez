@@ -246,3 +246,23 @@ cell_aspect = 0.5
 # How many colors a cover is drawn in. Takes "truecolor" for 24-bit color, or
 # "256" for the 256 colors of xterm's palette. Both go in quotes.
 colors = "truecolor"
+
+[synesthesia]
+# The mode a Synesthesia pane starts in. Takes "bars", "mirror", "scope",
+# "radial", "led", "goniometer", or "lorenz".
+mode = "bars"
+
+# The style a Synesthesia pane starts in. Takes the six names [art] style
+# takes. The size of a cell and the number of colors come from
+# [art] cell_aspect and [art] colors.
+style = "braille"
+
+# Which way a pane's goniometer stands at first. Takes "vertical", where a
+# mono sound draws an upright line, or "horizontal", where it draws a flat
+# one.
+goniometer = "vertical"
+
+# The colors of every mode, from quiet to loud. Two or more, each as "#rrggbb"
+# in hex. The bars, the LED bars, and the tint of the other modes all run
+# through them.
+gradient = ["#3d59a1", "#7aa2f7", "#7dcfff", "#bb9af7", "#f7768e"]

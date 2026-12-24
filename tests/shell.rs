@@ -58,6 +58,9 @@ use vibez::{
 // The reader panic test uses this.
 use vibez::app::Read;
 
+// The Synesthesia tests use these.
+use vibez::synesthesia::{self, Orientation};
+
 // The default colors.
 const BORDER: Color = Color::Reset;
 const FOCUS: Color = Color::Cyan;
@@ -1133,6 +1136,18 @@ fn config() {
 			cell_aspect: 0.5,
 			colors: Depth::Truecolor,
 		},
+		synesthesia: config::Synesthesia {
+			mode: synesthesia::Mode::Bars,
+			style: art::Style::Braille,
+			goniometer: Orientation::Vertical,
+			gradient: vec![
+				[0x3d, 0x59, 0xa1],
+				[0x7a, 0xa2, 0xf7],
+				[0x7d, 0xcf, 0xff],
+				[0xbb, 0x9a, 0xf7],
+				[0xf7, 0x76, 0x8e],
+			],
+		},
 	};
 	let missing = dir.join("missing.toml");
 	let _ = fs::remove_file(&missing);
@@ -1223,6 +1238,18 @@ interval_ms = 40
 				style: art::Style::Half,
 				cell_aspect: 0.5,
 				colors: Depth::Truecolor,
+			},
+			synesthesia: config::Synesthesia {
+				mode: synesthesia::Mode::Bars,
+				style: art::Style::Braille,
+				goniometer: Orientation::Vertical,
+				gradient: vec![
+					[0x3d, 0x59, 0xa1],
+					[0x7a, 0xa2, 0xf7],
+					[0x7d, 0xcf, 0xff],
+					[0xbb, 0x9a, 0xf7],
+					[0xf7, 0x76, 0x8e],
+				],
 			},
 		}
 	);
@@ -5212,4 +5239,100 @@ fn listen() {
 	ui.leader('x');
 	assert_eq!(screens(&ui), ["album art"]);
 	assert_eq!(sent(), [Command::Listen(false)]);
+}
+
+#[test]
+fn synesthesia_config() {
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("synesthesia_config");
+	fs::create_dir_all(&dir).unwrap();
+	let read = |text: &str| {
+		let file = dir.join("settings.toml");
+		fs::write(&file, text).unwrap();
+		config::read(&file, true).map(|settings| settings.synesthesia)
+	};
+	// The gradient is the five stops of sawari-vis's tokyo-night theme.
+	let defaults = config::Synesthesia {
+		mode: synesthesia::Mode::Bars,
+		style: art::Style::Braille,
+		goniometer: Orientation::Vertical,
+		gradient: vec![
+			[0x3d, 0x59, 0xa1],
+			[0x7a, 0xa2, 0xf7],
+			[0x7d, 0xcf, 0xff],
+			[0xbb, 0x9a, 0xf7],
+			[0xf7, 0x76, 0x8e],
+		],
+	};
+
+	// A file with no `[synesthesia]` table takes the four defaults, and so
+	// does an empty table.
+	assert_eq!(read("[pane]\npadding = 1\n").unwrap(), defaults);
+	assert_eq!(read("[synesthesia]\n").unwrap(), defaults);
+
+	// Each of the four keys lands in its own field. A hex digit counts in
+	// either letter case.
+	let set = concat!(
+		"[synesthesia]\nmode = \"lorenz\"\nstyle = \"ascii\"\n",
+		"goniometer = \"horizontal\"\n",
+		"gradient = [\"#000000\", \"#FF8000\", \"#fffffe\"]\n",
+	);
+	assert_eq!(
+		read(set).unwrap(),
+		config::Synesthesia {
+			mode: synesthesia::Mode::Lorenz,
+			style: art::Style::Ascii,
+			goniometer: Orientation::Horizontal,
+			gradient: vec![[0, 0, 0], [255, 128, 0], [255, 255, 254]],
+		}
+	);
+
+	// Every mode and both orientations load under the name the alert shows.
+	let modes = [
+		"bars",
+		"mirror",
+		"scope",
+		"radial",
+		"led",
+		"goniometer",
+		"lorenz",
+	];
+	assert_eq!(synesthesia::Mode::ALL.map(synesthesia::Mode::name), modes);
+	for mode in synesthesia::Mode::ALL {
+		let text = format!("[synesthesia]\nmode = \"{}\"\n", mode.name());
+		assert_eq!(read(&text).unwrap().mode, mode);
+	}
+	for (name, way) in [
+		("vertical", Orientation::Vertical),
+		("horizontal", Orientation::Horizontal),
+	] {
+		assert_eq!(way.name(), name);
+		let text = format!("[synesthesia]\ngoniometer = \"{name}\"\n");
+		assert_eq!(read(&text).unwrap().goniometer, way);
+	}
+
+	// An unknown mode, style, or orientation, a gradient of fewer than two
+	// colors, a color in any form but `#rrggbb`, and an unknown key are each
+	// an error. Each fault sits on line 2.
+	for text in [
+		"[synesthesia]\nmode = \"waterfall\"\n",
+		"[synesthesia]\nmode = \"Bars\"\n",
+		"[synesthesia]\nstyle = \"eighths\"\n",
+		"[synesthesia]\ngoniometer = \"flat\"\n",
+		"[synesthesia]\ngradient = []\n",
+		"[synesthesia]\ngradient = [\"#3d59a1\"]\n",
+		"[synesthesia]\ngradient = \"#3d59a1\"\n",
+		"[synesthesia]\ngradient = [\"red\", \"blue\"]\n",
+		"[synesthesia]\ngradient = [\"#fff\", \"#000\"]\n",
+		"[synesthesia]\ngradient = [\"3d59a1\", \"7aa2f7\"]\n",
+		"[synesthesia]\ngradient = [\"#3d59a1ff\", \"#7aa2f7ff\"]\n",
+		"[synesthesia]\ngradient = [\"#3d59a1\", \"#+aa2f7\"]\n",
+		"[synesthesia]\ngradient = [\"#3d59a1\", \"#7aa2g7\"]\n",
+		"[synesthesia]\ngradient = [\"#3d59a1\", 8037111]\n",
+		"[synesthesia]\nfps = 60\n",
+	] {
+		let err = read(text).unwrap_err().to_string();
+		assert!(err.contains("line 2"), "line 2 is missing from: {err}");
+	}
 }
