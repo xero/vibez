@@ -8,7 +8,45 @@
 
 use std::f64::consts::PI;
 
-use vibez::synesthesia::cava::Plan;
+use vibez::{
+	art::{Depth, Rgb, Style},
+	synesthesia::{self, Analyzer, Cell, Color, Grid, Look, Mode, Orientation, Sound, cava::Plan},
+};
+
+const COOL: [Rgb; 3] = [[0, 0, 96], [0, 128, 255], [200, 255, 255]];
+const WARM: [Rgb; 2] = [[96, 0, 0], [255, 220, 0]];
+
+fn look(mode: Mode, style: Style, gradient: &[Rgb]) -> Look<'_> {
+	Look {
+		mode,
+		style,
+		orientation: Orientation::Vertical,
+		gradient,
+		depth: Depth::Truecolor,
+		aspect: 0.5,
+	}
+}
+
+// What an analyzer makes of half a second of stereo sound at 60 frames a
+// second, with a different chord on each side.
+fn heard() -> Sound {
+	let wave = |hz: f64, t: usize| (2.0 * PI * hz * t as f64 / 44100.0).sin();
+	let mut analyzer = Analyzer::default();
+	for frame in 0..30 {
+		let frames = (frame * 735..(frame + 1) * 735).flat_map(|t| {
+			let left = 0.5 * wave(110.0, t) + 0.2 * wave(3000.0, t);
+			let right = 0.4 * wave(330.0, t) + 0.1 * wave(7000.0, t);
+			[left as f32, right as f32]
+		});
+		analyzer.feed(44100, 2, &frames.collect::<Vec<_>>());
+	}
+	analyzer.sound().clone()
+}
+
+// A cell's two colors.
+fn paint(cell: &Cell) -> (Option<Color>, Option<Color>) {
+	(cell.fg, cell.bg)
+}
 
 fn loudest(bars: &[f64]) -> (usize, f64) {
 	let louder = |a: (usize, f64), b: (usize, f64)| if b.1 > a.1 { b } else { a };
@@ -98,4 +136,278 @@ fn autosens_1000_hz() {
 #[test]
 fn autosens_5000_hz() {
 	autosens(5000.0, 20, 0.985);
+}
+
+// The research's kick track, mono at 48000 Hz: a kick every half second
+// over a quiet pad and noise. A kick is 150 ms of a sine that sweeps from
+// 110 Hz down to 50 and dies away. The pad is 440 Hz.
+fn kicks(from: usize, count: usize) -> Vec<f32> {
+	const RATE: f64 = 48000.0;
+	let step = |seed: u64| {
+		seed.wrapping_mul(6364136223846793005)
+			.wrapping_add(1442695040888963407)
+	};
+	let mut seed = step(from as u64);
+	let sample = |t: usize| {
+		let since = (t % (RATE * 0.5) as usize) as f64 / RATE;
+		let kick = if since < 0.15 {
+			let phase = 2.0 * PI * (50.0 * since + 60.0 * 0.03 * (1.0 - (-since / 0.03).exp()));
+			phase.sin() * 0.6 * (-since / 0.04).exp()
+		} else {
+			0.0
+		};
+		seed = step(seed);
+		let noise = ((seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5) * 0.02;
+		(kick + 0.06 * (2.0 * PI * 440.0 * t as f64 / RATE).sin() + noise) as f32
+	};
+	(from..from + count).map(sample).collect()
+}
+
+#[test]
+fn beat_fires_once_on_every_kick() {
+	// Ten seconds at 60 frames a second, so a kick starts every 30 frames.
+	let mut analyzer = Analyzer::default();
+	let mut beats = Vec::new();
+	for frame in 0..600 {
+		analyzer.feed(48000, 1, &kicks(frame * 800, 800));
+		if analyzer.sound().beat {
+			beats.push(frame);
+		}
+	}
+	let kicks: Vec<usize> = (0..600).step_by(30).collect();
+	assert_eq!(beats, kicks);
+}
+
+#[test]
+fn draws_every_mode_in_every_style_at_any_size() {
+	let sound = heard();
+	let sizes = [
+		(0, 0),
+		(0, 9),
+		(9, 0),
+		(1, 1),
+		(1, 2),
+		(2, 1),
+		(3, 3),
+		(7, 5),
+		(80, 24),
+		(201, 51),
+	];
+	for (mode, style) in Mode::ALL.iter().flat_map(|m| Style::ALL.map(|s| (*m, s))) {
+		for (cols, rows) in sizes {
+			// A grid holds exactly the cells of its area, so no mode can
+			// write outside it.
+			let grid = synesthesia::draw(&sound, &look(mode, style, &COOL), cols, rows);
+			let area = (grid.cols, grid.rows, grid.cells.len());
+			assert_eq!(area, (cols, rows, cols * rows), "{mode:?} {style:?}");
+			let drawn = grid.cells.iter().any(|cell| *cell != Cell::BLANK);
+			assert!(
+				!drawn || cols * rows > 1,
+				"{mode:?} {style:?} {cols}x{rows}"
+			);
+			// With room, every mode has something to show.
+			assert!(drawn || cols < 80, "{mode:?} {style:?} {cols}x{rows}");
+		}
+
+		// In 256 colors no cell carries an RGB color.
+		let indexed = Look {
+			depth: Depth::Indexed,
+			..look(mode, style, &COOL)
+		};
+		let grid = synesthesia::draw(&sound, &indexed, 40, 12);
+		let colors = grid.cells.iter().flat_map(|cell| [cell.fg, cell.bg]);
+		let colors: Vec<Color> = colors.flatten().collect();
+		let all = colors.iter().all(|c| matches!(c, Color::Indexed(_)));
+		assert!(all && !colors.is_empty(), "{mode:?} {style:?}");
+	}
+}
+
+#[test]
+fn glow_lights_the_crests_and_widens_the_ring() {
+	// The same bars under two bass levels: a kick's, far over the beat's
+	// line, and the level between kicks, far under it.
+	let ramp: Vec<f64> = (1..=32).map(|bar| f64::from(bar) / 40.0).collect();
+	let bars = Sound {
+		left: ramp.clone(),
+		right: ramp,
+		..Sound::default()
+	};
+	let level = |sound: &Sound, bass: f64| {
+		let mut sound = sound.clone();
+		sound.pulse(bass, 1.0 / 60.0);
+		sound
+	};
+	let (over, under) = (level(&bars, 8.65), level(&bars, 0.3));
+	assert!(over.beat && !under.beat);
+
+	let (cols, rows) = (64, 16);
+	for style in Style::ALL {
+		let lit = synesthesia::draw(&over, &look(Mode::Bars, style, &COOL), cols, rows);
+		let dark = synesthesia::draw(&under, &look(Mode::Bars, style, &COOL), cols, rows);
+		let mut crests = 0;
+		for col in 0..cols {
+			let column = |grid: &Grid| -> Vec<Cell> {
+				(0..rows).map(|row| grid.cells[row * cols + col]).collect()
+			};
+			let (lit, dark) = (column(&lit), column(&dark));
+			// A bar's crest is its topmost cell.
+			let Some(crest) = dark.iter().position(|cell| *cell != Cell::BLANK) else {
+				continue;
+			};
+			crests += 1;
+			assert_ne!(paint(&lit[crest]), paint(&dark[crest]), "{style:?} {col}");
+			let under_crest = lit[crest + 1..].iter().zip(&dark[crest + 1..]);
+			for (lit, dark) in under_crest {
+				assert_eq!(paint(lit), paint(dark), "{style:?} {col}");
+			}
+		}
+		assert!(crests >= cols / 2, "{style:?}");
+	}
+
+	// With no bars the radial mode draws its inner ring alone. The mean
+	// distance of the ring's cells from the middle is its radius, in cell
+	// heights, a cell being half as wide as it is high.
+	let radius = |sound: &Sound, style: Style| {
+		let grid = synesthesia::draw(sound, &look(Mode::Radial, style, &COOL), 60, 30);
+		let lit = (0..grid.cells.len()).filter(|at| grid.cells[*at] != Cell::BLANK);
+		let from_middle = |at: usize| {
+			let (col, row) = ((at % 60) as f64, (at / 60) as f64);
+			((col + 0.5) * 0.5 - 15.0).hypot(row + 0.5 - 15.0)
+		};
+		let ring: Vec<f64> = lit.map(from_middle).collect();
+		assert!(ring.len() >= 8, "{style:?}");
+		ring.iter().sum::<f64>() / ring.len() as f64
+	};
+	let silence = Sound::default();
+	let (over, under) = (level(&silence, 8.65), level(&silence, 0.3));
+	for style in Style::ALL {
+		let (wide, narrow) = (radius(&over, style), radius(&under, style));
+		assert!(wide > narrow + 0.5, "{style:?}: {wide} and {narrow}");
+	}
+}
+
+#[test]
+fn gradient_colors_every_mode() {
+	let sound = heard();
+	for (mode, style) in Mode::ALL.iter().flat_map(|m| Style::ALL.map(|s| (*m, s))) {
+		let cool = synesthesia::draw(&sound, &look(mode, style, &COOL), 80, 24);
+		let warm = synesthesia::draw(&sound, &look(mode, style, &WARM), 80, 24);
+		let colors = |grid: &Grid| -> Vec<_> { grid.cells.iter().map(paint).collect() };
+		assert_ne!(colors(&cool), colors(&warm), "{mode:?} {style:?}");
+	}
+
+	// 64 bars with one at full height. Every style draws that bar in column
+	// 18: a style with two dots across a cell draws all 64, and one with a
+	// single dot draws the louder of each two.
+	let mut bars = vec![0.2; 64];
+	bars[18] = 1.0;
+	let sound = Sound {
+		left: bars.clone(),
+		right: bars,
+		..Sound::default()
+	};
+	for mode in [Mode::Bars, Mode::Led] {
+		for (style, gradient) in Style::ALL
+			.iter()
+			.flat_map(|s| [(*s, &COOL[..]), (*s, &WARM[..])])
+		{
+			let grid = synesthesia::draw(&sound, &look(mode, style, gradient), 64, 12);
+			let last = gradient.last().copied().map(Color::Rgb);
+			let top = grid.cells[..64].iter();
+			let loud: Vec<usize> = top
+				.enumerate()
+				.filter(|(_, cell)| cell.fg == last || cell.bg == last)
+				.map(|(col, _)| col)
+				.collect();
+			assert_eq!(loud, [18], "{mode:?} {style:?}");
+		}
+	}
+}
+
+#[test]
+fn orientation_turns_the_goniometer_a_quarter_turn() {
+	// A stereo sound whose sides differ in level and in phase, which draws
+	// a tilted ellipse.
+	let pair = |at: usize| {
+		let angle = at as f64 / 2048.0 * 2.0 * PI;
+		(
+			(0.8 * angle.sin()) as f32,
+			(0.4 * (angle + 1.0).sin()) as f32,
+		)
+	};
+	let sound = Sound {
+		pairs: (0..2048).map(pair).collect(),
+		gain: 1.0,
+		correlation: 0.5,
+		..Sound::default()
+	};
+	// The bottom row is the meter's, and the rows over it hold the picture.
+	// A cell is `ASPECT` wide and 1 high, and the picture turns about the
+	// middle of its rows.
+	const ASPECT: f64 = 0.5;
+	let (cols, rows) = (61, 31);
+	let (cx, cy) = (cols as f64 * ASPECT / 2.0, rows as f64 / 2.0);
+	for style in Style::ALL {
+		let drawn = |orientation: Orientation| -> Vec<bool> {
+			let look = Look {
+				orientation,
+				..look(Mode::Goniometer, style, &COOL)
+			};
+			let grid = synesthesia::draw(&sound, &look, cols, rows + 1);
+			let picture = grid.cells[..cols * rows].iter();
+			picture.map(|cell| *cell != Cell::BLANK).collect()
+		};
+		let upright = drawn(Orientation::Vertical);
+		let flat = drawn(Orientation::Horizontal);
+		assert_ne!(upright, flat, "{style:?}");
+		assert!(
+			upright.iter().filter(|lit| **lit).count() >= 20,
+			"{style:?}"
+		);
+
+		// Whether `picture` has a lit cell that touches the box from `x`
+		// to `x` plus `w` and from `y` to `y` plus `h`. A turned cell
+		// doesn't land on one cell of the turned grid, and the box is the
+		// rounding that leaves.
+		let touches = |picture: &[bool], (x, y, w, h): (f64, f64, f64, f64)| {
+			let across = (x / ASPECT).floor() as usize..=((x + w) / ASPECT).floor() as usize;
+			let down = y.floor() as usize..=(y + h).floor() as usize;
+			let mut cells = down.flat_map(|row| across.clone().map(move |col| (col, row)));
+			cells.any(|(col, row)| col < cols && row < rows && picture[row * cols + col])
+		};
+		// A quarter turn to the right takes the top of the upright picture
+		// to the right side of the flat one. Every lit cell of each picture
+		// has its turned place lit in the other.
+		for at in (0..cols * rows).filter(|at| upright[*at]) {
+			let (x, y) = ((at % cols) as f64 * ASPECT, (at / cols) as f64);
+			let turned = (cx + cy - y - 1.0, cy - cx + x, 1.0, ASPECT);
+			assert!(touches(&flat, turned), "{style:?} upright {at}");
+		}
+		for at in (0..cols * rows).filter(|at| flat[*at]) {
+			let (x, y) = ((at % cols) as f64 * ASPECT, (at / cols) as f64);
+			let turned = (cx - cy + y, cx + cy - x - ASPECT, 1.0, ASPECT);
+			assert!(touches(&upright, turned), "{style:?} flat {at}");
+		}
+	}
+}
+
+#[test]
+fn mode_names_and_steps() {
+	let names = [
+		"bars",
+		"mirror",
+		"scope",
+		"radial",
+		"led",
+		"goniometer",
+		"lorenz",
+	];
+	assert_eq!(Mode::ALL.map(Mode::name), names);
+	assert_eq!(Mode::default(), Mode::Bars);
+	assert_eq!(Mode::Lorenz.step(true), Mode::Bars);
+	assert_eq!(Mode::Bars.step(false), Mode::Lorenz);
+	assert_eq!(Mode::Scope.step(true), Mode::Radial);
+	assert_eq!(Orientation::default().name(), "vertical");
+	assert_eq!(Orientation::Vertical.flip().name(), "horizontal");
+	assert_eq!(Orientation::Horizontal.flip(), Orientation::Vertical);
 }

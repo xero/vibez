@@ -6,9 +6,9 @@
 //    \  __// |    /  \      /_       :       ___:
 //     \//     \\_/    \____// \\_____X0____//
 
-// A port of cava at 73496b1: the core of cavacore.c in its linear scaling.
-// The steps, their order, and the float widths are the C's, so the bars
-// match cava's own reference answer.
+// A port of cava at 73496b1: the core of cavacore.c in its linear scaling,
+// and the trigger of waveform.h. The steps, their order, and the float
+// widths are the C's, so the bars match cava's own reference answer.
 //
 // Copyright (c) 2015 Karl Stavestrand <karl@stavestrand.no>
 //
@@ -323,4 +323,47 @@ impl Plan {
 		}
 		&self.out
 	}
+}
+
+/// The place in `samples` where cava's waveform starts its window, which
+/// holds a steady tone still: the last rising crossing of a low-passed copy
+/// of the signal, armed only once that copy has dipped under a tenth of its
+/// peak. `None` with no crossing, or with too few samples to warm the
+/// filter up.
+pub(super) fn trigger(samples: &[f64]) -> Option<usize> {
+	const WARMUP: usize = 100;
+	if samples.len() <= WARMUP {
+		return None;
+	}
+	let (mut y, mut peak) = (0.0f64, 0.0f64);
+	for sample in samples {
+		y += 0.05 * (sample - y);
+		peak = peak.max(y.abs());
+	}
+	let (mut y, mut armed, mut trigger, mut last_negative) = (0.0, false, None, None);
+	for (at, &sample) in samples.iter().enumerate() {
+		y += 0.05 * (sample - y);
+		if at < WARMUP {
+			continue;
+		}
+		if y < -0.1 * peak && !armed {
+			armed = true;
+			last_negative = None;
+		}
+		if !armed {
+			continue;
+		}
+		if y < 0.0 {
+			if sample < 0.0 {
+				last_negative = Some(at);
+			}
+		} else {
+			trigger = Some(match last_negative {
+				Some(negative) if sample >= 0.0 => negative + 1,
+				_ => at,
+			});
+			armed = false;
+		}
+	}
+	trigger
 }
