@@ -55,6 +55,9 @@ use vibez::{
 	art::{self, Depth, Pixels, Rgb},
 };
 
+// The reader panic test uses this.
+use vibez::app::Read;
+
 // The default colors.
 const BORDER: Color = Color::Reset;
 const FOCUS: Color = Color::Cyan;
@@ -5083,4 +5086,65 @@ fn art_flow_pane() {
 	assert_eq!(extent(&ui, inner), Rect::new(5, 1, 12, 6));
 	assert_eq!(drawn(&ui, 5, 1), blank(0, 0, 0));
 	assert_eq!(drawn(&ui, 16, 6), blank(0, 0, 255));
+}
+
+#[test]
+fn unread() {
+	let dir = common::tmp("unread");
+	// A real mp3 whose tag holds a title and a PNG as its front cover.
+	let file = dir.join("a.mp3");
+	common::tagged(&file, "converge", "jane doe", "x", &cover_file("rgb.png"));
+
+	// The alerts are on, and an error stays up for three seconds.
+	let settings = Settings {
+		border: bordered(),
+		..Settings::default()
+	};
+	let mut ui = Ui::new(30, 8, settings);
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![file.clone()]);
+	let hear = |ui: &mut Ui, events: &[Event]| {
+		for event in events {
+			ui.app.update(event.clone(), ui.now);
+		}
+		ui.draw();
+	};
+	let text = |text: &str| format!("│{text:28}│");
+	let alert = "│ can't read: a.mp3 │";
+
+	// The track becomes current, and each reader answers for it.
+	hear(&mut ui, &[Event::Player(player::Event::Track(0))]);
+	let sheet = Event::Sheet(Box::new(Tags::read(&file)));
+	hear(&mut ui, &[sheet, app::cover(&file)]);
+	assert_eq!(ui.rows()[1], text("converge jane doe"));
+	assert_eq!(ui.app.shared.sheet.as_ref().unwrap().locked, None);
+	assert!(matches!(ui.app.shared.cover, Cover::Found(_)));
+	assert!(!ui.rows()[6].contains(alert), "{}", ui.rows()[6]);
+
+	// The worker reads the file again, and this time the track's reader
+	// panics. The worker's events are the answer for a file that can't be
+	// opened and the report, so now playing shows the file's name and the
+	// alert names the file.
+	hear(&mut ui, &Read::Track.lost(&file));
+	assert_eq!(ui.rows()[1], text("a.mp3"));
+	assert!(ui.rows()[6].contains(alert), "{}", ui.rows()[6]);
+	ui.wait(3000);
+	assert!(!ui.rows()[6].contains(alert), "{}", ui.rows()[6]);
+
+	// The reader of the full tags panics. The tag screen gets a file it
+	// can't edit, and the reason is the alert's.
+	hear(&mut ui, &Read::Sheet.lost(&file));
+	let sheet = ui.app.shared.sheet.as_ref().unwrap();
+	assert_eq!(sheet.locked.as_deref(), Some("can't read"));
+	assert!(ui.rows()[6].contains(alert), "{}", ui.rows()[6]);
+	ui.wait(3000);
+
+	// The cover's reader panics, and the album art pane says there is no
+	// cover.
+	ui.leader('p');
+	assert!(!ui.rows()[6].contains(alert), "{}", ui.rows()[6]);
+	hear(&mut ui, &Read::Cover.lost(&file));
+	assert_eq!(ui.app.shared.cover, Cover::Missing);
+	assert_eq!(ui.rows()[1], text("no album art"));
+	assert!(ui.rows()[6].contains(alert), "{}", ui.rows()[6]);
 }

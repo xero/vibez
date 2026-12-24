@@ -55,6 +55,9 @@ pub enum Event {
 	/// that was current when `app` asked. There is no picture when the tags
 	/// hold none, or hold one that won't decode.
 	Cover(PathBuf, Option<Arc<Pixels>>),
+	/// A reader panicked on the file at this path. It comes after the answer
+	/// that stands in for the reader's.
+	Unread(PathBuf),
 	/// A signal asked vibez to end.
 	Quit,
 	/// The input thread stopped. The player holds a sender too, so the
@@ -260,6 +263,66 @@ pub fn cover(path: &Path) -> Event {
 	Event::Cover(path.into(), kept)
 }
 
+// The reason the alert gives for a file whose reader panicked. That file's
+// full tags hold it too, as the reason the file can't be edited.
+const UNREAD: &str = "can't read";
+
+// A file's name as a row shows it when the file has no title, and as an
+// alert shows it.
+fn name(path: &Path) -> String {
+	let name = path.file_name().unwrap_or(path.as_os_str());
+	name.to_string_lossy().into_owned()
+}
+
+/// One of the tag worker's three reads of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Read {
+	/// The tags a row shows, and the length.
+	Track,
+	/// The full tags.
+	Sheet,
+	/// The cover.
+	Cover,
+}
+
+impl Read {
+	// Reads the file at `path` under the guard, and gives the events that
+	// carry the answer. A reader that panics on the file costs that file its
+	// answer and nothing more, and the events are then those of `lost`.
+	fn events(self, path: &Path) -> Vec<Event> {
+		let read = || match self {
+			Self::Track => Event::Tags(Track::read(path)),
+			Self::Sheet => Event::Sheet(Tags::read(path).into()),
+			Self::Cover => cover(path),
+		};
+		term::guard(read).map_or_else(|| self.lost(path).into(), |event| vec![event])
+	}
+
+	/// The events for a file whose reader panicked: the answer the reader
+	/// gives for a file it can't open, and then the report. The track has its
+	/// file name as the title, the full tags hold the reason the file can't
+	/// be edited and nothing else, and there is no cover. A reader panics
+	/// only on a file it opened, so the track is not marked missing. A test
+	/// calls this to answer as the worker does.
+	pub fn lost(self, path: &Path) -> [Event; 2] {
+		let path = path.to_path_buf();
+		let answer = match self {
+			Self::Track => Event::Tags(Track {
+				title: name(&path),
+				path: path.clone(),
+				..Track::default()
+			}),
+			Self::Sheet => Event::Sheet(Box::new(Tags {
+				path: path.clone(),
+				locked: Some(UNREAD.into()),
+				..Tags::default()
+			})),
+			Self::Cover => Event::Cover(path.clone(), None),
+		};
+		[answer, Event::Unread(path)]
+	}
+}
+
 /// Starts the player with `queue`, stopped on its first track, and runs the
 /// TUI until the user quits. `library` is the files under the `[library]`
 /// folder, which `model::pick` found. Nothing here needs the main thread.
@@ -294,13 +357,19 @@ pub fn run(settings: Settings, queue: Vec<PathBuf>, library: Option<Vec<PathBuf>
 	app.sheet(current);
 	let tags = tx.clone();
 	thread::spawn(move || {
+		// Each read runs under the guard, so a reader that panics on one
+		// file ends neither the worker nor vibez. The worker sends what
+		// stands in for that answer and reads on.
+		let answer = |read: Read, path: &Path| {
+			let mut events = read.events(path).into_iter();
+			events.all(|event| tags.send(event).is_ok())
+		};
 		for path in listed.into_iter().chain(later) {
-			if tags.send(Event::Tags(Track::read(&path))).is_err() {
+			if !answer(Read::Track, &path) {
 				break;
 			}
 			if let Some(path) = full.try_iter().last()
-				&& (tags.send(Event::Sheet(Tags::read(&path).into())).is_err()
-					|| tags.send(cover(&path)).is_err())
+				&& !(answer(Read::Sheet, &path) && answer(Read::Cover, &path))
 			{
 				break;
 			}
@@ -500,6 +569,11 @@ impl App {
 				}
 				return;
 			}
+			// The answer that stands in for the reader's came first, so only
+			// the alert is left. The reason goes in front of the name, as it
+			// does in a save's error, so a long name is cut and the reason
+			// isn't.
+			Event::Unread(path) => return self.alert(&format!("{UNREAD}: {}", name(&path)), now),
 			Event::Quit => return self.apply(Action::Quit, now),
 			Event::Resize | Event::Hangup => return,
 		};
