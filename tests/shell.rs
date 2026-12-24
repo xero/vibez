@@ -5922,7 +5922,7 @@ fn leader_key_config() {
 	// A key stands for itself, a prefix goes before a key or a name, and
 	// prefixes combine. tmux(1) §KEY BINDINGS lists the prefixes.
 	let spellings = [
-		"~", "`", "A", "z", "\"", "\\", "^", "M-a", "M-~", "M--", "^^", "C-M-a", "S-Tab", "S-F5",
+		"~", "`", "A", "z", "\"", "\\", "^", "M-a", "M-~", "M--", "C-M-a", "S-Tab", "S-F5",
 		"C-S-F1",
 	];
 	for spelling in spellings {
@@ -5972,6 +5972,46 @@ fn leader_key_config() {
 	for spelling in wrong {
 		let error = load(spelling).unwrap_err();
 		let said = format!("{spelling:?} is no key as tmux spells one");
+		assert!(error.contains(&said), "{spelling}: {error}");
+	}
+	// A ctrl key that macOS and Linux report as another key could never be
+	// pressed there, so it is no leader, and the error names the key it
+	// arrives as. Crossterm 0.29 reports ctrl with a capital as the small
+	// letter with ctrl, ctrl with `i` or `m` as Tab or Enter, ctrl with `[`
+	// as Esc, ctrl with `@` as space with ctrl, and ctrl with `\`, `]`, `^`,
+	// or `_` as `4`, `5`, `6`, or `7` with ctrl. Alt stays on all but Esc.
+	for (spelling, sent) in [
+		("C-W", "C-w"),
+		("^W", "C-w"),
+		("C-M-W", "C-M-w"),
+		("C-i", "Tab"),
+		("C-I", "Tab"),
+		("C-M-m", "M-Enter"),
+		("C-@", "C-Space"),
+		("C-\\", "C-4"),
+		("C-]", "C-5"),
+		("^^", "C-6"),
+		("C-_", "C-7"),
+	] {
+		let error = load(spelling).unwrap_err();
+		let said = format!(
+			"{spelling:?} arrives as {sent:?} on macOS and Linux, so spell the leader that way"
+		);
+		assert!(error.contains(&said), "{spelling}: {error}");
+		assert!(load(sent).is_ok(), "{sent}");
+	}
+	// The key it arrives as can be one that vibez already uses.
+	for (spelling, sent, table) in [
+		("C-C", "C-c", "normal mode"),
+		("^C", "C-c", "normal mode"),
+		("C-m", "Enter", "the track metadata screen"),
+		("C-[", "Escape", "focus mode"),
+		("C-M-[", "Escape", "focus mode"),
+	] {
+		let error = load(spelling).unwrap_err();
+		let said = format!(
+			"{spelling:?} arrives as {sent:?} on macOS and Linux, and {sent:?} is already a key in {table}"
+		);
 		assert!(error.contains(&said), "{spelling}: {error}");
 	}
 	// A control character is no key either, and the value is a string.
@@ -6101,7 +6141,7 @@ fn leader_key_custom() {
 		("M-a", Char('a'), alt),
 		("C-M-a", Char('a'), ctrl | alt),
 		("M-C-a", Char('a'), ctrl | alt),
-		("^^", Char('^'), ctrl),
+		("C-6", Char('6'), ctrl),
 		("M-BSpace", Backspace, alt),
 		("DC", Delete, plain),
 		("IC", Insert, plain),

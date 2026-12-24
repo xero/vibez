@@ -59,6 +59,37 @@ impl Leader {
 			.map(|(table, ..)| table)
 			.min()
 	}
+
+	// The key a press of the leader arrives as on macOS and Linux, spelled
+	// as tmux spells it, when that is another key than the one spelled. A
+	// terminal there sends ctrl with a character as one control byte, the
+	// low five bits of the character's code, so a capital sends its small
+	// letter's byte. `parse_event` in crossterm 0.29's
+	// src/event/sys/unix/parse.rs reports that byte as Tab, as Enter, as
+	// Esc, as space with ctrl, as a small letter with ctrl, or as a digit
+	// from `4` to `7` with ctrl. Alt is an Esc sent first, and it stays on
+	// every one of them but Esc.
+	fn sent(&self) -> Option<String> {
+		let KeyCode::Char(c) = self.code else {
+			return None;
+		};
+		let (ctrl, key) = match c {
+			_ if !self.mods.contains(KeyModifiers::CONTROL) => return None,
+			'i' | 'I' => ("", "Tab".into()),
+			'm' | 'M' => ("", "Enter".into()),
+			'[' => return Some("Escape".into()),
+			'@' => ("C-", "Space".into()),
+			'\\'..='_' => ("C-", char::from(c as u8 - b'\\' + b'4').to_string()),
+			'A'..='Z' => ("C-", c.to_ascii_lowercase().to_string()),
+			_ => return None,
+		};
+		let alt = if self.mods.contains(KeyModifiers::ALT) {
+			"M-"
+		} else {
+			""
+		};
+		Some(format!("{ctrl}{alt}{key}"))
+	}
 }
 
 // The keys a screen's `key` function takes with no row in the keymap, each
@@ -175,11 +206,22 @@ impl FromStr for Leader {
 
 	/// Reads a leader as tmux spells a key. A key that is spelled wrong is
 	/// an error, and so is one that a keymap table binds or a screen takes
-	/// with no row.
+	/// with no row. A ctrl key that macOS and Linux report as another key
+	/// could never be pressed there, so it is an error that names the key
+	/// it arrives as.
 	fn from_str(text: &str) -> Result<Self, String> {
 		let leader = spelled(text).ok_or_else(|| {
 			format!("{text:?} is no key as tmux spells one, such as \"C-w\", \"M-a\", or \"~\"")
 		})?;
+		if let Some(sent) = leader.sent() {
+			let fix = match sent.parse::<Self>() {
+				Ok(_) => "so spell the leader that way".into(),
+				Err(why) => format!("and {why}"),
+			};
+			return Err(format!(
+				"{text:?} arrives as {sent:?} on macOS and Linux, {fix}"
+			));
+		}
 		match leader.clash() {
 			Some(table) => Err(format!("{text:?} is already a key in {}", place(table))),
 			None => Ok(leader),
