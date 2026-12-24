@@ -6,7 +6,18 @@
 //    \  __// |    /  \      /_       :       ___:
 //     \//     \\_/    \____// \\_____X0____//
 
-use std::{io, sync::mpsc::Sender, thread};
+use std::{
+	cell::Cell,
+	io,
+	panic::{self, PanicHookInfo, UnwindSafe},
+	process,
+	sync::{
+		OnceLock,
+		atomic::{AtomicBool, Ordering::Relaxed},
+		mpsc::Sender,
+	},
+	thread,
+};
 
 use crossterm::{
 	event::{self, Event as Input},
@@ -16,13 +27,72 @@ use ratatui::DefaultTerminal;
 
 use crate::app::Event;
 
-/// Takes the terminal: raw mode and the alternate screen. ratatui's init
-/// also installs the panic hook, which restores the terminal before a panic
-/// prints. A setup that fails part way is undone before the error returns.
-/// On macOS and Linux the terminal's bracketed paste goes on last, after the
-/// setup that can fail, so a failed setup has none to turn off.
+thread_local! {
+	// Set on a thread while a guarded read runs there.
+	static GUARDED: Cell<bool> = const { Cell::new(false) };
+}
+
+// Set while vibez holds the terminal.
+static TAKEN: AtomicBool = AtomicBool::new(false);
+
+type Hook = Box<dyn Fn(&PanicHookInfo<'_>) + Sync + Send>;
+
+// The hook that was current at the first call of `hook`. It prints a panic's
+// message.
+static PRINT: OnceLock<Hook> = OnceLock::new();
+
+/// Runs one read of a file, and catches a panic inside it. The answer is the
+/// read's own, and there is none when the read panicked. The panic hook runs
+/// before the unwind does, so a catch alone would still lose the terminal.
+/// The read's thread is marked for as long as the read runs, and the hook
+/// leaves a marked thread's panic alone. It works the same on any thread.
+pub fn guard<T>(read: impl FnOnce() -> T + UnwindSafe) -> Option<T> {
+	let was = GUARDED.replace(true);
+	let out = panic::catch_unwind(read);
+	GUARDED.set(was);
+	out.ok()
+}
+
+/// Installs vibez's panic hook, in place of the hook that is current. The
+/// hook covers every thread. A panic inside `guard` gets no restore and no
+/// message, because the read's caller answers for it and a message would
+/// land on top of the frame. Any other panic ends vibez: the hook restores
+/// the terminal when vibez holds it, prints the panic's message, and exits
+/// with status 101, the status Rust gives a program that a panic ends. A
+/// panic that ended its thread alone would leave the loop drawing on a
+/// terminal that is no longer taken.
+///
+/// The first call keeps the hook it replaces, Rust's own, to print the
+/// message. A later call puts vibez's hook back and drops the one on top of
+/// it.
+pub fn hook() {
+	PRINT.get_or_init(panic::take_hook);
+	panic::set_hook(Box::new(|info| {
+		if GUARDED.get() {
+			return;
+		}
+		if TAKEN.load(Relaxed) {
+			restore();
+		}
+		if let Some(print) = PRINT.get() {
+			print(info);
+		}
+		process::exit(101);
+	}));
+}
+
+/// Takes the terminal: raw mode and the alternate screen. A setup that fails
+/// part way is undone before the error returns. On macOS and Linux the
+/// terminal's bracketed paste goes on last, after the setup that can fail,
+/// so a failed setup has none to turn off.
 pub fn init() -> io::Result<DefaultTerminal> {
-	let terminal = ratatui::try_init().inspect_err(|_| {
+	let terminal = ratatui::try_init();
+	TAKEN.store(terminal.is_ok(), Relaxed);
+	// ratatui's init puts a hook of its own over vibez's, even when the
+	// setup fails, and that hook restores the terminal on every panic, a
+	// guarded one included. So vibez's hook goes back as the only one.
+	hook();
+	let terminal = terminal.inspect_err(|_| {
 		// Raw mode is taken first, so with it off there is nothing to undo.
 		// An error from the undo is dropped, so the caller prints one
 		// error, the setup's.
@@ -36,6 +106,7 @@ pub fn init() -> io::Result<DefaultTerminal> {
 }
 
 pub fn restore() {
+	TAKEN.store(false, Relaxed);
 	#[cfg(unix)]
 	paste_off();
 	ratatui::restore();
@@ -51,18 +122,12 @@ fn paste_on() {
 	// A terminal that won't take the mode still runs vibez, so the error is
 	// dropped.
 	let _ = crossterm::execute!(io::stdout(), event::EnableBracketedPaste);
-	// ratatui's panic hook puts back only what ratatui took, so this hook
-	// turns the mode off before it runs.
-	let hook = std::panic::take_hook();
-	std::panic::set_hook(Box::new(move |info| {
-		paste_off();
-		hook(info);
-	}));
 }
 
-// The quit key, a signal, a loop that ends in an error, and a panic all come
-// through here. An error is dropped, because there is nothing left to do
-// with it.
+// The quit key, a signal, a loop that ends in an error, and a panic that ends
+// vibez all come through here. ratatui puts back only what ratatui took, so
+// this runs before its restore. An error is dropped, because there is
+// nothing left to do with it.
 #[cfg(unix)]
 fn paste_off() {
 	let _ = crossterm::execute!(io::stdout(), event::DisableBracketedPaste);

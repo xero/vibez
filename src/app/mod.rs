@@ -264,6 +264,9 @@ pub fn cover(path: &Path) -> Event {
 /// TUI until the user quits. `library` is the files under the `[library]`
 /// folder, which `model::pick` found. Nothing here needs the main thread.
 pub fn run(settings: Settings, queue: Vec<PathBuf>, library: Option<Vec<PathBuf>>) -> Result<()> {
+	// The panic hook goes in before any thread starts, so it covers the
+	// player's threads and the tag worker from their first line.
+	term::hook();
 	let (tx, rx) = mpsc::channel();
 	let mut app = App::new(settings);
 	let listed = app.scan(library, Instant::now());
