@@ -80,10 +80,17 @@ pub enum Action {
 	Resize(Dir),
 	NextScreen,
 	PrevScreen,
-	/// Step the focused pane's album art to the next style, or to the one
-	/// before.
+	/// Step the screen the focused pane shows to the next style, or to the
+	/// one before. Album art and Synesthesia each have a style.
 	NextStyle,
 	PrevStyle,
+	/// Step the focused pane's Synesthesia to the next of its modes, or to
+	/// the one before. Those are the pictures it draws, and none of them is
+	/// one of the shell's four modes.
+	NextVisual,
+	PrevVisual,
+	/// Turn the focused pane's goniometer the other way.
+	Flip,
 	Playback(Playback),
 	/// A browser key, for the focused pane's playlist browser.
 	Browse(Browse),
@@ -863,14 +870,24 @@ impl App {
 				}
 				self.listen();
 			}
-			// The alert names the style the pane lands on, for as long as it
-			// names a mode.
-			Action::NextStyle | Action::PrevStyle => {
-				let forward = action == Action::NextStyle;
-				let view = panes.focused_mut();
-				if let Some(style) = view.map(|view| view.restyle(&self.settings, forward)) {
-					let ms = self.settings.alert.duration_ms;
-					self.shell.flash(style.name(), ms, now);
+			// The alert names what the pane lands on, for as long as it names
+			// one of the shell's modes. A screen with no style shows nothing.
+			Action::NextStyle
+			| Action::PrevStyle
+			| Action::NextVisual
+			| Action::PrevVisual
+			| Action::Flip => {
+				let cfg = &self.settings;
+				let name = panes.focused_mut().and_then(|view| match action {
+					Action::NextStyle | Action::PrevStyle => {
+						let style = view.restyle(cfg, action == Action::NextStyle);
+						style.map(art::Style::name)
+					}
+					Action::Flip => Some(view.flip(cfg).name()),
+					_ => Some(view.remode(cfg, action == Action::NextVisual).name()),
+				});
+				if let Some(name) = name {
+					self.shell.flash(name, cfg.alert.duration_ms, now);
 				}
 			}
 			Action::Playback(key) => self.send(match key {

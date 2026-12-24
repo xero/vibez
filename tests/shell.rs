@@ -59,7 +59,7 @@ use vibez::{
 use vibez::app::Read;
 
 // The Synesthesia tests use these.
-use vibez::synesthesia::{self, Orientation};
+use vibez::synesthesia::{self, Look, Orientation};
 
 // The default colors.
 const BORDER: Color = Color::Reset;
@@ -5241,6 +5241,286 @@ fn listen() {
 	assert_eq!(sent(), [Command::Listen(false)]);
 }
 
+/// Sends the app a third of a second of stereo sound as the player's tap
+/// sends it, 60 events to a second, with a different chord on each side.
+fn play(ui: &mut Ui) {
+	let wave = |hz: f64, t: usize| (std::f64::consts::TAU * hz * t as f64 / 44100.0).sin();
+	for frame in 0..20 {
+		let frames = (frame * 735..(frame + 1) * 735).flat_map(|t| {
+			let left = 0.5 * wave(110.0, t) + 0.2 * wave(3000.0, t);
+			let right = 0.4 * wave(330.0, t) + 0.1 * wave(7000.0, t);
+			[left as f32, right as f32]
+		});
+		let event = player::Event::Samples {
+			rate: 44100,
+			channels: 2,
+			samples: frames.collect(),
+		};
+		ui.app.update(Event::Player(event), ui.now);
+	}
+	ui.draw();
+}
+
+/// One cell's glyph, foreground, background, and modifier.
+type Lit = (String, Color, Color, Modifier);
+
+/// What the engine makes of the sound the app holds, for `look` in a pane
+/// of `area`: every cell, row by row. A color the engine leaves out is the
+/// terminal's own.
+fn engine(ui: &Ui, look: &Look, area: Rect) -> Vec<Lit> {
+	let sound = ui.app.shared.synesthesia.sound();
+	let grid = synesthesia::draw(sound, look, area.width.into(), area.height.into());
+	let color = |color| match color {
+		None => Color::Reset,
+		Some(synesthesia::Color::Rgb(color)) => rgb(color),
+		Some(synesthesia::Color::Indexed(entry)) => Color::Indexed(entry),
+	};
+	let lit = |cell: &synesthesia::Cell| {
+		let mut modifier = Modifier::empty();
+		modifier.set(Modifier::BOLD, cell.bold);
+		modifier.set(Modifier::REVERSED, cell.reversed);
+		(
+			cell.glyph.to_string(),
+			color(cell.fg),
+			color(cell.bg),
+			modifier,
+		)
+	};
+	grid.cells.iter().map(lit).collect()
+}
+
+/// Every cell of `area` as the frame holds it, row by row.
+fn shown(ui: &Ui, area: Rect) -> Vec<Lit> {
+	let buf = ui.term.backend().buffer();
+	let lit =
+		|cell: &ratatui::buffer::Cell| (cell.symbol().into(), cell.fg, cell.bg, cell.modifier);
+	area.positions().map(|p| lit(&buf[(p.x, p.y)])).collect()
+}
+
+/// The look `[synesthesia]` gives a pane by default, in `mode`.
+fn default_look(mode: synesthesia::Mode) -> Look<'static> {
+	// The five stops of sawari-vis's tokyo-night theme.
+	const STOPS: [Rgb; 5] = [
+		[0x3d, 0x59, 0xa1],
+		[0x7a, 0xa2, 0xf7],
+		[0x7d, 0xcf, 0xff],
+		[0xbb, 0x9a, 0xf7],
+		[0xf7, 0x76, 0x8e],
+	];
+	Look {
+		mode,
+		style: art::Style::Braille,
+		orientation: Orientation::Vertical,
+		gradient: &STOPS,
+		depth: Depth::Truecolor,
+		aspect: 0.5,
+	}
+}
+
+#[test]
+fn synesthesia_draw() {
+	// One pane on the Synesthesia screen, 40 columns by 10 rows inside its
+	// border.
+	let mut ui = Ui::new(42, 12, quiet());
+	for _ in 0..3 {
+		ui.leader('n');
+	}
+	let inner = Rect::new(1, 1, 40, 10);
+	let idle = format!("│{:40}│", "synesthesia");
+	// With no track playing the pane names its screen and draws nothing
+	// else. An event that holds no samples is no sound.
+	assert_eq!(ui.rows()[1], idle);
+	assert_eq!(inked(&ui, Rect::new(1, 2, 40, 9)), []);
+	let empty = player::Event::Samples {
+		rate: 44100,
+		channels: 2,
+		samples: vec![],
+	};
+	ui.app.update(Event::Player(empty), ui.now);
+	ui.draw();
+	assert_eq!(ui.rows()[1], idle);
+
+	// After samples it draws the default mode, the bars, in the default
+	// style and with the default gradient. The picture is the engine's for
+	// that look, cell for cell, and no other mode's.
+	play(&mut ui);
+	let bars = engine(&ui, &default_look(synesthesia::Mode::Bars), inner);
+	assert_eq!(shown(&ui, inner), bars);
+	for mode in &synesthesia::Mode::ALL[1..] {
+		assert_ne!(engine(&ui, &default_look(*mode), inner), bars, "{mode:?}");
+	}
+	// The default style is braille, so every glyph is a blank or one of the
+	// Unicode Standard's Braille Patterns, and every color is RGB.
+	let cells = inked(&ui, inner);
+	assert!(!cells.is_empty());
+	for (_, _, (glyph, fg, bg)) in &cells {
+		let glyph = glyph.chars().next().unwrap();
+		assert!(('\u{2800}'..='\u{28ff}').contains(&glyph), "{glyph:?}");
+		assert!(matches!(fg, Color::Rgb(..)), "{fg:?}");
+		assert_eq!(*bg, Color::Reset);
+	}
+
+	// With `[art] colors = "256"`, every color it writes is an entry from 16
+	// to 255 of the 256, in every style.
+	ui.app.settings.art.colors = Depth::Indexed;
+	for style in art::Style::ALL {
+		ui.app.settings.synesthesia.style = style;
+		ui.draw();
+		let cells = inked(&ui, inner);
+		let colors: Vec<Color> = cells
+			.iter()
+			.flat_map(|(_, _, (_, fg, bg))| [*fg, *bg])
+			.filter(|color| *color != Color::Reset)
+			.collect();
+		assert!(!colors.is_empty(), "{style:?}");
+		for color in colors {
+			assert!(
+				matches!(color, Color::Indexed(16..=255)),
+				"{style:?}: {color:?}"
+			);
+		}
+	}
+
+	// Once no pane shows Synesthesia the sound is over for it. Samples that
+	// were still on their way are dropped, and a pane that comes back names
+	// its screen until new ones come.
+	ui.leader('n');
+	play(&mut ui);
+	ui.leader('p');
+	assert_eq!(ui.rows()[1], idle);
+	assert_eq!(inked(&ui, Rect::new(1, 2, 40, 9)), []);
+}
+
+#[test]
+fn synesthesia_keys() {
+	let settings = Settings {
+		border: bordered(),
+		animation: Animation {
+			enabled: false,
+			..Animation::default()
+		},
+		..Settings::default()
+	};
+	// Two panes side by side on the Synesthesia screen, each 21 columns by 6
+	// rows inside its border, with the same sound behind both. The right
+	// one has the focus.
+	let mut ui = Ui::new(45, 8, settings);
+	for _ in 0..3 {
+		ui.leader('n');
+	}
+	ui.leader('v');
+	play(&mut ui);
+	let (left, right) = (Rect::new(1, 1, 21, 6), Rect::new(23, 1, 21, 6));
+	// The alert holds the name and nothing else, as it does for album art.
+	let alert = |ui: &Ui, name: &str| {
+		let rows = ui.rows();
+		let top = format!("┌{}┤", "─".repeat(name.len() + 2));
+		assert!(rows[5].ends_with(&top), "{name}: {}", rows[5]);
+		assert!(
+			rows[6].ends_with(&format!("│ {name} │")),
+			"{name}: {}",
+			rows[6]
+		);
+	};
+	// A key shows `name` in the alert. Once the alert ends, the right pane
+	// draws the engine's picture for `look`, which is another picture than
+	// the one before the key, and the left pane draws the default look
+	// still.
+	let start = default_look(synesthesia::Mode::Bars);
+	let mut before = engine(&ui, &start, right);
+	assert_eq!(shown(&ui, right), before);
+	let mut lands = |ui: &mut Ui, name: &str, look: Look| {
+		alert(ui, name);
+		ui.wait(1000);
+		let picture = engine(ui, &look, right);
+		assert_eq!(shown(ui, right), picture, "{name}");
+		assert_ne!(picture, before, "{name}");
+		assert_eq!(shown(ui, left), engine(ui, &start, left), "{name}");
+		before = picture;
+	};
+	let (plain, shift) = (KeyModifiers::NONE, KeyModifiers::SHIFT);
+	let styled = |name: &str| {
+		let at = art::Style::ALL.iter().position(|s| s.name() == name);
+		Look {
+			style: art::Style::ALL[at.unwrap()],
+			..start
+		}
+	};
+
+	// `m` and Down step the style forward from braille, and wrap from ascii
+	// to half. `M` and Up step it back, and wrap from half to ascii. Some
+	// systems report the capital with shift held and some without.
+	for (key, mods, name) in [
+		(KeyCode::Char('m'), plain, "ascii"),
+		(KeyCode::Char('m'), plain, "half"),
+		(KeyCode::Down, plain, "quadrant"),
+		(KeyCode::Char('M'), plain, "half"),
+		(KeyCode::Char('M'), shift, "ascii"),
+		(KeyCode::Up, plain, "braille"),
+	] {
+		ui.press(key, mods);
+		lands(&mut ui, name, styled(name));
+	}
+
+	// `v` and Right step the mode forward through all seven and wrap to the
+	// first. `V` and Left step it back, and wrap to the last.
+	let moded = |name: &str| {
+		let modes = synesthesia::Mode::ALL;
+		let at = modes.iter().position(|m| m.name() == name);
+		default_look(modes[at.unwrap()])
+	};
+	for (key, mods, name) in [
+		(KeyCode::Char('v'), plain, "mirror"),
+		(KeyCode::Right, plain, "scope"),
+		(KeyCode::Char('v'), plain, "radial"),
+		(KeyCode::Char('v'), plain, "led"),
+		(KeyCode::Char('v'), plain, "goniometer"),
+		(KeyCode::Char('v'), plain, "lorenz"),
+		(KeyCode::Right, plain, "bars"),
+		(KeyCode::Char('V'), plain, "lorenz"),
+		(KeyCode::Char('V'), shift, "goniometer"),
+		(KeyCode::Left, plain, "led"),
+		(KeyCode::Right, plain, "goniometer"),
+	] {
+		ui.press(key, mods);
+		lands(&mut ui, name, moded(name));
+	}
+
+	// `o` turns the goniometer flat, and again turns it back upright.
+	for (name, orientation) in [
+		("horizontal", Orientation::Horizontal),
+		("vertical", Orientation::Vertical),
+		("horizontal", Orientation::Horizontal),
+	] {
+		ui.key('o');
+		let look = Look {
+			orientation,
+			..moded("goniometer")
+		};
+		lands(&mut ui, name, look);
+	}
+
+	// The pane's album art has a style of its own, which the `m` keys above
+	// left alone. The pane shows album art in `[art] style`, and a step of
+	// that style leaves Synesthesia's alone.
+	ui.app.shared.track = Some(Track {
+		path: "a.mp3".into(),
+		title: "jane doe".into(),
+		..Track::default()
+	});
+	ui.app.shared.cover = Cover::Found(Arc::new(stripes()));
+	ui.leader('n');
+	let [(_, half), (_, quadrant), ..] = striped();
+	let cover = |ui: &Ui| inked(ui, right).into_iter().map(|(_, _, cell)| cell);
+	assert_eq!(cover(&ui).collect::<Vec<_>>(), vec![half; 72]);
+	ui.key('m');
+	alert(&ui, "quadrant");
+	ui.wait(1000);
+	assert_eq!(cover(&ui).collect::<Vec<_>>(), vec![quadrant; 72]);
+	ui.leader('p');
+	assert_eq!(shown(&ui, right), before);
+}
+
 #[test]
 fn synesthesia_config() {
 	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
@@ -5334,5 +5614,58 @@ fn synesthesia_config() {
 	] {
 		let err = read(text).unwrap_err().to_string();
 		assert!(err.contains("line 2"), "line 2 is missing from: {err}");
+	}
+
+	// A new Synesthesia pane starts in the mode, the style, and the
+	// orientation the table names, and draws with its gradient. The picture
+	// is the engine's for that look, on the cell `[art] cell_aspect` gives.
+	// Each of the five keys shapes it, so the look with any one of them at
+	// its default is another picture.
+	let file = dir.join("pane.toml");
+	let set = concat!(
+		"[art]\ncell_aspect = 1.0\n[synesthesia]\nmode = \"goniometer\"\n",
+		"style = \"ascii\"\ngoniometer = \"horizontal\"\n",
+		"gradient = [\"#600000\", \"#ffdc00\"]\n",
+	);
+	fs::write(&file, set).unwrap();
+	let mut ui = Ui::new(42, 12, config::read(&file, true).unwrap());
+	for _ in 0..3 {
+		ui.leader('n');
+	}
+	play(&mut ui);
+	let inner = Rect::new(1, 1, 40, 10);
+	let named = Look {
+		mode: synesthesia::Mode::Goniometer,
+		style: art::Style::Ascii,
+		orientation: Orientation::Horizontal,
+		gradient: &[[0x60, 0, 0], [0xff, 0xdc, 0]],
+		depth: Depth::Truecolor,
+		aspect: 1.0,
+	};
+	let picture = engine(&ui, &named, inner);
+	assert_eq!(shown(&ui, inner), picture);
+	for other in [
+		Look {
+			mode: defaults.mode,
+			..named
+		},
+		Look {
+			style: defaults.style,
+			..named
+		},
+		Look {
+			orientation: defaults.goniometer,
+			..named
+		},
+		Look {
+			gradient: &defaults.gradient,
+			..named
+		},
+		Look {
+			aspect: 0.5,
+			..named
+		},
+	] {
+		assert_ne!(engine(&ui, &other, inner), picture, "{other:?}");
 	}
 }

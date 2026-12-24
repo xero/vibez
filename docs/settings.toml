@@ -249,17 +249,19 @@ colors = "truecolor"
 
 [synesthesia]
 # The mode a Synesthesia pane starts in. Takes "bars", "mirror", "scope",
-# "radial", "led", "goniometer", or "lorenz".
+# "radial", "led", "goniometer", or "lorenz". On the Synesthesia screen, v
+# and Right step a pane to the next mode, and V and Left to the one before.
 mode = "bars"
 
 # The style a Synesthesia pane starts in. Takes the six names [art] style
-# takes. The size of a cell and the number of colors come from
-# [art] cell_aspect and [art] colors.
+# takes. On the Synesthesia screen, m and Down step a pane to the next style,
+# and M and Up to the one before. The size of a cell and the number of colors
+# come from [art] cell_aspect and [art] colors.
 style = "braille"
 
 # Which way a pane's goniometer stands at first. Takes "vertical", where a
 # mono sound draws an upright line, or "horizontal", where it draws a flat
-# one.
+# one. On the Synesthesia screen, o turns a pane's goniometer the other way.
 goniometer = "vertical"
 
 # The colors of every mode, from quiet to loud. Two or more, each as "#rrggbb"

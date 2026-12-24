@@ -21,6 +21,7 @@ use crate::{
 	app::{Action, Browse, Shared, Tag},
 	art::Style,
 	config::Settings,
+	synesthesia::{Mode, Orientation},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -106,10 +107,28 @@ impl View {
 		metadata::tag(&mut self.metadata, shared, key)
 	}
 
-	/// Steps this pane's album art to the next style, or to the one before,
-	/// and returns the style it lands on.
-	pub fn restyle(&mut self, cfg: &Settings, forward: bool) -> Style {
-		album_art::restyle(&mut self.album_art, cfg, forward)
+	/// Steps the screen this pane shows to the next style, or to the one
+	/// before, and returns the style it lands on. Album art and Synesthesia
+	/// each keep a style of their own, so a step on one leaves the other's
+	/// alone. Any other screen has none.
+	pub fn restyle(&mut self, cfg: &Settings, forward: bool) -> Option<Style> {
+		match self.screen {
+			Screen::AlbumArt => Some(album_art::restyle(&mut self.album_art, cfg, forward)),
+			Screen::Synesthesia => Some(synesthesia::restyle(&mut self.synesthesia, cfg, forward)),
+			_ => None,
+		}
+	}
+
+	/// Steps this pane's Synesthesia to the next mode, or to the one before,
+	/// and returns the mode it lands on.
+	pub fn remode(&mut self, cfg: &Settings, forward: bool) -> Mode {
+		synesthesia::remode(&mut self.synesthesia, cfg, forward)
+	}
+
+	/// Turns this pane's goniometer the other way, and returns the way it
+	/// lands on.
+	pub fn flip(&mut self, cfg: &Settings) -> Orientation {
+		synesthesia::flip(&mut self.synesthesia, cfg)
 	}
 
 	/// Whether the screen this pane shows is taking typed text.

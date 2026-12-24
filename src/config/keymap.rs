@@ -160,6 +160,25 @@ impl Default for Keymap {
 		] {
 			map.insert((Lookup::Screen(Screen::AlbumArt), key, mods), action);
 		}
+
+		// Synesthesia's own keys. Its arrows step what its letters step, with
+		// Down and Up on the style and Right and Left on the mode. `M` and
+		// `V` each get a second row with shift.
+		for (key, mods, action) in [
+			(Char('m'), plain, Action::NextStyle),
+			(Down, plain, Action::NextStyle),
+			(Char('M'), plain, Action::PrevStyle),
+			(Char('M'), shift, Action::PrevStyle),
+			(Up, plain, Action::PrevStyle),
+			(Char('v'), plain, Action::NextVisual),
+			(Right, plain, Action::NextVisual),
+			(Char('V'), plain, Action::PrevVisual),
+			(Char('V'), shift, Action::PrevVisual),
+			(Left, plain, Action::PrevVisual),
+			(Char('o'), plain, Action::Flip),
+		] {
+			map.insert((Lookup::Screen(Screen::Synesthesia), key, mods), action);
+		}
 		Self(map)
 	}
 }
