@@ -891,3 +891,39 @@ fn listen_quiet() {
 	wait(&events, |e| matches!(e, Event::Volume(_)).then_some(()));
 	deaf(&events);
 }
+
+#[test]
+fn listen_bursts() {
+	// A sound device pulls its whole buffer at once. rodio 0.23.0 asks a
+	// device for the power of two nearest a twentieth of a second, which at
+	// 44100 Hz is 2048 frames, about every 46 ms (`stream.rs:209-216`). The
+	// rig pulls the same way, and no device is opened.
+	let dir = common::tmp("listen_bursts");
+	let (rig, player, events) = rigged();
+	rig.burst(2048);
+	let send = |command| player.send(command).unwrap();
+	send(Command::Load(vec![sine(dir.join("a.wav"), 4_000)]));
+	send(Command::Listen(true));
+	send(Command::Play);
+	let sound =
+		|e: &Event| samples(e).and_then(|held| held.iter().any(|s| *s != 0.0).then_some(()));
+	wait(&events, sound);
+
+	// A sixtieth of a second of the track is 735 frames. Over two seconds,
+	// 60 events a second each hold about that much, so each one is a new
+	// picture. An event counts as full from half of it to twice it. The few
+	// that may fall outside come from the output's own timing, where an
+	// event finds the next burst late or makes up for one.
+	let end = Instant::now() + Duration::from_secs(2);
+	let (mut count, mut full, mut frames) = (0, 0, 0);
+	while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+		if let Some(held) = samples(&event) {
+			count += 1;
+			frames += held.len() / 2;
+			full += usize::from((368..=1_470).contains(&(held.len() / 2)));
+		}
+	}
+	assert!((100..=140).contains(&count), "{count} events");
+	assert!(full >= 100, "{full} of {count} events hold a frame's time");
+	assert!((79_380..=97_020).contains(&frames), "{frames} frames");
+}

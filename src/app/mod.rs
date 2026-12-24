@@ -706,10 +706,14 @@ impl App {
 			player::Event::Position(at) => shared.position = at,
 			player::Event::Volume(volume) => shared.volume = volume,
 			player::Event::NoDevice => shared.silent = true,
-			// An event can hold no samples, and the rate and the channel count
-			// can change from one track to the next. The analyzer takes both.
-			// A few events can still be on their way when the last Synesthesia
-			// pane leaves, and those are dropped, so the analyzer stays empty.
+			// Each event holds about a sixtieth of a second of sound, so each
+			// makes a new picture. One that holds no samples changes nothing.
+			// The analyzer leaves it, and a pane that has heard no sample
+			// stays on its idle text. The rate and the channel count can change
+			// from one track to the next, and the analyzer starts over at a new
+			// rate. A few events can still be on their way when the last
+			// Synesthesia pane leaves, and those are dropped, so the analyzer
+			// stays empty.
 			player::Event::Samples {
 				rate,
 				channels,

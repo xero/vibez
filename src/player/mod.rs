@@ -12,7 +12,7 @@ use std::{
 	path::{Path, PathBuf},
 	sync::{
 		Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak,
-		atomic::{AtomicBool, AtomicUsize, Ordering},
+		atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
 		mpsc::{self, Receiver, RecvTimeoutError, Sender},
 	},
 	thread,
@@ -54,6 +54,16 @@ const FPS: u32 = 60;
 
 /// The time between two sample events.
 const FRAME: Duration = Duration::from_nanos(1_000_000_000 / FPS as u64);
+
+/// After a sample event the tap keeps back one `HELD`th of a second of sound
+/// at most, a fifteenth. A sound device pulls its whole buffer at once, and
+/// the tap hands that out a frame's time to an event, so up to one buffer
+/// waits there. rodio 0.23.0 asks a device for the power of two nearest a
+/// twentieth of a second of frames (`stream.rs:209-216`), which is always
+/// under a fifteenth. Sound over that is late, and it goes out with the next
+/// event. No source gives this number. It is chosen here as the smallest
+/// that holds any buffer rodio asks for.
+const HELD: u32 = 15;
 
 /// How long the sample events go on after the last sample that isn't zero,
 /// so what draws them can fall to rest.
@@ -116,13 +126,16 @@ pub enum Event {
 	/// comes at most once, at the start or when the device goes, before the
 	/// error that says why.
 	NoDevice,
-	/// What the output pulled of the playing track since the last of these.
-	/// The samples are whole frames, each frame one sample for each of the
-	/// `channels` in order, at the track's own `rate` and after the volume.
-	/// They come 60 times a second after `Command::Listen(true)`, and one
-	/// holds no samples when the output pulled none in that time. A track
-	/// that isn't playing gives silence. The events stop one second after
-	/// the last sample that isn't zero, and come back with the next one.
+	/// The next sixtieth of a second of what the output pulled of the playing
+	/// track. The samples are whole frames, each frame one sample for each
+	/// of the `channels` in order, at the track's own `rate` and after the
+	/// volume. They come 60 times a second after `Command::Listen(true)`.
+	/// An output pulls in bursts, so the events hand a burst out in turn,
+	/// each a sixtieth of a second of it. One holds less, or no samples,
+	/// when the output has pulled no more, and one holds more when over a
+	/// fifteenth of a second would wait. A track that isn't playing gives
+	/// silence. The events stop one second after the last sample that isn't
+	/// zero, and come back with the next one.
 	Samples {
 		rate: u32,
 		channels: u16,
@@ -153,6 +166,9 @@ pub struct Rig {
 	stalled: Arc<AtomicBool>,
 	slowed: Arc<AtomicBool>,
 	broken: Arc<AtomicBool>,
+	/// How many frames the output pulls at a time, or 0 for a hundredth of
+	/// a second of them.
+	burst: Arc<AtomicU32>,
 	/// What the audio crate would call with a device's error. The audio
 	/// thread sets it when the output opens.
 	report: Arc<Mutex<Option<Report>>>,
@@ -177,6 +193,13 @@ impl Rig {
 	/// thread that pulls dies with it, so the output pulls nothing after.
 	pub fn panic(&self) {
 		self.broken.store(true, Ordering::Relaxed);
+	}
+
+	/// Makes the output pull `frames` frames at a time, at the pace the track
+	/// plays. A sound device pulls its whole buffer that way, where the
+	/// silent output pulls a hundredth of a second.
+	pub fn burst(&self, frames: u32) {
+		self.burst.store(frames, Ordering::Relaxed);
 	}
 
 	/// Raises the error a sound device reports for `fault`. It takes the
@@ -286,6 +309,7 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 			copy: Arc::default(),
 			tap: None,
 			sound: None,
+			part: 0,
 		};
 		audio.turn(audio.volume);
 		if let Some(error) = error {
@@ -340,26 +364,37 @@ fn report(tx: Sender<Msg>) -> impl Fn(CpalError) + Clone + Send + 'static {
 
 // Stands in for a sound device. It ends when the player is dropped and its
 // queue runs dry. On a rigged output it pulls nothing while the stall switch
-// is on, and it ends when the audio thread drops the rig, as a device's
-// stream ends with its handle.
+// is on, it pulls the rig's burst at a time when the rig has one, and it ends
+// when the audio thread drops the rig, as a device's stream ends with its
+// handle.
 fn drain(mut out: Pulled, rig: Option<Weak<Rig>>) {
 	const CHUNK: Duration = Duration::from_millis(10);
 	let mut due = Instant::now();
 	loop {
+		let mut chunk = CHUNK;
 		match rig.as_ref().map(Weak::upgrade) {
 			Some(None) => return,
 			// The audio that wasn't pulled is not owed once the stall ends.
 			Some(Some(rig)) if rig.stalled.load(Ordering::Relaxed) => due = Instant::now(),
-			_ => {
-				let samples = out.sample_rate().get() / 100 * u32::from(out.channels().get());
-				for _ in 0..samples.max(1) {
+			rig => {
+				let rate = out.sample_rate().get();
+				let burst = rig
+					.flatten()
+					.map_or(0, |rig| rig.burst.load(Ordering::Relaxed));
+				let frames = if burst > 0 {
+					chunk = Duration::from_secs(1) * burst / rate;
+					burst
+				} else {
+					rate / 100
+				};
+				for _ in 0..(frames * u32::from(out.channels().get())).max(1) {
 					if out.next().is_none() {
 						return;
 					}
 				}
 			}
 		}
-		due += CHUNK;
+		due += chunk;
 		thread::sleep(due.saturating_duration_since(Instant::now()));
 	}
 }
@@ -373,7 +408,8 @@ struct Tap {
 	channels: u16,
 	/// How many samples it holds at most, a quarter second of them. A sound
 	/// device pulls about a twentieth of a second at a time, and the audio
-	/// thread takes them 60 times a second.
+	/// thread takes a sixtieth of a second 60 times a second and leaves a
+	/// fifteenth at most.
 	room: usize,
 	samples: Mutex<Vec<Sample>>,
 }
@@ -396,12 +432,18 @@ impl Tap {
 		self.samples.lock().unwrap_or_else(PoisonError::into_inner)
 	}
 
-	/// Empties it. The room stays, so the output's thread never allocates.
-	fn take(&self) -> Vec<Sample> {
+	/// Takes its oldest `frames` frames, or all it holds when that is fewer.
+	/// It takes more when over a `HELD`th of a second would stay, so what it
+	/// keeps back never grows past that. The room stays, so the output's
+	/// thread never allocates.
+	fn take(&self, frames: usize) -> Vec<Sample> {
+		let channels = usize::from(self.channels);
 		let mut samples = self.samples();
-		let taken = samples.clone();
-		samples.clear();
-		taken
+		let held = samples.len() / channels;
+		let late = held.saturating_sub((self.rate / HELD) as usize);
+		samples
+			.drain(..frames.max(late).min(held) * channels)
+			.collect()
 	}
 
 	/// Copies the `n`th sample the output pulled, a whole frame at a time.
@@ -590,6 +632,9 @@ struct Audio<F> {
 	tap: Option<Arc<Tap>>,
 	/// When a sample that isn't zero last came out of the tap.
 	sound: Option<Instant>,
+	/// The part of a frame that the last sample event left over, in `FPS`ths
+	/// of a frame. Not every rate is a whole number of frames to an event.
+	part: u32,
 }
 
 impl<F: Fn(Event)> Audio<F> {
@@ -666,15 +711,23 @@ impl<F: Fn(Event)> Audio<F> {
 		self.listening && self.tap.is_some() && (self.state == State::Playing || live())
 	}
 
-	/// Sends what the output pulled since the last frame. A track that
-	/// isn't playing gives one frame's time of silence once the tap is empty.
-	/// Nothing goes out when the last sound is `QUIET` old, though a playing
-	/// track's samples are still taken, so its next sound is seen.
+	/// Sends the next frame's time of what the output pulled. An output
+	/// pulls in bursts, a sound device about three frames' time at once, so
+	/// sending all the tap holds would leave most events empty and the
+	/// picture standing still between bursts. A track that isn't playing
+	/// gives one frame's time of silence once the tap is empty. Nothing goes
+	/// out when the last sound is `QUIET` old, though a playing track's
+	/// samples are still taken, so its next sound is seen.
 	fn frame(&mut self, now: Instant) {
 		let Some(tap) = &self.tap else {
 			return;
 		};
-		let mut samples = tap.take();
+		// The part of a frame left over is carried, so the events keep the
+		// track's pace at any rate.
+		self.part += tap.rate % FPS;
+		let frames = tap.rate / FPS + self.part / FPS;
+		self.part %= FPS;
+		let mut samples = tap.take(frames as usize);
 		if samples.is_empty() && self.state != State::Playing {
 			samples = vec![0.0; (tap.rate / FPS) as usize * usize::from(tap.channels)];
 		}
