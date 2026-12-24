@@ -267,14 +267,25 @@ pub fn cover(path: &Path) -> Event {
 // full tags hold it too, as the reason the file can't be edited.
 const UNREAD: &str = "can't read";
 
-// A file's name as a row shows it when the file has no title, and as an
-// alert shows it.
+// A file's name as an alert shows it.
 fn name(path: &Path) -> String {
 	let name = path.file_name().unwrap_or(path.as_os_str());
 	name.to_string_lossy().into_owned()
 }
 
-/// One of the tag worker's three reads of a file.
+// The track of a file whose reader panicked. Its file name is the title, as
+// it is for a file the reader can't open. A reader panics only on a file it
+// opened, so the track is not marked missing.
+fn untitled(path: &Path) -> Track {
+	Track {
+		path: path.into(),
+		title: name(path),
+		..Track::default()
+	}
+}
+
+/// One of the tag worker's three reads of a file. The loop makes the first
+/// two as well, for a track that becomes current and after a save.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Read {
 	/// The tags a row shows, and the length.
@@ -301,17 +312,12 @@ impl Read {
 	/// The events for a file whose reader panicked: the answer the reader
 	/// gives for a file it can't open, and then the report. The track has its
 	/// file name as the title, the full tags hold the reason the file can't
-	/// be edited and nothing else, and there is no cover. A reader panics
-	/// only on a file it opened, so the track is not marked missing. A test
-	/// calls this to answer as the worker does.
+	/// be edited and nothing else, and there is no cover. A test calls this
+	/// to answer as the worker does.
 	pub fn lost(self, path: &Path) -> [Event; 2] {
 		let path = path.to_path_buf();
 		let answer = match self {
-			Self::Track => Event::Tags(Track {
-				title: name(&path),
-				path: path.clone(),
-				..Track::default()
-			}),
+			Self::Track => Event::Tags(untitled(&path)),
 			Self::Sheet => Event::Sheet(Box::new(Tags {
 				path: path.clone(),
 				locked: Some(UNREAD.into()),
@@ -479,6 +485,14 @@ impl App {
 		}
 	}
 
+	// One read of a file on the loop's thread. Its events come in as the
+	// worker's do.
+	fn read(&mut self, read: Read, path: &Path, now: Instant) {
+		for event in read.events(path) {
+			self.update(event, now);
+		}
+	}
+
 	fn alert(&mut self, text: &str, now: Instant) {
 		self.shell.flash(text, self.settings.alert.error_ms, now);
 	}
@@ -606,16 +620,24 @@ impl App {
 			// full tags of the track before this one go, and those of the same
 			// track played again stay until the answer replaces them. The
 			// cover goes and stays by the same rule. The worker decodes it
-			// when it reads the full tags, so one request covers both.
+			// when it reads the full tags, so one request covers both. The
+			// read here runs under the guard, as the worker's reads do, so a
+			// reader that panics on the track costs it its tags and ends
+			// nothing.
 			player::Event::Track(at) => {
 				let path = shared.queue.get(at);
 				if shared.track.as_ref().map(|track| &track.path) != path {
 					shared.cover = Cover::Waiting;
 				}
 				shared.at = at;
+				let mut unread = None;
 				shared.track = shared.queue.get(at).map(|path| {
 					let cached = shared.tags.get(path).cloned();
-					cached.unwrap_or_else(|| Track::read(path))
+					let read = || term::guard(|| Track::read(path));
+					cached.or_else(read).unwrap_or_else(|| {
+						unread = Some(path.clone());
+						untitled(path)
+					})
 				});
 				let path = shared.queue.get(at);
 				shared.sheet.take_if(|sheet| Some(&sheet.path) != path);
@@ -624,6 +646,9 @@ impl App {
 				}
 				if let (Some(worker), Some(path)) = (&self.worker, path) {
 					let _ = worker.send(path.clone());
+				}
+				if let Some(path) = unread {
+					self.update(Event::Unread(path), now);
 				}
 			}
 			player::Event::State(state) => shared.state = state,
@@ -825,12 +850,14 @@ impl App {
 				// would put the old tags back. So the worker gets the path again
 				// on each channel that took the new tags, and its fresh answer
 				// follows the late one. The full-tag channel comes first, as it
-				// does when a track becomes current.
+				// does when a track becomes current. Both reads here run under
+				// the guard, and a reader that panics is answered for and
+				// reported as it is on the worker.
 				Ok(()) => {
-					self.update(Event::Tags(Track::read(&path)), now);
+					self.read(Read::Track, &path, now);
 					let current = self.shared.track.as_ref();
 					if current.is_some_and(|track| track.path == path) {
-						self.update(Event::Sheet(Tags::read(&path).into()), now);
+						self.read(Read::Sheet, &path, now);
 						if let Some(full) = &self.full {
 							let _ = full.send(path.clone());
 						}
