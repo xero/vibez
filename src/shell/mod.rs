@@ -94,6 +94,20 @@ impl Shell {
 		})
 	}
 
+	/// Whether a key that `lookup` gives no action goes to the focused
+	/// pane's screen. In normal mode every such key does. The key after the
+	/// leader doesn't, with one exception: the leader itself, while that
+	/// screen takes typed text. So the leader pressed twice reaches the open
+	/// input as one press of its key. `lookup` ends the leader, so this is
+	/// asked first.
+	pub fn passes(&self, keymap: &Keymap, key: KeyEvent) -> bool {
+		let twice = || {
+			keymap.get(Lookup::Mode(self.mode), key) == Some(Action::Leader)
+				&& self.panes.focused().is_some_and(View::typing)
+		};
+		self.mode == Mode::Normal && (!self.leader || twice())
+	}
+
 	/// Sends the next key to the leader's table.
 	pub fn lead(&mut self) {
 		self.leader = true;

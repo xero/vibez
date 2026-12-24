@@ -616,7 +616,9 @@ impl App {
 	// while that screen takes typed text, a key that types a character is
 	// text, where two presses of one key are two characters. A key that
 	// types none there edits the text or ends it, as Backspace and Enter do,
-	// and it merges.
+	// and it merges. The second press of the leader has no row in the
+	// leader's table, so it never merges. Dropping it would leave the leader
+	// waiting, and the open input would never get the key.
 	fn merged(&self, key: KeyEvent) -> bool {
 		let (shell, keymap) = (&self.shell, &self.keymap);
 		let (table, view) = (shell.table(), shell.panes.focused());
@@ -693,12 +695,13 @@ impl App {
 		if key.kind != KeyEventKind::Press {
 			return;
 		}
-		let normal = self.shell.table() == Lookup::Mode(Mode::Normal);
+		let passes = self.shell.passes(&self.keymap, key);
 		match self.shell.lookup(&self.keymap, key) {
 			Some(action) => self.apply(action, now),
 			// In normal mode a key with no binding belongs to the focused
-			// pane's screen.
-			None if normal => self.ask(now, |view, shared| view.key(shared, key)),
+			// pane's screen, and so does the leader pressed twice while
+			// that screen takes typed text.
+			None if passes => self.ask(now, |view, shared| view.key(shared, key)),
 			None => {}
 		}
 	}

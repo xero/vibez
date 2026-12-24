@@ -6157,3 +6157,102 @@ fn leader_key_shift() {
 	}
 	assert!(!leads("Tab", BackTab, shift));
 }
+
+#[test]
+fn leader_key_twice() {
+	let (_, lists) = folders("leader_key_twice", &[("mix", &["a.mp3"])]);
+	let settings = |spelling: &str| Settings {
+		library: config::Library {
+			path: None,
+			playlists: Some(lists.clone()),
+		},
+		keys: config::Keys {
+			leader: spelling.parse().unwrap(),
+		},
+		..quiet()
+	};
+	let row = |text: &str| format!("│{text:29}│");
+	let twice = |ui: &mut Ui| {
+		ui.key('~');
+		ui.key('~');
+	};
+
+	// `~` is the leader, and two steps of the screen reach the browser.
+	let mut ui = Ui::new(31, 9, settings("~"));
+	ui.app.scan(None, ui.now);
+	for _ in 0..2 {
+		ui.key('~');
+		ui.key('n');
+	}
+	assert_eq!(ui.rows()[1], row("playlists · 1"));
+
+	// With no input open, the leader twice does nothing. It ends the leader
+	// too, so the `n` after it is the browser's key and not the leader's.
+	let top = ui.buffer();
+	twice(&mut ui);
+	assert_eq!(ui.buffer(), top);
+	ui.key('n');
+	assert_eq!(ui.rows()[1], row("name: ▏"));
+
+	// In a name, each pair types one `~`. Windows reports `~` with shift
+	// held, and that pair types one too.
+	ui.key('a');
+	twice(&mut ui);
+	ui.key('b');
+	assert_eq!(ui.rows()[1], row("name: a~b▏"));
+	ui.press(KeyCode::Char('~'), KeyModifiers::SHIFT);
+	ui.press(KeyCode::Char('~'), KeyModifiers::SHIFT);
+	assert_eq!(ui.rows()[1], row("name: a~b~▏"));
+	ui.code(KeyCode::Esc);
+	assert_eq!(ui.buffer(), top);
+
+	// In a find too. One `~` alone is still the leader there, and Esc
+	// cancels it and leaves the find open.
+	ui.key('/');
+	twice(&mut ui);
+	assert_eq!(ui.rows()[1], row("find: ~  0 of 1"));
+	ui.key('~');
+	ui.code(KeyCode::Esc);
+	assert_eq!(ui.rows()[1], row("find: ~  0 of 1"));
+
+	// Both presses of a pair waited behind one frame. The second one is not
+	// a held key's repeat, so the pair still types its `~`.
+	let left = turn(&mut ui, vec![pressed(KeyCode::Char('~')); 2]);
+	assert_eq!(ui.rows()[1], row("find: ~~  0 of 1"));
+	assert_eq!(left, 0);
+
+	// Only normal mode hands a key to a screen. In focus mode the pair
+	// types nothing into the find that is still open.
+	ui.key('~');
+	ui.key('f');
+	assert_eq!(ui.app.shell.mode(), Mode::Focus);
+	twice(&mut ui);
+	ui.code(KeyCode::Esc);
+	assert_eq!(ui.app.shell.mode(), Mode::Normal);
+	assert_eq!(ui.rows()[1], row("find: ~~  0 of 1"));
+	ui.code(KeyCode::Esc);
+	assert_eq!(ui.buffer(), top);
+
+	// The Delete question takes the pair as any key but `y`, so it goes
+	// away and the playlist stays.
+	ui.key('d');
+	assert_eq!(ui.rows()[1], row("delete mix? y/n"));
+	twice(&mut ui);
+	assert_eq!(ui.buffer(), top);
+	assert!(lists.join("mix.m3u8").exists());
+
+	// ctrl-w types no character, so the default leader twice types nothing
+	// into a find. The pair ends the leader, so the `n` after it is text.
+	let mut ui = Ui::new(31, 9, settings("C-w"));
+	ui.app.scan(None, ui.now);
+	ui.leader('n');
+	ui.leader('n');
+	ui.key('/');
+	ui.key('m');
+	assert_eq!(ui.rows()[1], row("find: m  1 of 1"));
+	ui.press(KeyCode::Char('w'), KeyModifiers::CONTROL);
+	ui.press(KeyCode::Char('w'), KeyModifiers::CONTROL);
+	assert_eq!(ui.rows()[1], row("find: m  1 of 1"));
+	ui.key('n');
+	assert_eq!(ui.rows()[1], row("find: mn  0 of 1"));
+}
