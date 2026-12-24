@@ -773,6 +773,7 @@ impl App {
 					shared.synesthesia.feed(rate, channels, &samples);
 				}
 			}
+			player::Event::Quiet => {}
 			player::Event::Error(error) => {
 				self.shell.flash(&error, self.settings.alert.error_ms, now);
 			}

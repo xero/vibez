@@ -927,3 +927,242 @@ fn listen_bursts() {
 	assert!(full >= 100, "{full} of {count} events hold a frame's time");
 	assert!((79_380..=97_020).contains(&frames), "{frames} frames");
 }
+
+/// A `sine` file with part of its sound made silent: every frame from
+/// `from` ms to `to` ms is zeros.
+fn hush(file: &PathBuf, from: usize, to: usize) {
+	let mut bytes = fs::read(file).unwrap();
+	// `sine` writes a header of 44 bytes, then 4 bytes a frame, 44 frames
+	// to a millisecond.
+	let at = |ms: usize| 44 + 4 * 44 * ms;
+	bytes[at(from)..at(to)].fill(0);
+	fs::write(file, bytes).unwrap();
+}
+
+#[test]
+fn listen_end_pause() {
+	let dir = common::tmp("listen_end_pause");
+	let (player, events) = silent();
+	let send = |command| player.send(command).unwrap();
+	let sound =
+		|e: &Event| samples(e).and_then(|held| held.iter().any(|s| *s != 0.0).then_some(()));
+	send(Command::Load(vec![sine(dir.join("a.wav"), 4_000)]));
+	send(Command::Listen(true));
+	send(Command::Play);
+	wait(&events, sound);
+
+	// A paused track gives silence for a second, and then one event that
+	// says the sound is over. Nothing comes after it. The test allows half
+	// a second each side of the second.
+	let paused = Instant::now();
+	send(Command::Pause);
+	let end = paused + Duration::from_millis(1_500) + QUIET;
+	let (mut tail, mut over) = (0, vec![]);
+	while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+		if samples(&event).is_some() {
+			assert!(over.is_empty(), "samples after the sound is over");
+			tail += 1;
+		} else if event == Event::Quiet {
+			over.push(paused.elapsed());
+		} else {
+			assert!(over.is_empty(), "{event:?} after the sound is over");
+		}
+	}
+	// A second at 60 events a second.
+	assert!((30..=90).contains(&tail), "{tail} events of silence");
+	let [at] = over[..] else {
+		panic!("the sound is over {} times", over.len());
+	};
+	assert!(
+		at > Duration::from_millis(500),
+		"the sound is over at {at:?}"
+	);
+	assert!(at < Duration::from_millis(1_500), "over at {at:?}");
+}
+
+#[test]
+fn listen_end_stop() {
+	let dir = common::tmp("listen_end_stop");
+	let queue = vec![sine(dir.join("a.wav"), 4_000), sine(dir.join("b.wav"), 300)];
+	let (player, events) = silent();
+	let send = |command| player.send(command).unwrap();
+	let sound =
+		|e: &Event| samples(e).and_then(|held| held.iter().any(|s| *s != 0.0).then_some(()));
+	let stopped = || {
+		wait(&events, |e| {
+			assert_ne!(*e, Event::Quiet, "the sound is over before the stop");
+			(*e == Event::State(State::Stopped)).then_some(())
+		})
+	};
+	// What follows a stop for `QUIET`: how many events say the sound is
+	// over. No sample event with frames is among them.
+	let after = || {
+		let end = Instant::now() + QUIET;
+		let mut over = 0;
+		while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+			assert!(
+				samples(&event).is_none_or(<[f32]>::is_empty),
+				"samples after a stop"
+			);
+			over += usize::from(event == Event::Quiet);
+		}
+		over
+	};
+	send(Command::Load(queue));
+
+	// With nobody listening, neither a pause nor a stop says the sound is
+	// over.
+	send(Command::Play);
+	send(Command::Pause);
+	send(Command::Stop);
+	stopped();
+	assert_eq!(after(), 0);
+
+	// A stop ends the samples at once, with no second of silence, and says
+	// once that the sound is over.
+	send(Command::Listen(true));
+	send(Command::Play);
+	wait(&events, sound);
+	send(Command::Stop);
+	stopped();
+	assert_eq!(after(), 1);
+
+	// A UI that stops listening while a track plays is told nothing, then
+	// or at the stop after it.
+	send(Command::Play);
+	wait(&events, sound);
+	send(Command::Listen(false));
+	send(Command::Stop);
+	stopped();
+	assert_eq!(after(), 0);
+
+	// The end of the last track does the same as a stop.
+	send(Command::Listen(true));
+	send(Command::Next);
+	send(Command::Play);
+	wait(&events, sound);
+	stopped();
+	assert_eq!(after(), 1);
+}
+
+#[test]
+fn listen_end_playing() {
+	// The track is 400 ms of sound and two seconds of silence, twice over.
+	let dir = common::tmp("listen_end_playing");
+	let file = sine(dir.join("a.wav"), 4_800);
+	hush(&file, 400, 2_400);
+	hush(&file, 2_800, 4_800);
+	let (rig, player, events) = rigged();
+	let send = |command| player.send(command).unwrap();
+	let sound = |e: &Event| samples(e).is_some_and(|held| held.iter().any(|s| *s != 0.0));
+	// The next event of a playing track. None says the sound is over.
+	let playing = || {
+		let event = next(&events);
+		assert_ne!(event, Event::Quiet, "the sound is over while a track plays");
+		event
+	};
+	send(Command::Load(vec![file]));
+	send(Command::Listen(true));
+	send(Command::Play);
+	while !sound(&playing()) {}
+
+	// An output that pulls late leaves the tap empty, and the sample events
+	// go out empty. The sound is not over.
+	rig.stall(true);
+	while !samples(&playing()).is_some_and(<[f32]>::is_empty) {}
+	rig.stall(false);
+
+	// The track's own silence outlasts the second of sample events, so they
+	// stop. The position events go on. The sound is not over, and the
+	// samples come back with it.
+	let mut last = Instant::now();
+	let mut gap = Duration::ZERO;
+	loop {
+		let event = playing();
+		if samples(&event).is_some() {
+			gap = gap.max(last.elapsed());
+			last = Instant::now();
+		}
+		if gap > QUIET && sound(&event) {
+			break;
+		}
+	}
+
+	// The sample events stop again in the second silence. A pause there has
+	// no silence left to send, so it says at once that the sound is over,
+	// and no sample event comes first.
+	let mut last = Instant::now();
+	while last.elapsed() < QUIET {
+		if samples(&playing()).is_some() {
+			last = Instant::now();
+		}
+	}
+	send(Command::Pause);
+	wait(&events, |e| {
+		(*e == Event::State(State::Paused)).then_some(())
+	});
+	let paused = Instant::now();
+	wait(&events, |e| {
+		assert!(samples(e).is_none(), "samples after a silent pause");
+		(*e == Event::Quiet).then_some(())
+	});
+	assert!(paused.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn tap_full() {
+	// A track whose samples say where they come from: the left sample of
+	// frame `n` is `n / 8` at 16-bit scale. `sine` writes a header of 44
+	// bytes and then 4 bytes a frame.
+	let dir = common::tmp("tap_full");
+	let file = sine(dir.join("a.wav"), 4_000);
+	let mut bytes = fs::read(&file).unwrap();
+	for (n, frame) in bytes[44..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+		frame[..2].copy_from_slice(&((n / 8) as i16).to_le_bytes());
+	}
+	fs::write(&file, bytes).unwrap();
+	// The frames of a sample event: the first one's place in the track, to
+	// the 8 frames a sample tells apart, and how many there are.
+	let frames = |event: &Event| {
+		let held = samples(event).filter(|held| !held.is_empty())?;
+		Some(((held[0] * 32768.0).round() as usize * 8, held.len() / 2))
+	};
+
+	// The player's events are sent on its audio thread, so an event that
+	// waits on this lock holds that thread up. The output pulls the track
+	// all the while.
+	let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+	let (tx, events) = mpsc::channel();
+	let held = gate.clone();
+	let player = player::spawn(Output::Silent, move |event| {
+		let _ = tx.send(event);
+		drop(held.lock());
+	});
+	let send = |command| player.send(command).unwrap();
+	send(Command::Load(vec![file]));
+	send(Command::Listen(true));
+	send(Command::Play);
+	wait(&events, frames);
+
+	// The audio thread is held for a second. The tap holds a quarter second
+	// of the track, so it fills in the first quarter of the hold. `before`
+	// is where the last event before the hold ended.
+	let hold = gate.lock().unwrap();
+	std::thread::sleep(Duration::from_secs(1));
+	let before = events
+		.try_iter()
+		.filter_map(|event| frames(&event))
+		.last()
+		.map(|(first, count)| first + count)
+		.expect("no samples before the hold");
+	drop(hold);
+
+	// The first event after the hold is the tap's newest sound and not what
+	// it held when it filled, which is the quarter second that follows
+	// `before`. So it starts well past that, here by another quarter second.
+	// It holds all the tap does but the fifteenth of a second a take leaves
+	// behind: 11025 frames less 2940.
+	let (first, count) = wait(&events, frames);
+	assert!(first > before + 22_050, "{first} follows {before}");
+	assert_eq!(count, 8_085);
+}

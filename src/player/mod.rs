@@ -7,6 +7,7 @@
 //     \//     \\_/    \____// \\_____X0____//
 
 use std::{
+	collections::VecDeque,
 	fs::{self, File},
 	io::BufReader,
 	path::{Path, PathBuf},
@@ -133,14 +134,21 @@ pub enum Event {
 	/// An output pulls in bursts, so the events hand a burst out in turn,
 	/// each a sixtieth of a second of it. One holds less, or no samples,
 	/// when the output has pulled no more, and one holds more when over a
-	/// fifteenth of a second would wait. A track that isn't playing gives
-	/// silence. The events stop one second after the last sample that isn't
-	/// zero, and come back with the next one.
+	/// fifteenth of a second would wait. A paused track gives silence, and a
+	/// stopped player sends none. The events stop one second after the last
+	/// sample that isn't zero, and come back with the next one.
 	Samples {
 		rate: u32,
 		channels: u16,
 		samples: Vec<f32>,
 	},
+	/// The sound is over, so what draws the samples can go idle. It comes
+	/// right after a stop and after the end of the queue, with no sample
+	/// event behind it, and after a pause once its second of silence has
+	/// gone out. A pause with no silence left to send gets it at once. It
+	/// comes only after `Command::Listen(true)`, and never while a track
+	/// plays, however long that track is silent.
+	Quiet,
 }
 
 /// Where the sound goes.
@@ -411,7 +419,7 @@ struct Tap {
 	/// thread takes a sixtieth of a second 60 times a second and leaves a
 	/// fifteenth at most.
 	room: usize,
-	samples: Mutex<Vec<Sample>>,
+	samples: Mutex<VecDeque<Sample>>,
 }
 
 impl Tap {
@@ -422,13 +430,13 @@ impl Tap {
 			rate,
 			channels,
 			room,
-			samples: Mutex::new(Vec::with_capacity(room)),
+			samples: Mutex::new(VecDeque::with_capacity(room)),
 		}
 	}
 
 	// The lock is never held across a pull, so a source that hangs can't
 	// make the audio thread wait here.
-	fn samples(&self) -> MutexGuard<'_, Vec<Sample>> {
+	fn samples(&self) -> MutexGuard<'_, VecDeque<Sample>> {
 		self.samples.lock().unwrap_or_else(PoisonError::into_inner)
 	}
 
@@ -450,8 +458,9 @@ impl Tap {
 	/// `frame` holds the frame so far. The track's first sample is pull 0,
 	/// so a frame starts where `n` is a multiple of the channels, and a copy
 	/// that starts partway through a frame waits for the next one. A full
-	/// tap takes no more. The audio thread is held up then, and the output
-	/// never waits for it.
+	/// tap drops its oldest frame for the new one. The audio thread is held
+	/// up then, and the newest sound is the one worth drawing when it runs
+	/// again. The output never waits for it.
 	fn keep(&self, frame: &mut Vec<Sample>, n: usize, sample: Sample) {
 		let channels = usize::from(self.channels);
 		if frame.is_empty() && !n.is_multiple_of(channels) {
@@ -460,10 +469,11 @@ impl Tap {
 		frame.push(sample);
 		if frame.len() == channels {
 			let mut samples = self.samples();
-			if samples.len() + channels <= self.room {
-				samples.extend_from_slice(frame);
+			if samples.len() + channels > self.room {
+				let oldest = channels.min(samples.len());
+				samples.drain(..oldest);
 			}
-			frame.clear();
+			samples.extend(frame.drain(..));
 		}
 	}
 }
@@ -668,7 +678,7 @@ impl<F: Fn(Event)> Audio<F> {
 						}
 						if let Some(due) = frame.filter(|due| *due <= now) {
 							self.frame(now);
-							frame = self.framed(now).then(|| (due + FRAME).max(now));
+							frame = self.pace(frame, (due + FRAME).max(now), now);
 						}
 						continue;
 					}
@@ -689,23 +699,37 @@ impl<F: Fn(Event)> Audio<F> {
 			tick = (self.state == State::Playing)
 				.then(|| tick.unwrap_or_else(|| Instant::now() + TICK));
 			let now = Instant::now();
-			frame = self.framed(now).then(|| frame.unwrap_or(now + FRAME));
+			frame = self.pace(frame, frame.unwrap_or(now + FRAME), now);
 		}
+	}
+
+	/// When the next sample event is due: at `due` while `framed` holds, and
+	/// never once it doesn't. `last` is the deadline before this one. A
+	/// playing track always has one, so the events of a UI that still
+	/// listens end only with a stop, the end of the queue, or the silence
+	/// after a pause, and `Event::Quiet` marks that end.
+	fn pace(&self, last: Option<Instant>, due: Instant, now: Instant) -> Option<Instant> {
+		let next = self.framed(now).then_some(due);
+		if last.is_some() && next.is_none() && self.listening {
+			self.emit(Event::Quiet);
+		}
+		next
 	}
 
 	/// Lets the output copy its pulls while the UI listens and a track plays,
 	/// and at no other time. A paused queue gives zeros. After a stop or a
 	/// track's own end it gives the audio crate's filler, which has a rate
 	/// and a channel count of its own. So `frame` makes the silence of a
-	/// track that isn't playing, and an idle player copies nothing.
+	/// paused track, and an idle player copies nothing.
 	fn gate(&self) {
 		let copy = self.listening && self.state == State::Playing;
 		self.copy.store(copy, Ordering::Relaxed);
 	}
 
 	/// Whether sample events are due: the UI listens, and a track plays or
-	/// the last sound is under `QUIET` old. Past that a paused or stopped
-	/// player has no deadline again.
+	/// the last sound is under `QUIET` old. Past that a paused player has no
+	/// deadline again. A stop forgets the last sound, so a stopped player
+	/// has none at once.
 	fn framed(&self, now: Instant) -> bool {
 		let live = || self.sound.is_some_and(|at| now.duration_since(at) < QUIET);
 		self.listening && self.tap.is_some() && (self.state == State::Playing || live())
@@ -714,10 +738,10 @@ impl<F: Fn(Event)> Audio<F> {
 	/// Sends the next frame's time of what the output pulled. An output
 	/// pulls in bursts, a sound device about three frames' time at once, so
 	/// sending all the tap holds would leave most events empty and the
-	/// picture standing still between bursts. A track that isn't playing
-	/// gives one frame's time of silence once the tap is empty. Nothing goes
-	/// out when the last sound is `QUIET` old, though a playing track's
-	/// samples are still taken, so its next sound is seen.
+	/// picture standing still between bursts. A paused track gives one
+	/// frame's time of silence once the tap is empty. Nothing goes out when
+	/// the last sound is `QUIET` old, though a playing track's samples are
+	/// still taken, so its next sound is seen.
 	fn frame(&mut self, now: Instant) {
 		let Some(tap) = &self.tap else {
 			return;
@@ -883,12 +907,15 @@ impl<F: Fn(Event)> Audio<F> {
 		self.emit(Event::Volume(volume));
 	}
 
-	/// Ends playback and goes back to the start of the current track.
+	/// Ends playback and goes back to the start of the current track. The
+	/// last sound is forgotten, so no silence follows a stop as it follows a
+	/// pause.
 	fn halt(&mut self) {
 		if self.state != State::Stopped {
 			self.rodio.stop();
 			self.set(State::Stopped);
 			self.emit(Event::Position(Duration::ZERO));
+			self.sound = None;
 		}
 	}
 
