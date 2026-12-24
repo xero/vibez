@@ -37,7 +37,8 @@ use super::{cava, levels::Levels, modes};
 // picks its own count from them by its width.
 const BARS: usize = 128;
 
-// The band the bars cover, in hertz, and cava's own noise reduction.
+// The band the bars cover, in hertz, and cava's own noise reduction. A rate
+// that can't hold the top cut-off gets one of its own, in `feed`.
 const LOW: u32 = 50;
 const HIGH: u32 = 10_000;
 const NOISE_REDUCTION: f64 = 0.77;
@@ -56,10 +57,12 @@ const GAP: f64 = 10.0 / 60.0;
 // How fast the glow of a beat fades, in seconds.
 const FADE: f64 = 0.15;
 
-// How many mono samples the scope keeps to pick its window from.
+// How many mono samples the scope keeps to pick its window from, at the
+// least. `feed` keeps more at a rate whose trigger search is longer.
 const MONO: usize = 16384;
 
-// How many stereo pairs are kept.
+// How many stereo pairs are kept, at the least. `feed` keeps more at a rate
+// where Lorenz reads more.
 const PAIRS: usize = 4096;
 
 /// How many of the newest pairs the goniometer draws. The correlation and
@@ -120,7 +123,7 @@ impl Sound {
 
 // The parts of an analyzer that are built for one sample rate.
 struct Tuned {
-	// `None` at a rate too low for the band the bars cover.
+	// `None` at a rate so low that its top cut-off isn't over the low one.
 	plan: Option<cava::Plan>,
 	levels: Levels,
 }
@@ -163,8 +166,18 @@ impl Analyzer {
 			self.sound.gain = 1.0;
 			// Long enough ago that the scope doesn't wait on a trigger.
 			self.since = 1.0;
+			// cava refuses a top cut-off over half the rate, and no source
+			// names one to fall back to. A rate that can't hold `HIGH` gets
+			// one hertz under its half, so a track at a low rate has bars
+			// over nearly all the range it holds.
+			let half = rate / 2;
+			let high = if HIGH > half {
+				half.saturating_sub(1)
+			} else {
+				HIGH
+			};
 			self.tuned = Some(Tuned {
-				plan: cava::Plan::new(BARS, rate, 2, true, NOISE_REDUCTION, LOW, HIGH),
+				plan: cava::Plan::new(BARS, rate, 2, true, NOISE_REDUCTION, LOW, high),
 				levels: Levels::new(rate),
 			});
 		}
@@ -194,11 +207,16 @@ impl Analyzer {
 		sound.levels = tuned.levels.process(&mono, 1.0 / dt);
 		sound.pulse(sound.levels[0], dt);
 
+		// Both buffers grow with the rate, so each holds what its readers
+		// ask for. `modes::turn` reads a twentieth of a second of pairs, and
+		// `window` reads a window that long and its whole trigger search.
+		let window = rate as usize / 20;
+		let (kept, held) = (MONO.max(2 * window + 100), PAIRS.max(window));
 		self.mono.extend(mono.iter().map(|sample| *sample as f32));
 		self.heard += mono.len() as u64;
-		self.mono.drain(..self.mono.len().saturating_sub(MONO));
+		self.mono.drain(..self.mono.len().saturating_sub(kept));
 		sound.pairs.extend(&pairs);
-		sound.pairs.drain(..sound.pairs.len().saturating_sub(PAIRS));
+		sound.pairs.drain(..sound.pairs.len().saturating_sub(held));
 
 		// Master Pro Audio Analyzer's correlation: the sum of left times
 		// right, over the root of the two channels' own sums of squares.

@@ -179,6 +179,104 @@ fn beat_fires_once_on_every_kick() {
 }
 
 #[test]
+fn low_rate() {
+	// What `analyzer.rs` builds its bars with: 128 bars a channel, two
+	// channels, autosens on, noise reduction 0.77, 50 to 10000 Hz, and
+	// samples at 16-bit scale. cava refuses a top cut-off over half the
+	// rate, so a rate that can't hold 10000 Hz gets one hertz under its
+	// half, the half rounded down as cava's own check rounds it. From
+	// 20000 Hz up the 10000 fits.
+	let rates = [
+		(8000, 3999),
+		(11025, 5511),
+		(16000, 7999),
+		(19999, 9998),
+		(20000, 10000),
+		(22050, 10000),
+		(44100, 10000),
+	];
+	for (rate, high) in rates {
+		// One second at 60 events a second of a tone at nine tenths of
+		// the top cut-off, the same on both sides. A plan built by hand
+		// with that cut-off hears the same samples.
+		let hz = 0.9 * f64::from(high);
+		let tone = |t: usize| (0.5 * (2.0 * PI * hz * t as f64 / f64::from(rate)).sin()) as f32;
+		let mut analyzer = Analyzer::default();
+		let mut plan = Plan::new(128, rate, 2, true, 0.77, 50, high).unwrap();
+		let mut bars = Vec::new();
+		let frames = rate as usize / 60;
+		for event in 0..60 {
+			let samples: Vec<f32> = (event * frames..(event + 1) * frames)
+				.flat_map(|t| [tone(t); 2])
+				.collect();
+			analyzer.feed(rate, 2, &samples);
+			let scaled: Vec<f64> = samples.iter().map(|s| f64::from(*s) * 32768.0).collect();
+			bars = plan.execute(&scaled).to_vec();
+		}
+		// Every bar of both channels is the hand-built plan's, so the
+		// analyzer's top cut-off is that plan's. A cut-off one hertz off
+		// gives other bars.
+		let sound = analyzer.sound();
+		assert_eq!(sound.left.len(), 128, "{rate} Hz");
+		assert_eq!(sound.right.len(), 128, "{rate} Hz");
+		assert!(sound.left == bars[..128], "{rate} Hz");
+		assert!(sound.right == bars[128..], "{rate} Hz");
+		// The tone sits near the top of the band, so the loudest bar is one
+		// of the top eighth.
+		let (at, height) = loudest(&sound.left);
+		assert!(at >= 112, "{rate} Hz: bar {at} at {height}");
+	}
+}
+
+#[test]
+fn high_rate() {
+	// A tenth of a second of a constant signal at 60 events a second.
+	// Lorenz's loudness is the mean size of the newest twentieth of a second
+	// of samples, so it is the same at any rate.
+	let heard = |rate: u32| {
+		let mut analyzer = Analyzer::default();
+		for _ in 0..6 {
+			analyzer.feed(rate, 2, &vec![0.5; rate as usize / 60 * 2]);
+		}
+		analyzer.sound().clone()
+	};
+	let loudness = heard(44100).loudness;
+	assert!(loudness > 0.0);
+	for rate in [96000u32, 192000, 384000] {
+		let sound = heard(rate);
+		let off = (sound.loudness / loudness - 1.0).abs();
+		assert!(off < 0.01, "{rate} Hz: {} of {loudness}", sound.loudness);
+		// The scope shows a twentieth of a second.
+		let window = rate as usize / 20;
+		assert_eq!(sound.scope.len(), window, "{rate} Hz");
+
+		// The scope starts its window on a trigger, a rising edge. It looks
+		// for one through as many samples as the window before the newest
+		// window, and the trigger's filter warms up on 100 more before
+		// those. This signal has one edge, 300 samples into that search:
+		// low before it, a mark of 500 high samples from it, and a lower
+		// level after. One event holds it all, so the search runs once.
+		// Only a search of the whole length finds the edge, and then the
+		// scope starts on it. A shorter one shows the newest window, which
+		// holds none of the mark.
+		let search = 2 * window + 100;
+		let edge = 1000 + 300;
+		let level = |t: usize| match t {
+			t if t < edge => -0.5,
+			t if t < edge + 500 => 0.9,
+			_ => 0.3,
+		};
+		let samples: Vec<f32> = (0..1000 + search).flat_map(|t| [level(t); 2]).collect();
+		let mut analyzer = Analyzer::default();
+		analyzer.feed(rate, 2, &samples);
+		let scope = &analyzer.sound().scope;
+		assert_eq!(scope.len(), window, "{rate} Hz");
+		assert!(scope[..500].iter().all(|s| *s == 0.9), "{rate} Hz");
+		assert!(scope[500..].iter().all(|s| *s == 0.3), "{rate} Hz");
+	}
+}
+
+#[test]
 fn draws_every_mode_in_every_style_at_any_size() {
 	let sound = heard();
 	let sizes = [
