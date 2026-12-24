@@ -5669,3 +5669,58 @@ fn synesthesia_config() {
 		assert_ne!(engine(&ui, &other, inner), picture, "{other:?}");
 	}
 }
+
+#[test]
+fn sample_backlog() {
+	// Two apps with one pane each on the Synesthesia screen. The first takes
+	// its events as the loop does, and the second takes each one alone.
+	let mut ui = Ui::new(42, 12, quiet());
+	let mut alone = Ui::new(42, 12, quiet());
+	for _ in 0..3 {
+		ui.leader('n');
+		alone.leader('n');
+	}
+	// The player's sample event for the `frame`th sixtieth of a second of a
+	// 110 Hz tone.
+	let samples = |frame: usize| {
+		let wave = |t: usize| (std::f64::consts::TAU * 110.0 * t as f64 / 44100.0).sin();
+		let frames = (frame * 735..(frame + 1) * 735).flat_map(|t| [wave(t) as f32; 2]);
+		Event::Player(player::Event::Samples {
+			rate: 44100,
+			channels: 2,
+			samples: frames.collect(),
+		})
+	};
+
+	// A frame that takes longer than a sixtieth of a second leaves sample
+	// events waiting. Here a second and a half of them wait, then the quit
+	// key, then a few more.
+	let (tx, rx) = mpsc::channel();
+	for frame in 1..90 {
+		tx.send(samples(frame)).unwrap();
+	}
+	let quit = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+	tx.send(Event::Key(quit)).unwrap();
+	for frame in 90..100 {
+		tx.send(samples(frame)).unwrap();
+	}
+
+	// One turn of the loop takes every sample event that waits, and the key
+	// behind them, before the next frame. So the key waits for one frame
+	// and not for 90, and the analyzer has heard each event in its order.
+	ui.app.turn(samples(0), &rx).unwrap();
+	assert!(ui.app.quit(), "the key still waits behind the samples");
+	for frame in 0..90 {
+		alone.app.update(samples(frame), alone.now);
+	}
+	let heard = |ui: &Ui| ui.app.shared.synesthesia.sound().clone();
+	assert_eq!(heard(&ui), heard(&alone));
+
+	// The key had its own frame. The next turn takes all that came after it.
+	ui.app.turn(rx.recv().unwrap(), &rx).unwrap();
+	assert!(rx.try_recv().is_err());
+	for frame in 90..100 {
+		alone.app.update(samples(frame), alone.now);
+	}
+	assert_eq!(heard(&ui), heard(&alone));
+}

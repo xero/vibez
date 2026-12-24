@@ -274,6 +274,9 @@ pub fn cover(path: &Path) -> Event {
 	Event::Cover(path.into(), kept)
 }
 
+// The error the loop ends with when the input thread is gone.
+const GONE: &str = "the input thread stopped";
+
 // The reason the alert gives for a file whose reader panicked. That file's
 // full tags hold it too, as the reason the file can't be edited.
 const UNREAD: &str = "can't read";
@@ -537,7 +540,6 @@ impl App {
 
 	// The one loop. It alone changes state, and it alone asks for a draw.
 	fn run(&mut self, terminal: &mut DefaultTerminal, events: &Receiver<Event>) -> Result<()> {
-		const GONE: &str = "the input thread stopped";
 		while !self.quit {
 			let now = Instant::now();
 			terminal.draw(|frame| {
@@ -545,7 +547,7 @@ impl App {
 			})?;
 			// Sleep until the frame changes on its own. With nothing pending
 			// that is forever, so an idle vibez does no work.
-			let mut event = match self.shell.deadline(&self.settings, now) {
+			let event = match self.shell.deadline(&self.settings, now) {
 				Some(at) => match events.recv_timeout(at.saturating_duration_since(Instant::now()))
 				{
 					Ok(event) => Some(event),
@@ -554,18 +556,33 @@ impl App {
 				},
 				None => Some(events.recv().context(GONE)?),
 			};
-			// The tag worker sends an event for each file in the lists. One
-			// frame covers every tag that is waiting, so a key never waits
-			// behind a frame for each of them. Any other event still gets a
-			// frame of its own.
-			while let Some(next) = event {
-				if matches!(next, Event::Hangup) {
-					bail!(GONE);
-				}
-				let tags = matches!(next, Event::Tags(_));
-				self.update(next, Instant::now());
-				event = tags.then(|| events.try_recv().ok()).flatten();
+			if let Some(event) = event {
+				self.turn(event, events)?;
 			}
+		}
+		Ok(())
+	}
+
+	/// What the loop does with `event` between two frames. The tag worker
+	/// sends an event for each file in the lists, and the player sends 60
+	/// sample events a second. One frame covers every tag and every sample
+	/// event that is waiting, so a key never waits behind a frame for each
+	/// of them, and the sample events can't pile up when a frame takes
+	/// longer than the time between two of them. Any other event still gets
+	/// a frame of its own. A test calls this, because `run` takes the real
+	/// terminal.
+	pub fn turn(&mut self, event: Event, events: &Receiver<Event>) -> Result<()> {
+		let mut event = Some(event);
+		while let Some(next) = event {
+			if matches!(next, Event::Hangup) {
+				bail!(GONE);
+			}
+			let more = matches!(
+				next,
+				Event::Tags(_) | Event::Player(player::Event::Samples { .. })
+			);
+			self.update(next, Instant::now());
+			event = more.then(|| events.try_recv().ok()).flatten();
 		}
 		Ok(())
 	}
