@@ -78,6 +78,11 @@ if hits "$png" | grep -v '^src/art/'; then
 	fail "the PNG decoder outside art"
 fi
 
+hits '^src/synesthesia/.*rustfft' >/dev/null || fail "synesthesia holds no FFT crate"
+if hits 'rustfft' | grep -v '^src/synesthesia/'; then
+	fail "rustfft outside synesthesia"
+fi
+
 # A path that starts at one of the four modules, and a `crate::` import that
 # names one anywhere on its line.
 fenced='(app|shell|screens|config)'
@@ -85,8 +90,8 @@ if hits "^src/player/.*($W$fenced::|crate::(.*$W)?$fenced($W|\$))"; then
 	fail "player imports a UI module or config"
 fi
 
-if hits "$W(ratatui|crossterm)($W|\$)" | grep -E '^src/((art|cli|model|player)/|(main|lib)\.rs:)'; then
-	fail "ratatui or crossterm in art, cli, model, player, main.rs, or lib.rs"
+if hits "$W(ratatui|crossterm)($W|\$)" | grep -E '^src/((art|cli|model|player|synesthesia)/|(main|lib)\.rs:)'; then
+	fail "ratatui or crossterm in art, cli, model, player, synesthesia, main.rs, or lib.rs"
 fi
 
 # config may write `ratatui::style::Color` and a `Key` type under
