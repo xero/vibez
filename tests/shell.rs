@@ -5724,3 +5724,147 @@ fn sample_backlog() {
 	}
 	assert_eq!(heard(&ui), heard(&alone));
 }
+
+/// A browser pane on a playlist of twelve tracks, with five of them shown.
+/// A step down moves the cursor and not the window until the fourth row,
+/// as `browser_scroll` has it for a scrolloff of 1.
+fn long_list(test: &str) -> Ui {
+	let names: Vec<String> = (1..=12).map(|n| format!("{n:02}.mp3")).collect();
+	let tracks: Vec<&str> = names.iter().map(String::as_str).collect();
+	let (_, lists) = folders(test, &[("long", &tracks)]);
+	let (mut ui, _) = browsing(
+		31,
+		9,
+		Settings {
+			library: config::Library {
+				path: None,
+				playlists: Some(lists),
+			},
+			list: config::List { scrolloff: 1 },
+			..quiet()
+		},
+	);
+	ui.code(KeyCode::Enter);
+	ui
+}
+
+/// The first track a list shows, and the row the cursor is on.
+fn place(ui: &Ui) -> (String, Option<u16>) {
+	let first = ui.rows()[3].chars().skip(3).take(2).collect();
+	(first, (3..8).find(|y| ui.fg(1, *y) == Color::Cyan))
+}
+
+/// A press of a key with no modifier, as the input thread sends it.
+fn pressed(code: KeyCode) -> Event {
+	Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+/// One turn of the loop with `waiting` in the channel, where a frame that
+/// took long leaves them, and then the next frame. The answer is how many
+/// events the turn left waiting.
+fn turn(ui: &mut Ui, waiting: impl IntoIterator<Item = Event>) -> usize {
+	let (tx, rx) = mpsc::channel();
+	for event in waiting {
+		tx.send(event).unwrap();
+	}
+	ui.app.turn(rx.recv().unwrap(), &rx).unwrap();
+	ui.draw();
+	rx.try_iter().count()
+}
+
+#[test]
+fn held_merge() {
+	let mut ui = long_list("held_merge");
+	let j = KeyCode::Char('j');
+	assert_eq!(place(&ui), ("01".into(), Some(3)));
+
+	// A held `j` left five presses waiting behind one frame. They are one
+	// step down, and none of them waits for the next frame.
+	let left = turn(&mut ui, vec![pressed(j); 5]);
+	assert_eq!((place(&ui), left), (("01".into(), Some(4)), 0));
+	// The key is still down, so its next press steps again.
+	turn(&mut ui, [pressed(j)]);
+	assert_eq!(place(&ui), ("01".into(), Some(5)));
+}
+
+#[test]
+fn held_scrub() {
+	let mut ui = Ui::new(25, 5, quiet());
+	let (player, sent) = mpsc::channel();
+	ui.app.load(player, vec![]);
+	let sent = || sent.try_iter().collect::<Vec<_>>();
+	assert_eq!(sent(), [Command::Load(vec![])]);
+
+	// Forward and Rewind move the playhead, so every waiting press of a
+	// held one acts.
+	for (code, command) in [
+		(KeyCode::Right, Command::Forward),
+		(KeyCode::Left, Command::Rewind),
+	] {
+		let left = turn(&mut ui, vec![pressed(code); 5]);
+		assert_eq!((sent(), left), (vec![command; 5], 0), "{code:?}");
+	}
+	// Any other key of the same screen is one step.
+	let left = turn(&mut ui, vec![pressed(KeyCode::Char('+')); 5]);
+	assert_eq!((sent(), left), (vec![Command::VolumeUp], 0));
+}
+
+#[test]
+fn held_text() {
+	let mut ui = long_list("held_text");
+	ui.key('/');
+
+	// `a` is a browser key, and the open find takes it as text. Two `a` in
+	// a word look the same as a held `a`, so every waiting one is typed.
+	let left = turn(&mut ui, vec![pressed(KeyCode::Char('a')); 5]);
+	assert_eq!(ui.rows()[1], format!("│{:29}│", "find: aaaaa  0 of 12"));
+	assert_eq!(left, 0);
+}
+
+#[test]
+fn held_stop() {
+	let mut ui = long_list("held_stop");
+	let key = |c| pressed(KeyCode::Char(c));
+	ui.key('j');
+	assert_eq!(place(&ui), ("01".into(), Some(4)));
+
+	// The three `j` are one step down. `k` is another key, so it acts in the
+	// same turn and takes the cursor back up. Had each `j` acted, the cursor
+	// would be two rows lower, and had `k` gone with them, one row lower.
+	let left = turn(&mut ui, ['j', 'j', 'j', 'k'].map(key));
+	assert_eq!((place(&ui), left), (("01".into(), Some(4)), 0));
+
+	// The first `/` opens the find. That makes the `/` behind it text, and
+	// text is never dropped.
+	let left = turn(&mut ui, ['/', '/'].map(key));
+	assert_eq!(ui.rows()[1], format!("│{:29}│", "find: /  0 of 12"));
+	assert_eq!(left, 0);
+}
+
+#[test]
+fn held_release() {
+	let mut ui = long_list("held_release");
+	let j = KeyCode::Char('j');
+
+	// Windows sends a release after each press of a held key. A release
+	// never acts, and the presses around it are still one step.
+	let kind = crossterm::event::KeyEventKind::Release;
+	let up = Event::Key(KeyEvent::new_with_kind(j, KeyModifiers::NONE, kind));
+	let waiting = [pressed(j), up.clone(), pressed(j), up, pressed(j)];
+	let left = turn(&mut ui, waiting);
+	assert_eq!((place(&ui), left), (("01".into(), Some(4)), 0));
+
+	// While a Synesthesia pane plays, the player's sample events land
+	// between the presses of a held key, and those presses are one step too.
+	let sound = || {
+		Event::Player(player::Event::Samples {
+			rate: 44100,
+			channels: 2,
+			samples: vec![0.0; 1470],
+		})
+	};
+	let (a, b, c, d) = (sound(), sound(), sound(), sound());
+	let waiting = [pressed(j), a, b, pressed(j), c, d, pressed(j)];
+	let left = turn(&mut ui, waiting);
+	assert_eq!((place(&ui), left), (("01".into(), Some(5)), 0));
+}

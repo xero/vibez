@@ -563,28 +563,58 @@ impl App {
 		Ok(())
 	}
 
-	/// What the loop does with `event` between two frames. The tag worker
-	/// sends an event for each file in the lists, and the player sends 60
-	/// sample events a second. One frame covers every tag and every sample
-	/// event that is waiting, so a key never waits behind a frame for each
-	/// of them, and the sample events can't pile up when a frame takes
-	/// longer than the time between two of them. Any other event still gets
-	/// a frame of its own. A test calls this, because `run` takes the real
-	/// terminal.
+	/// What the loop does with `event` between two frames. One frame covers
+	/// every event that is waiting. The tag worker sends an event for each
+	/// file in the lists, the player sends 60 sample events a second, and a
+	/// held key sends a press for each repeat. So a key never waits behind a
+	/// frame for each of them, and none of them can pile up when a frame takes
+	/// longer than the time between two of them. A held key's waiting repeats
+	/// act once. A press of the key that was pressed last is dropped while
+	/// `merged` holds for it, whatever releases, tags, and sample events came
+	/// between the two. Once an event quits vibez, the turn takes no more. A
+	/// test calls this, because `run` takes the real terminal.
 	pub fn turn(&mut self, event: Event, events: &Receiver<Event>) -> Result<()> {
-		let mut event = Some(event);
+		let (mut event, mut held, quit) = (Some(event), None, self.quit);
 		while let Some(next) = event {
 			if matches!(next, Event::Hangup) {
 				bail!(GONE);
 			}
-			let more = matches!(
-				next,
-				Event::Tags(_) | Event::Player(player::Event::Samples { .. })
-			);
-			self.update(next, Instant::now());
-			event = more.then(|| events.try_recv().ok()).flatten();
+			// With no keyboard protocol on, a terminal marks no repeat, so a
+			// repeat is a press of the same key with the same modifiers.
+			let press = match next {
+				Event::Key(key) if key.kind == KeyEventKind::Press => Some(key),
+				_ => None,
+			};
+			let same = |key: KeyEvent| held == Some((key.code, key.modifiers));
+			if !press.is_some_and(|key| same(key) && self.merged(key)) {
+				held = press.map(|key| (key.code, key.modifiers)).or(held);
+				self.update(next, Instant::now());
+			}
+			event = (self.quit == quit)
+				.then(|| events.try_recv().ok())
+				.flatten();
 		}
 		Ok(())
+	}
+
+	// Whether a waiting repeat of `key` merges into the press before it. The
+	// key is looked up as it would be now, by the rule of `Shell::lookup`,
+	// and the leader is left as it is. A key bound to an action merges.
+	// Rewind and Forward are the two that don't, because holding one moves
+	// the playhead and every press counts. A key with no row doesn't either.
+	// It can be text for an open input, where two presses of one key are two
+	// characters.
+	fn merged(&self, key: KeyEvent) -> bool {
+		let (shell, keymap) = (&self.shell, &self.keymap);
+		let table = shell.table();
+		let action = keymap.get(table, key).or_else(|| {
+			let view = shell.panes.focused()?;
+			(table == Lookup::Mode(Mode::Normal) && !view.typing())
+				.then(|| keymap.get(Lookup::Screen(view.screen), key))
+				.flatten()
+		});
+		let scrub = |key| matches!(key, Playback::Rewind | Playback::Forward);
+		action.is_some_and(|action| !matches!(action, Action::Playback(key) if scrub(key)))
 	}
 
 	pub fn update(&mut self, event: Event, now: Instant) {
