@@ -22,9 +22,9 @@ use std::{
 use crossterm::{
 	cursor,
 	event::{self, Event as Input},
-	terminal::is_raw_mode_enabled,
+	terminal::{EnterAlternateScreen, enable_raw_mode, is_raw_mode_enabled},
 };
-use ratatui::DefaultTerminal;
+use ratatui::{DefaultTerminal, Terminal, backend::CrosstermBackend};
 
 use crate::app::Event;
 
@@ -33,7 +33,8 @@ thread_local! {
 	static GUARDED: Cell<bool> = const { Cell::new(false) };
 }
 
-// Set while vibez holds the terminal.
+// Set while vibez holds the terminal, from before the first step of taking
+// it.
 static TAKEN: AtomicBool = AtomicBool::new(false);
 
 type Hook = Box<dyn Fn(&PanicHookInfo<'_>) + Sync + Send>;
@@ -89,24 +90,33 @@ pub fn hook() {
 /// part way is undone before the error returns. On macOS and Linux the
 /// terminal's bracketed paste goes on last, after the setup that can fail,
 /// so a failed setup has none to turn off.
+///
+/// The steps are the ones ratatui's own init runs, made here because that
+/// init first puts a panic hook of its own over vibez's. Its hook restores
+/// the terminal on every panic, a guarded one included.
 pub fn init() -> io::Result<DefaultTerminal> {
-	let terminal = ratatui::try_init();
-	TAKEN.store(terminal.is_ok(), Relaxed);
-	// ratatui's init puts a hook of its own over vibez's, even when the
-	// setup fails, and that hook restores the terminal on every panic, a
-	// guarded one included. So vibez's hook goes back as the only one.
-	hook();
-	let terminal = terminal.inspect_err(|_| {
+	// With no hook from ratatui, vibez's hook is all that undoes the setup
+	// for a panic that ends vibez part way through it, so the mark goes up
+	// before the first step.
+	TAKEN.store(true, Relaxed);
+	let terminal = take().inspect_err(|_| {
 		// Raw mode is taken first, so with it off there is nothing to undo.
 		// An error from the undo is dropped, so the caller prints one
 		// error, the setup's.
 		if is_raw_mode_enabled().unwrap_or(false) {
 			let _ = ratatui::try_restore();
 		}
+		TAKEN.store(false, Relaxed);
 	})?;
 	#[cfg(unix)]
 	paste_on();
 	Ok(terminal)
+}
+
+fn take() -> io::Result<DefaultTerminal> {
+	enable_raw_mode()?;
+	crossterm::execute!(io::stdout(), EnterAlternateScreen)?;
+	Terminal::new(CrosstermBackend::new(io::stdout()))
 }
 
 pub fn restore() {
@@ -129,9 +139,9 @@ fn paste_on() {
 }
 
 // The quit key, a signal, a loop that ends in an error, and a panic that ends
-// vibez all come through here. ratatui puts back only what ratatui took, so
-// this runs before its restore. An error is dropped, because there is
-// nothing left to do with it.
+// vibez all come through here. ratatui's restore puts back raw mode and the
+// alternate screen and no more, so this runs before it. An error is dropped,
+// because there is nothing left to do with it.
 #[cfg(unix)]
 fn paste_off() {
 	let _ = crossterm::execute!(io::stdout(), event::DisableBracketedPaste);
