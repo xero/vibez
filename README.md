@@ -51,7 +51,7 @@ The playlist browser has keys of its own, and they work in normal mode while its
 
 The track metadata screen has keys of its own, and they work in normal mode while its pane has the focus. `j`, `k`, `Up`, and `Down` move the cursor, `Enter` opens the field under it, `w` saves, and `u` drops every unsaved edit. [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md#tag-screen) describes the screen.
 
-Every command that isn't a screen's own starts with the leader, `ctrl-w`. Press it, then one of these keys:
+Every command that isn't a screen's own starts with the leader. It is `ctrl-w` unless `leader` under `[keys]` in the settings file names another key, spelled the way tmux spells one, such as `~` or `M-a`. Press it, then one of these keys:
 
 | Key | Action |
 |---|---|
@@ -64,7 +64,7 @@ Every command that isn't a screen's own starts with the leader, `ctrl-w`. Press 
 | `m` | move mode: swap the focused pane with a neighbour |
 | `q` | quit |
 
-A mode holds until you press `Esc`. Inside a mode, `h`, `j`, `k`, and `l` or the arrow keys pick the direction. `ctrl-c` quits from anywhere.
+A mode holds until you press `Esc`. Inside a mode, `h`, `j`, `k`, and `l` or the arrow keys pick the direction. `ctrl-c` quits from anywhere. While you type a name, a find, or a tag's value, press the leader twice to type its own character.
 
 Settings are optional. On macOS and Linux vibez reads `$XDG_CONFIG_HOME/vibez/settings.toml`, or `~/.config/vibez/settings.toml` when that variable isn't set. On Windows it reads `%APPDATA%\vibez\settings.toml`. [docs/settings.toml](./docs/settings.toml) is an example file that loads as the defaults. It names every key and says in comments what each one takes. Pass `--config=FILE` to read another file, and run `vibez --help` for the other options.
 

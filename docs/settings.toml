@@ -278,5 +278,6 @@ gradient = ["#3d59a1", "#7aa2f7", "#7dcfff", "#bb9af7", "#f7768e"]
 # F1 to F12, Home, IC, NPage, PageDown, PgDn, PPage, PageUp, PgUp, Space, and
 # Tab. S- is shift. It goes on a name alone, as in "S-F5", because a shifted
 # character is spelled as itself. A key that vibez already uses, such as "j",
-# "q", or "Escape", is an error when it starts.
+# "q", or "Escape", is an error when it starts. While you type a name, a
+# find, or a tag's value, press the leader twice to type its own character.
 leader = "C-w"

@@ -106,7 +106,7 @@ it first.
   modes.
 - **Pane sizes:** ratios. No pane is pinned to a cell count.
 - **Modes:** normal, focus, resize, and move. A mode holds until Esc.
-  Keybindings are hardcoded for now.
+  Keybindings are hardcoded for now, except the leader.
 - **Screens:** each pane shows one screen, and any screen can show in
   any pane. Two panes can show the same screen. Each pane keeps its own
   cursor and scroll over shared app data. Screens are an enum, matched
@@ -133,7 +133,12 @@ it first.
 - **Keys to actions:** a keymap keyed by mode turns a key into a value of
   the `Action` enum, and only `app` applies actions.
 - **Keymap type:** the default keymap has the type a config file fills
-  later. Keys stay hardcoded for now.
+  later. Every key but the leader stays hardcoded for now.
+- **Leader:** the leader is the one configurable key. `[keys] leader`
+  picks it, spelled the way tmux(1) §KEY BINDINGS spells a key, and its
+  default is `C-w`. A leader that any keymap table already binds is an
+  invalid file. In normal mode, the leader pressed twice goes to the open
+  text input as one press of its key, and it does nothing anywhere else.
 - **Arrow keys:** every row keyed by `h`, `j`, `k`, or `l` has its arrow
   key bound to the same action, and every row keyed by `J` or `K` has
   Shift+Down or Shift+Up bound to the same action, whatever the action.
