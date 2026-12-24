@@ -5957,7 +5957,7 @@ fn leader_key_config() {
 		}
 	}
 	// The names vibez binds nowhere load bare too.
-	for name in ["BSpace", "BTab", "DC", "IC", "Tab", "F1", "F12"] {
+	for name in ["BTab", "DC", "IC", "Tab", "F1", "F12"] {
 		assert!(load(name).is_ok(), "{name}");
 	}
 
@@ -6006,6 +6006,12 @@ fn leader_key_clash() {
 		("u", "the track metadata screen"),
 		("/", "the playlist browser"),
 		("o", "the Synesthesia screen"),
+		// A screen takes these with no row in a table. An open input takes
+		// Backspace, and the browser's Delete question takes `y`, with ctrl
+		// and alt too, because Windows reports AltGr as the two together.
+		("BSpace", "the track metadata screen"),
+		("y", "the playlist browser"),
+		("C-M-y", "the playlist browser"),
 	] {
 		let error = load(spelling).unwrap_err();
 		let said = format!("{spelling:?} is already a key in {table}");
@@ -6096,7 +6102,7 @@ fn leader_key_custom() {
 		("C-M-a", Char('a'), ctrl | alt),
 		("M-C-a", Char('a'), ctrl | alt),
 		("^^", Char('^'), ctrl),
-		("BSpace", Backspace, plain),
+		("M-BSpace", Backspace, alt),
 		("DC", Delete, plain),
 		("IC", Insert, plain),
 		("Tab", Tab, plain),

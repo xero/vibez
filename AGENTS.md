@@ -137,8 +137,10 @@ it first.
 - **Leader:** the leader is the one configurable key. `[keys] leader`
   picks it, spelled the way tmux(1) §KEY BINDINGS spells a key, and its
   default is `C-w`. A leader that any keymap table already binds is an
-  invalid file. In normal mode, the leader pressed twice goes to the open
-  text input as one press of its key, and it does nothing anywhere else.
+  invalid file, and so is one that a screen's `key` function takes with
+  no row, such as `y` or `BSpace`. In normal mode, the leader pressed
+  twice goes to the open text input as one press of its key, and it does
+  nothing anywhere else.
 - **Arrow keys:** every row keyed by `h`, `j`, `k`, or `l` has its arrow
   key bound to the same action, and every row keyed by `J` or `K` has
   Shift+Down or Shift+Up bound to the same action, whatever the action.

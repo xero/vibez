@@ -49,17 +49,37 @@ impl Leader {
 		mods.map(|mods| (self.code, mods))
 	}
 
-	// The first table, in the order the tables are declared, with a row for
-	// a form of the leader. Such a row would shadow the leader or be
-	// shadowed by it.
+	// The first table, in the order the tables are declared, that uses a
+	// form of the leader. A row would shadow the leader or be shadowed by
+	// it, and a key from `taken` would stop reaching its screen.
 	fn clash(&self) -> Option<Lookup> {
 		let rows = Keymap::bound();
-		let bound = |table: &Lookup| {
-			self.forms()
-				.any(|(code, mods)| rows.contains_key(&(*table, code, mods)))
-		};
-		rows.keys().map(|row| row.0).filter(bound).min()
+		let used = rows.keys().copied().chain(taken());
+		used.filter(|&(_, code, mods)| self.forms().any(|form| form == (code, mods)))
+			.map(|(table, ..)| table)
+			.min()
 	}
+}
+
+// The keys a screen's `key` function takes with no row in the keymap, each
+// under its screen's table. An open input takes the keys that edit its text
+// and the two that end it. It reads them by their code alone, and only the
+// bare key counts here, as it does for a row. The browser's Delete question
+// takes `y`, and `y` with ctrl and alt is the same character there, because
+// Windows reports AltGr as the two together.
+fn taken() -> impl Iterator<Item = (Lookup, KeyCode, KeyModifiers)> {
+	use KeyCode::{Backspace, Char, Enter, Esc, Left, Right};
+	let (plain, altgr) = (
+		KeyModifiers::NONE,
+		KeyModifiers::CONTROL | KeyModifiers::ALT,
+	);
+	let lists = Lookup::Screen(Screen::Playlists);
+	let inputs = [Lookup::Screen(Screen::Metadata), lists]
+		.into_iter()
+		.flat_map(move |table| {
+			[Backspace, Left, Right, Enter, Esc].map(|code| (table, code, plain))
+		});
+	inputs.chain([plain, altgr].map(|mods| (lists, Char('y'), mods)))
 }
 
 impl Default for Leader {
@@ -154,7 +174,8 @@ impl FromStr for Leader {
 	type Err = String;
 
 	/// Reads a leader as tmux spells a key. A key that is spelled wrong is
-	/// an error, and so is one that a keymap table already binds.
+	/// an error, and so is one that a keymap table binds or a screen takes
+	/// with no row.
 	fn from_str(text: &str) -> Result<Self, String> {
 		let leader = spelled(text).ok_or_else(|| {
 			format!("{text:?} is no key as tmux spells one, such as \"C-w\", \"M-a\", or \"~\"")
