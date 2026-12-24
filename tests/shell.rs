@@ -1148,6 +1148,9 @@ fn config() {
 				[0xf7, 0x76, 0x8e],
 			],
 		},
+		keys: config::Keys {
+			leader: "C-w".parse().unwrap(),
+		},
 	};
 	let missing = dir.join("missing.toml");
 	let _ = fs::remove_file(&missing);
@@ -1250,6 +1253,9 @@ interval_ms = 40
 					[0xbb, 0x9a, 0xf7],
 					[0xf7, 0x76, 0x8e],
 				],
+			},
+			keys: config::Keys {
+				leader: "C-w".parse().unwrap(),
 			},
 		}
 	);
@@ -5881,4 +5887,149 @@ fn held_release() {
 	let waiting = [pressed(j), a, b, pressed(j), c, d, pressed(j)];
 	let left = turn(&mut ui, waiting);
 	assert_eq!((place(&ui), left), (("02".into(), Some(6)), 0));
+}
+
+/// What a settings file that holds `text` loads as, or the error's text.
+fn settings_file(test: &str, text: &str) -> Result<Settings, String> {
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join(test);
+	fs::create_dir_all(&dir).unwrap();
+	let file = dir.join("settings.toml");
+	fs::write(&file, text).unwrap();
+	config::read(&file, true).map_err(|e| e.to_string())
+}
+
+/// What a settings file with `spelling` as its leader loads as. The spelling
+/// goes in a TOML literal string, which takes a `"` and a `\` as written.
+fn led(test: &str, spelling: &str) -> Result<Settings, String> {
+	settings_file(test, &format!("[keys]\nleader = '{spelling}'\n"))
+}
+
+#[test]
+fn leader_key_config() {
+	let load = |spelling: &str| led("leader_key_config", spelling);
+	let key = |spelling: &str| load(spelling).map(|settings| settings.keys.leader);
+
+	// ctrl-w is the default, with no `[keys]` table and with an empty one.
+	// tmux spells ctrl two ways.
+	let default = Settings::default();
+	assert_eq!(load("C-w"), Ok(default.clone()));
+	assert_eq!(load("^w"), Ok(default.clone()));
+	let empty = settings_file("leader_key_config", "[keys]\n");
+	assert_eq!(empty, Ok(default.clone()));
+
+	// A key stands for itself, a prefix goes before a key or a name, and
+	// prefixes combine. tmux(1) §KEY BINDINGS lists the prefixes.
+	let spellings = [
+		"~", "`", "A", "z", "\"", "\\", "^", "M-a", "M-~", "M--", "^^", "C-M-a", "S-Tab", "S-F5",
+		"C-S-F1",
+	];
+	for spelling in spellings {
+		let loaded = load(spelling);
+		assert!(loaded.is_ok(), "{spelling}: {loaded:?}");
+		assert_ne!(loaded, Ok(default.clone()), "{spelling}");
+	}
+	assert_eq!(key("C-M-a"), key("M-C-a"));
+	assert_eq!(key("C-M-a"), key("^M-a"));
+	assert_ne!(key("A"), key("z"));
+	assert_ne!(key("M-a"), key("C-M-a"));
+
+	// Every special key name the same section lists. Alt goes on each one,
+	// because vibez binds most of them bare.
+	let names = [
+		"Up", "Down", "Left", "Right", "BSpace", "BTab", "DC", "End", "Enter", "Escape", "F1",
+		"F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "Home", "IC", "NPage",
+		"PageDown", "PgDn", "PPage", "PageUp", "PgUp", "Space", "Tab",
+	];
+	let keys: Vec<_> = names
+		.iter()
+		.map(|name| key(&format!("M-{name}")).unwrap_or_else(|e| panic!("{name}: {e}")))
+		.collect();
+	// The section gives page down three names and page up three, and every
+	// other name is a key of its own.
+	for (a, name) in names.iter().enumerate() {
+		for (b, other) in names.iter().enumerate() {
+			let page = |n: &&str| ["NPage", "PageDown", "PgDn"].contains(n);
+			let up = |n: &&str| ["PPage", "PageUp", "PgUp"].contains(n);
+			let same = a == b || page(name) && page(other) || up(name) && up(other);
+			assert_eq!(keys[a] == keys[b], same, "{name} {other}");
+		}
+	}
+	// The names vibez binds nowhere load bare too.
+	for name in ["BSpace", "BTab", "DC", "IC", "Tab", "F1", "F12"] {
+		assert!(load(name).is_ok(), "{name}");
+	}
+
+	// None of these spells a key: no key at all, an unknown name, a name in
+	// another case, a word the section only glosses a name with, a function
+	// key it doesn't list, an unknown prefix, a prefix with no key, shift on
+	// a single character, and a second key.
+	let wrong = [
+		"", "Foo", "tab", "ESCAPE", "Delete", "Insert", "F0", "F13", "F01", "X-a", "C-", "M-S-",
+		"S-a", "S-A", "S-~", "C-S-a", "C-w C-w", "C-wx", "ab", "~~", "a b",
+	];
+	for spelling in wrong {
+		let error = load(spelling).unwrap_err();
+		let said = format!("{spelling:?} is no key as tmux spells one");
+		assert!(error.contains(&said), "{spelling}: {error}");
+	}
+	// A control character is no key either, and the value is a string.
+	for value in ["\"\\t\"", "\"\\u001b\"", "5", "[\"~\"]"] {
+		let text = format!("[keys]\nleader = {value}\n");
+		assert!(
+			settings_file("leader_key_config", &text).is_err(),
+			"{value}"
+		);
+	}
+	// The leader is the only key a setting picks.
+	let other = settings_file("leader_key_config", "[keys]\nquit = \"q\"\n");
+	assert!(other.unwrap_err().contains("unknown field `quit`"));
+}
+
+#[test]
+fn leader_key_clash() {
+	let load = |spelling: &str| led("leader_key_clash", spelling);
+
+	// A key that a table already binds is no leader. The error names the key
+	// and the first table that binds it: a mode's, the leader's, or a
+	// screen's.
+	for (spelling, table) in [
+		("j", "focus mode"),
+		("q", "the leader's table"),
+		("Escape", "focus mode"),
+		("Left", "focus mode"),
+		("C-c", "normal mode"),
+		("^c", "normal mode"),
+		("Space", "the now-playing screen"),
+		(" ", "the now-playing screen"),
+		("u", "the track metadata screen"),
+		("/", "the playlist browser"),
+		("o", "the Synesthesia screen"),
+	] {
+		let error = load(spelling).unwrap_err();
+		let said = format!("{spelling:?} is already a key in {table}");
+		assert!(error.contains(&said), "{spelling}: {error}");
+		// The error is the file's, so it says where the key is.
+		assert!(error.contains("settings.toml") && error.contains("line 2"));
+	}
+	// A key matches with shift reported and without, so either row clashes.
+	// The browser binds `G` both ways, and Shift+Up without a bare twin.
+	for (spelling, table) in [
+		("G", "the playlist browser"),
+		("S-Up", "the playlist browser"),
+		("M", "the Synesthesia screen"),
+		("+", "the now-playing screen"),
+	] {
+		let error = load(spelling).unwrap_err();
+		let said = format!("{spelling:?} is already a key in {table}");
+		assert!(error.contains(&said), "{spelling}: {error}");
+	}
+
+	// A key no table binds loads, and so does a bound key with a prefix no
+	// row has.
+	for spelling in ["~", "`", "M-j", "C-q", "M-Left", "S-Left"] {
+		let loaded = load(spelling);
+		assert!(loaded.is_ok(), "{spelling}: {loaded:?}");
+	}
 }

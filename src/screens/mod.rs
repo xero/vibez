@@ -24,7 +24,7 @@ use crate::{
 	synesthesia::{Mode, Orientation},
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Screen {
 	#[default]
 	NowPlaying,

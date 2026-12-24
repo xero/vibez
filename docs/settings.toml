@@ -268,3 +268,15 @@ goniometer = "vertical"
 # in hex. The bars, the LED bars, and the tint of the other modes all run
 # through them.
 gradient = ["#3d59a1", "#7aa2f7", "#7dcfff", "#bb9af7", "#f7768e"]
+
+[keys]
+# The leader, the key that every command starts with unless it is a screen's
+# own. It is spelled the way tmux spells a key. A character is itself, so "~"
+# and "`" are keys, and "A" is not "a". C- or ^ before a key is ctrl and M-
+# is alt, and the two go together, as in "C-M-a". The special keys go by
+# tmux's names: Up, Down, Left, Right, BSpace, BTab, DC, End, Enter, Escape,
+# F1 to F12, Home, IC, NPage, PageDown, PgDn, PPage, PageUp, PgUp, Space, and
+# Tab. S- is shift. It goes on a name alone, as in "S-F5", because a shifted
+# character is spelled as itself. A key that vibez already uses, such as "j",
+# "q", or "Escape", is an error when it starts.
+leader = "C-w"

@@ -6,9 +6,10 @@
 //    \  __// |    /  \      /_       :       ___:
 //     \//     \\_/    \____// \\_____X0____//
 
-use std::collections::HashMap;
+use std::{collections::HashMap, str::FromStr};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::{
 	app::{Action, Browse, Playback, Tag},
@@ -16,32 +17,185 @@ use crate::{
 	shell::{Dir, Lookup, Mode, Split},
 };
 
+const MODES: [Mode; 4] = [Mode::Normal, Mode::Focus, Mode::Resize, Mode::Move];
+
+type Rows = HashMap<(Lookup, KeyCode, KeyModifiers), Action>;
+
+/// The leader key, as `[keys] leader` spells it. A key that `shifts` holds
+/// no shift here, because `forms` gives it both ways.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Leader {
+	code: KeyCode,
+	mods: KeyModifiers,
+}
+
+// Whether a press of `code` can arrive with shift held and without. Windows
+// reports a shifted character with shift held, and other systems report it
+// bare. Which symbols are shifted depends on the keyboard, so every
+// character counts except a lowercase letter, whose shifted form is another
+// key. Crossterm reports back-tab with shift held on every system.
+fn shifts(code: KeyCode) -> bool {
+	match code {
+		KeyCode::Char(c) => !c.is_lowercase(),
+		code => code == KeyCode::BackTab,
+	}
+}
+
+impl Leader {
+	// Every form a press of the leader arrives in.
+	fn forms(&self) -> impl Iterator<Item = (KeyCode, KeyModifiers)> {
+		let shifted = shifts(self.code).then_some(self.mods | KeyModifiers::SHIFT);
+		let mods = [Some(self.mods), shifted].into_iter().flatten();
+		mods.map(|mods| (self.code, mods))
+	}
+
+	// The first table, in the order the tables are declared, with a row for
+	// a form of the leader. Such a row would shadow the leader or be
+	// shadowed by it.
+	fn clash(&self) -> Option<Lookup> {
+		let rows = Keymap::bound();
+		let bound = |table: &Lookup| {
+			self.forms()
+				.any(|(code, mods)| rows.contains_key(&(*table, code, mods)))
+		};
+		rows.keys().map(|row| row.0).filter(bound).min()
+	}
+}
+
+impl Default for Leader {
+	fn default() -> Self {
+		Self {
+			code: KeyCode::Char('w'),
+			mods: KeyModifiers::CONTROL,
+		}
+	}
+}
+
+// tmux(1) §KEY BINDINGS. A key stands for itself, `C-` or `^` before it is
+// ctrl, `M-` is alt, `S-` is shift, and the special keys have names. The page
+// leaves three things open. Here a special key's name is only what the page
+// writes before a parenthesis, a name or a character matches case for case,
+// and `S-` goes on a name alone, because a shifted character is spelled as
+// itself. A control character is no key, so it is refused.
+fn spelled(text: &str) -> Option<Leader> {
+	use KeyCode::{BackTab, Char};
+	use KeyModifiers as Held;
+	let prefixes = [
+		("C-", Held::CONTROL),
+		("^", Held::CONTROL),
+		("M-", Held::ALT),
+		("S-", Held::SHIFT),
+	];
+	let (mut rest, mut mods) = (text, Held::NONE);
+	// A prefix has a key after it, so a lone `^` is the `^` key.
+	while let Some((after, held)) = prefixes.iter().find_map(|(prefix, held)| {
+		let after = rest.strip_prefix(prefix)?;
+		(!after.is_empty()).then_some((after, *held))
+	}) {
+		(rest, mods) = (after, mods | held);
+	}
+	let mut chars = rest.chars();
+	let code = match (chars.next()?, chars.next()) {
+		(c, None) if !c.is_control() && !mods.contains(Held::SHIFT) => Char(c),
+		(_, None) => return None,
+		// Crossterm reports a shifted tab as back-tab.
+		_ if rest == "Tab" && mods.contains(Held::SHIFT) => BackTab,
+		_ => named(rest)?,
+	};
+	let mods = if shifts(code) {
+		mods - Held::SHIFT
+	} else {
+		mods
+	};
+	Some(Leader { code, mods })
+}
+
+// The special key names of tmux(1) §KEY BINDINGS.
+fn named(name: &str) -> Option<KeyCode> {
+	use KeyCode::*;
+	Some(match name {
+		"Up" => Up,
+		"Down" => Down,
+		"Left" => Left,
+		"Right" => Right,
+		"BSpace" => Backspace,
+		"BTab" => BackTab,
+		"DC" => Delete,
+		"End" => End,
+		"Enter" => Enter,
+		"Escape" => Esc,
+		"Home" => Home,
+		"IC" => Insert,
+		"NPage" | "PageDown" | "PgDn" => PageDown,
+		"PPage" | "PageUp" | "PgUp" => PageUp,
+		"Space" => Char(' '),
+		"Tab" => Tab,
+		_ => F((1..=12).find(|n| name == format!("F{n}"))?),
+	})
+}
+
+// A table's name in a load error.
+fn place(table: Lookup) -> &'static str {
+	match table {
+		Lookup::Mode(Mode::Normal) => "normal mode",
+		Lookup::Mode(Mode::Focus) => "focus mode",
+		Lookup::Mode(Mode::Resize) => "resize mode",
+		Lookup::Mode(Mode::Move) => "move mode",
+		Lookup::Leader => "the leader's table",
+		Lookup::Screen(Screen::NowPlaying) => "the now-playing screen",
+		Lookup::Screen(Screen::Metadata) => "the track metadata screen",
+		Lookup::Screen(Screen::Playlists) => "the playlist browser",
+		Lookup::Screen(Screen::Synesthesia) => "the Synesthesia screen",
+		Lookup::Screen(Screen::AlbumArt) => "the album art screen",
+	}
+}
+
+impl FromStr for Leader {
+	type Err = String;
+
+	/// Reads a leader as tmux spells a key. A key that is spelled wrong is
+	/// an error, and so is one that a keymap table already binds.
+	fn from_str(text: &str) -> Result<Self, String> {
+		let leader = spelled(text).ok_or_else(|| {
+			format!("{text:?} is no key as tmux spells one, such as \"C-w\", \"M-a\", or \"~\"")
+		})?;
+		match leader.clash() {
+			Some(table) => Err(format!("{text:?} is already a key in {}", place(table))),
+			None => Ok(leader),
+		}
+	}
+}
+
+impl<'de> Deserialize<'de> for Leader {
+	fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+		let text = String::deserialize(from)?;
+		text.parse().map_err(D::Error::custom)
+	}
+}
+
 /// A table from a lookup table and a key to an action. The defaults fill it
 /// for now. The settings file fills the same type later.
-pub struct Keymap(HashMap<(Lookup, KeyCode, KeyModifiers), Action>);
+pub struct Keymap(Rows);
 
 impl Keymap {
 	pub fn get(&self, table: Lookup, key: KeyEvent) -> Option<Action> {
 		self.0.get(&(table, key.code, key.modifiers)).cloned()
 	}
-}
 
-impl Default for Keymap {
-	fn default() -> Self {
+	// Every row but the leader's.
+	fn bound() -> Rows {
 		use KeyCode::{Char, Down, End, Enter, Esc, Home, Left, PageDown, PageUp, Right, Up};
 		let (plain, ctrl, shift) = (
 			KeyModifiers::NONE,
 			KeyModifiers::CONTROL,
 			KeyModifiers::SHIFT,
 		);
-		let modes = [Mode::Normal, Mode::Focus, Mode::Resize, Mode::Move];
 		let mut map = HashMap::new();
 
-		// ctrl-c quits from every table, and ctrl-w is the leader in every mode.
+		// ctrl-c quits from every table.
 		map.insert((Lookup::Leader, Char('c'), ctrl), Action::Quit);
-		for mode in modes.map(Lookup::Mode) {
+		for mode in MODES.map(Lookup::Mode) {
 			map.insert((mode, Char('c'), ctrl), Action::Quit);
-			map.insert((mode, Char('w'), ctrl), Action::Leader);
 		}
 
 		// Esc has no row here. A key with no row only ends the leader's
@@ -178,6 +332,19 @@ impl Default for Keymap {
 			(Char('o'), plain, Action::Flip),
 		] {
 			map.insert((Lookup::Screen(Screen::Synesthesia), key, mods), action);
+		}
+		map
+	}
+}
+
+impl Default for Keymap {
+	fn default() -> Self {
+		let mut map = Self::bound();
+		// The leader is one key in every mode.
+		for mode in MODES.map(Lookup::Mode) {
+			for (code, mods) in Leader::default().forms() {
+				map.insert((mode, code, mods), Action::Leader);
+			}
 		}
 		Self(map)
 	}

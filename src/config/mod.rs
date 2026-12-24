@@ -21,7 +21,7 @@ use serde::{
 	de::{Error as _, Unexpected},
 };
 
-pub use keymap::Keymap;
+pub use keymap::{Keymap, Leader};
 
 use crate::{
 	art::{Depth, Style},
@@ -41,6 +41,7 @@ pub struct Settings {
 	pub symbols: Symbols,
 	pub art: Art,
 	pub synesthesia: Synesthesia,
+	pub keys: Keys,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -389,6 +390,16 @@ fn gradient<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<[u8; 3]>, D::Error
 		stop(text).ok_or_else(|| D::Error::invalid_value(got, &"a color such as \"#7aa2f7\""))
 	});
 	stops.collect()
+}
+
+/// The one key a setting picks. Every other key is hardcoded.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Keys {
+	/// The key every command that isn't a screen's own starts with, spelled
+	/// the way tmux spells a key. One that a keymap table already binds is
+	/// an error at load.
+	pub leader: Leader,
 }
 
 /// A settings file that can't be used. It prints as the file's path and

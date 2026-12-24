@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// The four modes the user sees. A mode holds until Esc.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Mode {
 	#[default]
 	Normal,
@@ -35,7 +35,7 @@ pub enum Mode {
 /// The keymap table a key is looked up in. The leader is one more table and
 /// not a fifth mode, so the mode it was pressed in stays where it is. Each
 /// screen has a table for its own keys.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Lookup {
 	Mode(Mode),
 	Leader,
