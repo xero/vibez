@@ -8,8 +8,8 @@ tree, the four modes, the alert, and the border animation, and it
 must never know what a screen draws. A screen (`screens/`) draws inside the rectangle
 the shell hands it and reads shared app data, and it must never touch
 the pane tree. Config code (`config/`) loads and checks the settings file. It may
-use the UI kit's plain value types, such as its color type, and it must
-never draw or touch the terminal. The module layout and the rules around
+use the UI kit's plain value types, such as its color type, and the two
+enums of `art` that `[art]` takes, and it must never draw or touch the terminal. The module layout and the rules around
 it are in `docs/ARCHITECTURE.md`.
 
 The project is built in slices, and most of the spec is still open. The
@@ -116,6 +116,9 @@ it first.
 - **Audio crate:** `rodio`, with its default decoders. Only `player`
   imports it or a crate under it. A `//` comment in any file may name
   one, because the fence script cuts `//` comments and no other kind.
+- **Decoder crates:** `png`, and `zune-jpeg` with its default features off
+  and only `std` on. Only `art` imports them or `zune_core`, the crate
+  under `zune-jpeg`.
 - **Tag crate:** `lofty`. Only `model` imports it.
 - **Signal crate:** `signal-hook`, a direct dependency on Unix targets
   only, at the version crossterm already uses. Only `term.rs` imports
@@ -137,10 +140,11 @@ it first.
 - **Import fences:** the fence rules are in `docs/ARCHITECTURE.md`.
   `.github/fences.sh` greps them, and CI runs it. In short: hypertile
   only in `shell`; audio crates only in `player`; `lofty` only in
-  `model`; `signal-hook` only in `term.rs`; no ratatui or crossterm in
-  `cli`, `model`, `player`, `main.rs`, or `lib.rs`; `player` imports no
-  `app`, `shell`, `screens`, or `config`; `config` uses only ratatui's
-  color type and crossterm's key types; `app` uses only the terminal
+  `model`; `signal-hook` only in `term.rs`; decoder crates only in `art`;
+  no ratatui or crossterm in `art`, `cli`, `model`, `player`, `main.rs`,
+  or `lib.rs`; `player` imports no `app`, `shell`, `screens`, or `config`;
+  `config` uses only ratatui's color type, crossterm's key types, and the
+  two enums of `art`; `app` uses only the terminal
   handle and crossterm's event types and draws nothing; `term.rs` uses
   both freely.
 - **Config:** one TOML file. A missing file means defaults, except the file `--config` names, which must
