@@ -20,6 +20,7 @@ use std::{
 };
 
 use crossterm::{
+	cursor,
 	event::{self, Event as Input},
 	terminal::is_raw_mode_enabled,
 };
@@ -60,7 +61,9 @@ pub fn guard<T>(read: impl FnOnce() -> T + UnwindSafe) -> Option<T> {
 /// the terminal when vibez holds it, prints the panic's message, and exits
 /// with status 101, the status Rust gives a program that a panic ends. A
 /// panic that ended its thread alone would leave the loop drawing on a
-/// terminal that is no longer taken.
+/// terminal that is no longer taken. The restore shows the cursor too,
+/// because every frame hides it and the exit drops nothing, so the terminal
+/// handle never gets to show it.
 ///
 /// The first call keeps the hook it replaces, Rust's own, to print the
 /// message. A later call puts vibez's hook back and drops the one on top of
@@ -73,6 +76,7 @@ pub fn hook() {
 		}
 		if TAKEN.load(Relaxed) {
 			restore();
+			let _ = crossterm::execute!(io::stdout(), cursor::Show);
 		}
 		if let Some(print) = PRINT.get() {
 			print(info);
