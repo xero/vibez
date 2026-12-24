@@ -51,15 +51,35 @@ impl Leader {
 		mods.map(|mods| (self.code, mods))
 	}
 
-	// The first table, in the order the tables are declared, that uses a
-	// form of the leader. A row would shadow the leader or be shadowed by
-	// it, and a key from `taken` would stop reaching its screen.
+	// The first table, in the order the tables are declared, that uses the
+	// leader. A row for one of its forms would shadow the leader or be
+	// shadowed by it, and a key from `taken` would stop reaching its screen.
 	fn clash(&self) -> Option<Lookup> {
 		let rows = Keymap::bound();
-		let used = rows.keys().copied().chain(taken());
-		used.filter(|&(_, code, mods)| self.forms().any(|form| form == (code, mods)))
-			.map(|(table, ..)| table)
-			.min()
+		let row = |&(table, code, mods): &(Lookup, KeyCode, KeyModifiers)| {
+			self.forms()
+				.any(|form| form == (code, mods))
+				.then_some(table)
+		};
+		rows.keys().filter_map(row).chain(self.taken()).min()
+	}
+
+	// The table of the first screen whose `key` function takes the leader
+	// with no row in the keymap. An open input takes the keys that edit its
+	// text and the two that end it, and it reads them by their code alone,
+	// so they count with any modifier held. The tag screen and the browser
+	// each have an input. The browser's Delete question takes `y`, and `y`
+	// with ctrl and alt is the same character there, because Windows
+	// reports AltGr as the two together.
+	fn taken(&self) -> Option<Lookup> {
+		use KeyCode::{Backspace, Char, Enter, Esc, Left, Right};
+		let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+		let screen = match self.code {
+			Backspace | Left | Right | Enter | Esc => Screen::Metadata,
+			Char('y') if self.mods.is_empty() || self.mods == altgr => Screen::Playlists,
+			_ => return None,
+		};
+		Some(Lookup::Screen(screen))
 	}
 
 	// The key a press of the leader arrives as on macOS and Linux, spelled
@@ -101,27 +121,6 @@ impl Leader {
 	fn opens(&self) -> bool {
 		self.mods == KeyModifiers::ALT && matches!(self.code, KeyCode::Char('[' | 'O'))
 	}
-}
-
-// The keys a screen's `key` function takes with no row in the keymap, each
-// under its screen's table. An open input takes the keys that edit its text
-// and the two that end it. It reads them by their code alone, and only the
-// bare key counts here, as it does for a row. The browser's Delete question
-// takes `y`, and `y` with ctrl and alt is the same character there, because
-// Windows reports AltGr as the two together.
-fn taken() -> impl Iterator<Item = (Lookup, KeyCode, KeyModifiers)> {
-	use KeyCode::{Backspace, Char, Enter, Esc, Left, Right};
-	let (plain, altgr) = (
-		KeyModifiers::NONE,
-		KeyModifiers::CONTROL | KeyModifiers::ALT,
-	);
-	let lists = Lookup::Screen(Screen::Playlists);
-	let inputs = [Lookup::Screen(Screen::Metadata), lists]
-		.into_iter()
-		.flat_map(move |table| {
-			[Backspace, Left, Right, Enter, Esc].map(|code| (table, code, plain))
-		});
-	inputs.chain([plain, altgr].map(|mods| (lists, Char('y'), mods)))
 }
 
 impl Default for Leader {

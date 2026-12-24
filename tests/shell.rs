@@ -5943,9 +5943,10 @@ fn leader_key_config() {
 		"PageDown", "PgDn", "PPage", "PageUp", "PgUp", "Space", "Tab",
 	];
 	let keys: Vec<_> = names.iter().map(|name| key(&format!("M-{name}"))).collect();
-	// A name that is no key fails as one tmux doesn't spell. Alt with Esc is
-	// a key vibez can't take, and its error shows the name is a key.
-	let taken = ["Escape"];
+	// A name that is no key fails as one tmux doesn't spell. An open input
+	// takes these five with any modifier held, so each is a key vibez
+	// already uses, and that error shows the name is a key.
+	let taken = ["Left", "Right", "BSpace", "Enter", "Escape"];
 	// The section gives page down three names and page up three, and every
 	// other name is a key of its own.
 	for (a, name) in names.iter().enumerate() {
@@ -5996,7 +5997,6 @@ fn leader_key_config() {
 		("C-M-W", "C-M-w"),
 		("C-i", "Tab"),
 		("C-I", "Tab"),
-		("C-M-m", "M-Enter"),
 		("C-@", "C-Space"),
 		("C-\\", "C-4"),
 		("C-]", "C-5"),
@@ -6015,6 +6015,7 @@ fn leader_key_config() {
 		("C-C", "C-c", "normal mode"),
 		("^C", "C-c", "normal mode"),
 		("C-m", "Enter", "the track metadata screen"),
+		("C-M-m", "M-Enter", "the track metadata screen"),
 		("C-[", "Escape", "focus mode"),
 		("C-M-[", "Escape", "focus mode"),
 		// Alt is an Esc sent first, and two Escs are reported as one.
@@ -6067,9 +6068,16 @@ fn leader_key_clash() {
 		("/", "the playlist browser"),
 		("o", "the Synesthesia screen"),
 		// A screen takes these with no row in a table. An open input takes
-		// Backspace, and the browser's Delete question takes `y`, with ctrl
-		// and alt too, because Windows reports AltGr as the two together.
+		// Backspace, Left, Right, Enter, and Esc with any modifier held. The
+		// browser's Delete question takes `y`, with ctrl and alt too,
+		// because Windows reports AltGr as the two together.
 		("BSpace", "the track metadata screen"),
+		("M-BSpace", "the track metadata screen"),
+		("C-BSpace", "the track metadata screen"),
+		("M-Left", "the track metadata screen"),
+		("S-Right", "the track metadata screen"),
+		("M-Enter", "the track metadata screen"),
+		("C-S-Escape", "the track metadata screen"),
 		("y", "the playlist browser"),
 		("C-M-y", "the playlist browser"),
 	] {
@@ -6094,7 +6102,7 @@ fn leader_key_clash() {
 
 	// A key no table binds loads, and so does a bound key with a prefix no
 	// row has.
-	for spelling in ["~", "`", "M-j", "C-q", "M-Left", "S-Left"] {
+	for spelling in ["~", "`", "M-j", "C-q", "M-Up", "C-Home"] {
 		let loaded = load(spelling);
 		assert!(loaded.is_ok(), "{spelling}: {loaded:?}");
 	}
@@ -6121,9 +6129,7 @@ fn leads(spelling: &str, code: KeyCode, modifiers: KeyModifiers) -> bool {
 
 #[test]
 fn leader_key_custom() {
-	use KeyCode::{
-		Backspace, Char, Delete, End, Enter, Esc, F, Home, Insert, PageDown, PageUp, Tab,
-	};
+	use KeyCode::{Char, Delete, End, Esc, F, Home, Insert, PageDown, PageUp, Tab};
 	let (plain, ctrl, alt) = (KeyModifiers::NONE, KeyModifiers::CONTROL, KeyModifiers::ALT);
 
 	// With `~` as the leader, `~` and then a leader key acts, in normal mode
@@ -6162,7 +6168,6 @@ fn leader_key_custom() {
 		("C-M-a", Char('a'), ctrl | alt),
 		("M-C-a", Char('a'), ctrl | alt),
 		("C-6", Char('6'), ctrl),
-		("M-BSpace", Backspace, alt),
 		("DC", Delete, plain),
 		("IC", Insert, plain),
 		("Tab", Tab, plain),
@@ -6172,10 +6177,7 @@ fn leader_key_custom() {
 		("S-F5", F(5), KeyModifiers::SHIFT),
 		("M-Up", KeyCode::Up, alt),
 		("M-Down", KeyCode::Down, alt),
-		("M-Left", KeyCode::Left, alt),
-		("M-Right", KeyCode::Right, alt),
 		("M-End", End, alt),
-		("M-Enter", Enter, alt),
 		("M-Home", Home, alt),
 		("M-NPage", PageDown, alt),
 		("M-PageDown", PageDown, alt),
