@@ -10,7 +10,10 @@ use std::io::Cursor;
 
 use anyhow::{Context, Result, bail, ensure};
 use png::{BitDepth, ColorType, Transformations};
-use zune_jpeg::{JpegDecoder, zune_core::bytestream::ZCursor};
+use zune_jpeg::{
+	JpegDecoder,
+	zune_core::{bytestream::ZCursor, options::DecoderOptions},
+};
 
 use super::{Pixels, Rgb};
 
@@ -21,9 +24,17 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 // start of image marker.
 const JPEG: &[u8] = b"\xff\xd8";
 
+// The most pixels a cover may have on a side. A file's header can claim far
+// more than any cover has, and the decoded picture is a buffer of three or
+// four bytes to a pixel, so a header alone could ask for gigabytes. Each
+// decoder below reads the size from the header and refuses a larger one
+// before it makes that buffer.
+const SIDE: usize = 4096;
+
 /// Turns the bytes of a PNG or a JPEG file into pixels. The file's first
 /// bytes say which it is, because a tag's MIME type can be wrong or empty.
-/// Anything else is an error, and so is a file that won't decode.
+/// Anything else is an error, and so is a file that won't decode or one
+/// wider or taller than 4096 pixels.
 pub fn decode(bytes: &[u8]) -> Result<Pixels> {
 	if bytes.starts_with(PNG) {
 		png(bytes)
@@ -43,6 +54,14 @@ fn matte(color: Rgb, alpha: u8) -> Rgb {
 
 fn png(bytes: &[u8]) -> Result<Pixels> {
 	let mut decoder = png::Decoder::new(Cursor::new(bytes));
+	// PNG Specification §11.2.1, IHDR Image header. It is the first chunk,
+	// and it holds the size.
+	let header = decoder.read_header_info()?;
+	let most = header.width.max(header.height);
+	ensure!(
+		most as usize <= SIDE,
+		"PNG larger than {SIDE} pixels a side"
+	);
 	// Every PNG comes out with 8 bits to a channel, a palette as its
 	// colors, and a transparent color as alpha.
 	decoder.set_transformations(Transformations::normalize_to_color8());
@@ -63,9 +82,14 @@ fn png(bytes: &[u8]) -> Result<Pixels> {
 }
 
 // The decoder hands back RGB whatever the file holds, a gray picture
-// included.
+// included. It checks the size against its limits when it reads the frame
+// header, ITU-T T.81 §B.2.2, Frame header syntax, and that comes before
+// it makes any buffer for the pixels.
 fn jpeg(bytes: &[u8]) -> Result<Pixels> {
-	let mut decoder = JpegDecoder::new(ZCursor::new(bytes));
+	let limits = DecoderOptions::default()
+		.set_max_width(SIDE)
+		.set_max_height(SIDE);
+	let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), limits);
 	let buf = decoder.decode()?;
 	let (width, height) = decoder.dimensions().context("JPEG has no size")?;
 	let data = buf.as_chunks().0.to_vec();

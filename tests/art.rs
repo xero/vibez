@@ -269,6 +269,125 @@ fn art_decode_refuses() {
 	}
 }
 
+// PNG Specification §5.5, CRC algorithm. The check starts at all ones and is
+// inverted at the end. The constant is the polynomial with its bits
+// reversed, as Annex D, Sample CRC implementation, has it.
+fn crc(bytes: &[u8]) -> u32 {
+	let mut crc = !0u32;
+	for byte in bytes {
+		crc ^= u32::from(*byte);
+		for _ in 0..8 {
+			crc = (crc >> 1) ^ (0xedb8_8320 * (crc & 1));
+		}
+	}
+	!crc
+}
+
+// PNG Specification §5.3, Chunk layout. A chunk is the length of its data,
+// its type, the data, and a CRC of the type and the data.
+fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+	let checked = [&kind[..], data].concat();
+	let length = u32::try_from(data.len()).unwrap().to_be_bytes();
+	[&length[..], &checked, &crc(&checked).to_be_bytes()].concat()
+}
+
+// PNG Specification §5.2, PNG signature, and §11.2.1, IHDR Image header. The
+// header is the width, the height, 8 bits to a sample, color type 0 for
+// gray, and three zeros for the compression, the filter, and no interlace.
+fn png_header(width: u32, height: u32) -> Vec<u8> {
+	let size = [width.to_be_bytes(), height.to_be_bytes()].concat();
+	let header = chunk(b"IHDR", &[&size[..], &[8, 0, 0, 0, 0]].concat());
+	[&b"\x89PNG\r\n\x1a\n"[..], &header].concat()
+}
+
+/// A whole PNG of black pixels, built here byte by byte.
+fn black_png(width: u32, height: u32) -> Vec<u8> {
+	// PNG Specification §9.2, Filter types for filter method 0. A row starts
+	// with its filter type, and 0 leaves the row as it is.
+	let lines = vec![0u8; (1 + width as usize) * height as usize];
+	// RFC 1950 §2.2, Data format. Two header bytes that are a multiple of
+	// 31 as one number, the deflate data, and an Adler-32 of the lines.
+	let (mut low, mut high) = (1u32, 0u32);
+	for byte in &lines {
+		low = (low + u32::from(*byte)) % 65521;
+		high = (high + low) % 65521;
+	}
+	// RFC 1951 §3.2.4, Non-compressed blocks. One last block, stored: its
+	// length and the complement of that, low byte first, and the bytes.
+	let length = u16::try_from(lines.len()).unwrap();
+	let data = [
+		&[0x78, 0x01, 0x01][..],
+		&length.to_le_bytes(),
+		&(!length).to_le_bytes(),
+		&lines,
+		&(high << 16 | low).to_be_bytes(),
+	]
+	.concat();
+	[
+		png_header(width, height),
+		chunk(b"IDAT", &data),
+		chunk(b"IEND", &[]),
+	]
+	.concat()
+}
+
+// ITU-T T.81 §B.2.2, Frame header syntax. After the marker come the header's
+// length in two bytes, the sample precision in one, and then the number of
+// lines and the number of samples to a line, two bytes each.
+fn jpeg_sized(name: &str, width: u16, height: u16) -> Vec<u8> {
+	let mut bytes = fixture(name);
+	// ITU-T T.81 §B.1.1.3, Marker assignments. A baseline frame starts with
+	// `FFC0` and a progressive one with `FFC2`.
+	let frame = |pair: &[u8]| pair == [0xff, 0xc0] || pair == [0xff, 0xc2];
+	let at = bytes.windows(2).position(frame).unwrap();
+	bytes[at + 5..at + 7].copy_from_slice(&height.to_be_bytes());
+	bytes[at + 7..at + 9].copy_from_slice(&width.to_be_bytes());
+	bytes
+}
+
+#[test]
+fn art_decode_cap() {
+	let size = |bytes: &[u8]| art::decode(bytes).map(|picture| (picture.width(), picture.height()));
+
+	// A whole PNG of 4096 pixels on a side decodes, and one pixel more on
+	// either side is refused.
+	assert_eq!(size(&black_png(4096, 1)).unwrap(), (4096, 1));
+	assert_eq!(size(&black_png(1, 4096)).unwrap(), (1, 4096));
+	assert!(size(&black_png(4097, 1)).is_err());
+	assert!(size(&black_png(1, 4097)).is_err());
+
+	// The fixtures with another size written into the frame header. The
+	// decoder fills the pixels the file lacks, so it is the size alone that
+	// refuses a picture here.
+	for name in ["baseline.jpg", "progressive.jpg"] {
+		assert_eq!(
+			size(&jpeg_sized(name, 4096, 16)).unwrap(),
+			(4096, 16),
+			"{name}"
+		);
+		assert_eq!(
+			size(&jpeg_sized(name, 16, 4096)).unwrap(),
+			(16, 4096),
+			"{name}"
+		);
+		assert!(size(&jpeg_sized(name, 4097, 16)).is_err(), "{name}");
+		assert!(size(&jpeg_sized(name, 16, 4097)).is_err(), "{name}");
+		assert!(size(&jpeg_sized(name, 65535, 65535)).is_err(), "{name}");
+	}
+
+	// A header that claims the largest size its format can write, with no
+	// pixels behind it. PNG Specification §11.2.1 holds a side to 31 bits,
+	// and the frame header of a JPEG to 16. The PNG is refused for its size
+	// and not for what it lacks, because a header of a size the cap allows
+	// fails with another reason.
+	let huge = art::decode(&png_header(0x7fff_ffff, 0x7fff_ffff)).unwrap_err();
+	let cut = art::decode(&png_header(16, 16)).unwrap_err();
+	assert_ne!(huge.to_string(), cut.to_string());
+	assert!(huge.to_string().contains("4096"), "{huge}");
+	let frame = b"\xff\xd8\xff\xc0\x00\x0b\x08\xff\xff\xff\xff\x01\x01\x11\x00";
+	assert!(art::decode(frame).is_err());
+}
+
 // Draws one cell from the samples of that cell.
 fn cell(style: Style, across: usize, samples: &[Rgb]) -> Cell {
 	let src = pixels(across, samples.len() / across, samples);
