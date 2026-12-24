@@ -46,6 +46,9 @@ use serde::{
 	forward_to_deserialize_any,
 };
 
+// The album art tests use these.
+use vibez::art::{self, Depth};
+
 // The default colors.
 const BORDER: Color = Color::Reset;
 const FOCUS: Color = Color::Cyan;
@@ -1116,6 +1119,11 @@ fn config() {
 			cursor: "▏".into(),
 			unsaved: "*".into(),
 		},
+		art: config::Art {
+			style: art::Style::Half,
+			cell_aspect: 0.5,
+			colors: Depth::Truecolor,
+		},
 	};
 	let missing = dir.join("missing.toml");
 	let _ = fs::remove_file(&missing);
@@ -1201,6 +1209,11 @@ interval_ms = 40
 				back: "‹".into(),
 				cursor: "▏".into(),
 				unsaved: "*".into(),
+			},
+			art: config::Art {
+				style: art::Style::Half,
+				cell_aspect: 0.5,
+				colors: Depth::Truecolor,
 			},
 		}
 	);
@@ -4442,4 +4455,73 @@ fn example_config() {
 		.filter(|(table, key)| unset(table, key))
 		.collect();
 	assert_eq!(commented, unset);
+}
+
+#[test]
+fn art_config() {
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("art_config");
+	fs::create_dir_all(&dir).unwrap();
+	let read = |text: &str| {
+		let file = dir.join("settings.toml");
+		fs::write(&file, text).unwrap();
+		config::read(&file, true).map(|settings| settings.art)
+	};
+	let defaults = config::Art {
+		style: art::Style::Half,
+		cell_aspect: 0.5,
+		colors: Depth::Truecolor,
+	};
+
+	// A file with no `[art]` table takes the three defaults, and so does an
+	// empty table.
+	assert_eq!(read("[pane]\npadding = 1\n").unwrap(), defaults);
+	assert_eq!(read("[art]\n").unwrap(), defaults);
+
+	// Each of the three keys lands in its own field. `256` is a string.
+	let set = "[art]\nstyle = \"octant\"\ncell_aspect = 0.45\ncolors = \"256\"\n";
+	assert_eq!(
+		read(set).unwrap(),
+		config::Art {
+			style: art::Style::Octant,
+			cell_aspect: 0.45,
+			colors: Depth::Indexed,
+		}
+	);
+	// A whole number is a cell aspect too.
+	assert_eq!(read("[art]\ncell_aspect = 1\n").unwrap().cell_aspect, 1.0);
+
+	// Every style loads under the name the alert shows for it.
+	for style in art::Style::ALL {
+		let text = format!("[art]\nstyle = \"{}\"\n", style.name());
+		assert_eq!(read(&text).unwrap().style, style);
+	}
+	let names = art::Style::ALL.map(art::Style::name);
+	assert_eq!(
+		names,
+		["half", "quadrant", "sextant", "octant", "braille", "ascii"]
+	);
+	assert_eq!(read("[art]\ncolors = \"truecolor\"\n").unwrap(), defaults);
+
+	// An unknown style, an unknown color depth, a cell aspect that is zero,
+	// negative, or not finite, and an unknown key are each an error. Each
+	// fault sits on line 2.
+	for text in [
+		"[art]\nstyle = \"quad\"\n",
+		"[art]\nstyle = \"Half\"\n",
+		"[art]\ncolors = \"16\"\n",
+		"[art]\ncolors = 256\n",
+		"[art]\ncell_aspect = 0.0\n",
+		"[art]\ncell_aspect = 0\n",
+		"[art]\ncell_aspect = -0.5\n",
+		"[art]\ncell_aspect = inf\n",
+		"[art]\ncell_aspect = -inf\n",
+		"[art]\ncell_aspect = nan\n",
+		"[art]\ncell_aspect = \"0.5\"\n",
+		"[art]\ndither = true\n",
+	] {
+		let err = read(text).unwrap_err().to_string();
+		assert!(err.contains("line 2"), "line 2 is missing from: {err}");
+	}
 }

@@ -16,9 +16,14 @@ use std::{
 
 use etcetera::BaseStrategy;
 use ratatui::style::Color;
-use serde::Deserialize;
+use serde::{
+	Deserialize, Deserializer,
+	de::{Error as _, Unexpected},
+};
 
 pub use keymap::Keymap;
+
+use crate::art::{Depth, Style};
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -31,6 +36,7 @@ pub struct Settings {
 	pub library: Library,
 	pub list: List,
 	pub symbols: Symbols,
+	pub art: Art,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -286,6 +292,41 @@ impl Default for Symbols {
 			cursor: "▏".into(),
 			unsaved: "*".into(),
 		}
+	}
+}
+
+/// How the album art screen draws a cover.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Art {
+	/// The style a pane starts in.
+	pub style: Style,
+	/// A cell's width over its height. vibez doesn't ask the terminal for
+	/// it, and a cover drawn on a wrong one comes out stretched.
+	#[serde(deserialize_with = "aspect")]
+	pub cell_aspect: f64,
+	pub colors: Depth,
+}
+
+impl Default for Art {
+	fn default() -> Self {
+		Self {
+			style: Style::default(),
+			cell_aspect: 0.5,
+			colors: Depth::default(),
+		}
+	}
+}
+
+// A cover has no size on a cell of no width, of a negative one, or of one
+// that is no number, so the load refuses each. TOML can write `inf` and `nan`.
+fn aspect<'de, D: Deserializer<'de>>(from: D) -> Result<f64, D::Error> {
+	let aspect = f64::deserialize(from)?;
+	if aspect.is_finite() && aspect > 0.0 {
+		Ok(aspect)
+	} else {
+		let got = Unexpected::Float(aspect);
+		Err(D::Error::invalid_value(got, &"a finite number above zero"))
 	}
 }
 

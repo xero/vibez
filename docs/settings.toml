@@ -230,3 +230,19 @@ cursor = "▏"
 # What follows the value of a tag field whose edit isn't saved. An empty
 # marker draws nothing.
 unsaved = "*"
+
+[art]
+# The style an album art pane starts in. Takes "half", "quadrant", "sextant",
+# "octant", "braille", or "ascii". On the album art screen, m steps a pane to
+# the next style and M to the one before. A sextant needs a font with the
+# characters of Unicode 13, and an octant one with those of Unicode 16.
+style = "half"
+
+# A cell's width over its height, which sizes a cover so it keeps its shape.
+# A number above zero. Raise it when covers come out too wide, and lower it
+# when they come out too tall.
+cell_aspect = 0.5
+
+# How many colors a cover is drawn in. Takes "truecolor" for 24-bit color, or
+# "256" for the 256 colors of xterm's palette. Both go in quotes.
+colors = "truecolor"
