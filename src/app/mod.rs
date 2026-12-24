@@ -431,10 +431,10 @@ pub struct App {
 impl App {
 	pub fn new(settings: Settings) -> Self {
 		Self {
+			keymap: Keymap::new(&settings.keys.leader),
 			settings,
 			shared: Shared::default(),
 			shell: Shell::default(),
-			keymap: Keymap::default(),
 			store: None,
 			player: None,
 			worker: None,

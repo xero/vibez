@@ -6033,3 +6033,127 @@ fn leader_key_clash() {
 		assert!(loaded.is_ok(), "{spelling}: {loaded:?}");
 	}
 }
+
+/// A quiet UI whose leader is `spelling`.
+fn led_ui(width: u16, height: u16, spelling: &str) -> Ui {
+	let leader = spelling.parse().unwrap();
+	let keys = config::Keys { leader };
+	Ui::new(width, height, Settings { keys, ..quiet() })
+}
+
+/// Whether a press of this key and then `n` steps a new pane to its next
+/// screen, which is what the leader and `n` do.
+fn leads(spelling: &str, code: KeyCode, modifiers: KeyModifiers) -> bool {
+	let mut ui = led_ui(31, 7, spelling);
+	assert_eq!(screens(&ui), ["now playing"]);
+	ui.press(code, modifiers);
+	ui.key('n');
+	let stepped = screens(&ui) == ["track metadata"];
+	assert!(stepped || screens(&ui) == ["now playing"]);
+	stepped
+}
+
+#[test]
+fn leader_key_custom() {
+	use KeyCode::{
+		Backspace, Char, Delete, End, Enter, Esc, F, Home, Insert, PageDown, PageUp, Tab,
+	};
+	let (plain, ctrl, alt) = (KeyModifiers::NONE, KeyModifiers::CONTROL, KeyModifiers::ALT);
+
+	// With `~` as the leader, `~` and then a leader key acts, in normal mode
+	// and inside a mode.
+	let mut ui = led_ui(31, 7, "~");
+	ui.key('~');
+	ui.key('n');
+	assert_eq!(screens(&ui), ["track metadata"]);
+	ui.key('~');
+	ui.key('f');
+	assert_eq!(ui.app.shell.mode(), Mode::Focus);
+	ui.key('~');
+	ui.key('r');
+	assert_eq!(ui.app.shell.mode(), Mode::Resize);
+	ui.key('~');
+	ui.key('p');
+	assert_eq!(screens(&ui), ["now playing"]);
+	ui.code(Esc);
+
+	// ctrl-w is the leader no more, so `n` after it is the screen's own key.
+	ui.press(Char('w'), ctrl);
+	ui.key('n');
+	assert_eq!(screens(&ui), ["now playing"]);
+	assert!(!leads("~", Char('w'), ctrl));
+	assert!(!leads("`", Char('w'), ctrl));
+	// It still is when the setting names it.
+	assert!(leads("C-w", Char('w'), ctrl));
+
+	// Each spelling is the key crossterm reports for it. The names are those
+	// of tmux(1) §KEY BINDINGS, where DC is Delete, IC is Insert, and page
+	// down and page up have three names each.
+	for (spelling, code, mods) in [
+		("`", Char('`'), plain),
+		("^w", Char('w'), ctrl),
+		("M-a", Char('a'), alt),
+		("C-M-a", Char('a'), ctrl | alt),
+		("M-C-a", Char('a'), ctrl | alt),
+		("^^", Char('^'), ctrl),
+		("BSpace", Backspace, plain),
+		("DC", Delete, plain),
+		("IC", Insert, plain),
+		("Tab", Tab, plain),
+		("F1", F(1), plain),
+		("F12", F(12), plain),
+		("C-F5", F(5), ctrl),
+		("S-F5", F(5), KeyModifiers::SHIFT),
+		("M-Up", KeyCode::Up, alt),
+		("M-Down", KeyCode::Down, alt),
+		("M-Left", KeyCode::Left, alt),
+		("M-Right", KeyCode::Right, alt),
+		("M-End", End, alt),
+		("M-Enter", Enter, alt),
+		("M-Escape", Esc, alt),
+		("M-Home", Home, alt),
+		("M-NPage", PageDown, alt),
+		("M-PageDown", PageDown, alt),
+		("M-PgDn", PageDown, alt),
+		("M-PPage", PageUp, alt),
+		("M-PageUp", PageUp, alt),
+		("M-PgUp", PageUp, alt),
+		("M-Space", Char(' '), alt),
+	] {
+		assert!(leads(spelling, code, mods), "{spelling}");
+	}
+
+	// A leader is its key with its own modifiers and no others.
+	assert!(!leads("M-a", Char('a'), plain));
+	assert!(!leads("M-a", Char('a'), ctrl | alt));
+	assert!(!leads("S-F5", F(5), plain));
+	assert!(!leads("F1", F(2), plain));
+}
+
+#[test]
+fn leader_key_shift() {
+	use KeyCode::{BackTab, Char, Tab};
+	let (plain, shift, alt) = (KeyModifiers::NONE, KeyModifiers::SHIFT, KeyModifiers::ALT);
+
+	// Windows reports a shifted symbol or a capital with shift held, and
+	// other systems report it bare. The leader is the key either way.
+	for (spelling, c) in [("~", '~'), ("A", 'A')] {
+		assert!(leads(spelling, Char(c), plain), "{spelling}");
+		assert!(leads(spelling, Char(c), shift), "{spelling}");
+	}
+	// A prefix stays on both.
+	assert!(leads("M-A", Char('A'), alt));
+	assert!(leads("M-A", Char('A'), alt | shift));
+	assert!(!leads("M-A", Char('A'), shift));
+	// A capital is not its small letter.
+	assert!(!leads("A", Char('a'), plain));
+
+	// Crossterm reports back-tab with shift held, on every system. tmux
+	// spells that key by its name and as shift on Tab.
+	for spelling in ["BTab", "S-Tab"] {
+		assert!(leads(spelling, BackTab, shift), "{spelling}");
+		assert!(leads(spelling, BackTab, plain), "{spelling}");
+		assert!(!leads(spelling, Tab, plain), "{spelling}");
+	}
+	assert!(!leads("Tab", BackTab, shift));
+}

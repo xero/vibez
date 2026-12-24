@@ -173,11 +173,22 @@ impl<'de> Deserialize<'de> for Leader {
 	}
 }
 
-/// A table from a lookup table and a key to an action. The defaults fill it
-/// for now. The settings file fills the same type later.
+/// A table from a lookup table and a key to an action. The settings file
+/// picks the leader, and every other row is hardcoded for now.
 pub struct Keymap(Rows);
 
 impl Keymap {
+	/// The keymap with `leader` as the leader in every mode.
+	pub fn new(leader: &Leader) -> Self {
+		let mut map = Self::bound();
+		for mode in MODES.map(Lookup::Mode) {
+			for (code, mods) in leader.forms() {
+				map.insert((mode, code, mods), Action::Leader);
+			}
+		}
+		Self(map)
+	}
+
 	pub fn get(&self, table: Lookup, key: KeyEvent) -> Option<Action> {
 		self.0.get(&(table, key.code, key.modifiers)).cloned()
 	}
@@ -339,14 +350,7 @@ impl Keymap {
 
 impl Default for Keymap {
 	fn default() -> Self {
-		let mut map = Self::bound();
-		// The leader is one key in every mode.
-		for mode in MODES.map(Lookup::Mode) {
-			for (code, mods) in Leader::default().forms() {
-				map.insert((mode, code, mods), Action::Leader);
-			}
-		}
-		Self(map)
+		Self::new(&Leader::default())
 	}
 }
 
