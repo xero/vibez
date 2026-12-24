@@ -6,6 +6,8 @@
 //    \  __// |    /  \      /_       :       ___:
 //     \//     \\_/    \____// \\_____X0____//
 
+mod common;
+
 use std::{
 	fs,
 	num::NonZeroU32,
@@ -47,7 +49,11 @@ use serde::{
 };
 
 // The album art tests use these.
-use vibez::art::{self, Depth};
+use std::sync::Arc;
+use vibez::{
+	app::{self, Cover},
+	art::{self, Depth, Pixels, Rgb},
+};
 
 // The default colors.
 const BORDER: Color = Color::Reset;
@@ -4523,5 +4529,166 @@ fn art_config() {
 	] {
 		let err = read(text).unwrap_err().to_string();
 		assert!(err.contains("line 2"), "line 2 is missing from: {err}");
+	}
+}
+
+/// The bytes of one of the album art fixtures.
+fn cover_file(name: &str) -> Vec<u8> {
+	let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/art"));
+	fs::read(dir.join(name)).unwrap()
+}
+
+// PNG Specification §5.5, CRC algorithm. The check starts at all ones and is
+// inverted at the end. The constant is the polynomial with its bits
+// reversed, as Annex D, Sample CRC implementation, has it.
+fn crc(bytes: &[u8]) -> u32 {
+	let mut crc = !0u32;
+	for byte in bytes {
+		crc ^= u32::from(*byte);
+		for _ in 0..8 {
+			crc = (crc >> 1) ^ (0xedb8_8320 * (crc & 1));
+		}
+	}
+	!crc
+}
+
+/// A gray PNG of one row, built here byte by byte, so a test can have a
+/// cover of any width with no file for it.
+fn gray_png(row: &[u8]) -> Vec<u8> {
+	// PNG Specification §5.3, Chunk layout. A chunk is the length of its
+	// data, its type, the data, and a CRC of the type and the data.
+	let chunk = |kind: &[u8; 4], data: &[u8]| {
+		let checked = [&kind[..], data].concat();
+		let length = u32::try_from(data.len()).unwrap().to_be_bytes();
+		[&length[..], &checked, &crc(&checked).to_be_bytes()].concat()
+	};
+	// PNG Specification §11.2.1, IHDR Image header. The width, the height,
+	// 8 bits to a sample, color type 0 for gray, and three zeros for the
+	// compression, the filter, and no interlace.
+	let width = u32::try_from(row.len()).unwrap().to_be_bytes();
+	let header = [&width[..], &1u32.to_be_bytes(), &[8, 0, 0, 0, 0]].concat();
+	// PNG Specification §9.2, Filter types for filter method 0. A row starts
+	// with its filter type, and 0 leaves the row as it is.
+	let line = [&[0][..], row].concat();
+	// RFC 1950 §2.2, Data format. Two header bytes that are a multiple of
+	// 31 as one number, the deflate data, and an Adler-32 of the line.
+	let (mut low, mut high) = (1u32, 0u32);
+	for byte in &line {
+		low = (low + u32::from(*byte)) % 65521;
+		high = (high + low) % 65521;
+	}
+	// RFC 1951 §3.2.4, Non-compressed blocks. One last block, stored: its
+	// length and the complement of that, low byte first, and the bytes.
+	let length = u16::try_from(line.len()).unwrap();
+	let data = [
+		&[0x78, 0x01, 0x01][..],
+		&length.to_le_bytes(),
+		&(!length).to_le_bytes(),
+		&line,
+		&(high << 16 | low).to_be_bytes(),
+	]
+	.concat();
+	[
+		// PNG Specification §5.2, PNG signature.
+		b"\x89PNG\r\n\x1a\n".to_vec(),
+		chunk(b"IHDR", &header),
+		chunk(b"IDAT", &data),
+		chunk(b"IEND", &[]),
+	]
+	.concat()
+}
+
+#[test]
+fn art_flow() {
+	let dir = common::tmp("art_flow");
+	let [a, b, c] = ["a.mp3", "b.mp3", "c.mp3"].map(|name| dir.join(name));
+	// Each file is a real mp3 whose tag holds a PNG as its front cover. The
+	// third cover is wider than the worker keeps one.
+	let wide: Vec<u8> = (0..600).map(|x| (x % 256) as u8).collect();
+	common::tagged(&a, "converge", "jane doe", "x", &cover_file("rgb.png"));
+	common::tagged(
+		&b,
+		"converge",
+		"the saddest day",
+		"x",
+		&cover_file("palette.png"),
+	);
+	common::tagged(&c, "converge", "concubine", "x", &gray_png(&wide));
+	let rgb = [
+		[255, 0, 0],
+		[0, 255, 0],
+		[0, 0, 255],
+		[10, 20, 30],
+		[128; 3],
+		[255; 3],
+	];
+	let palette = [[0; 3], [255; 3], [255, 0, 0], [0, 0, 255]];
+	let found = |width, height, data: &[Rgb]| {
+		Cover::Found(Arc::new(Pixels::new(width, height, data.to_vec()).unwrap()))
+	};
+
+	let mut ui = Ui::new(40, 12, quiet());
+	// The test holds the far ends of the tag worker's two channels, and it
+	// answers as the worker does, with the call the worker makes.
+	let (worker, _asked) = mpsc::channel();
+	ui.app.tag(worker);
+	let (worker, wanted) = mpsc::channel();
+	ui.app.sheet(worker);
+	let wanted = || wanted.try_iter().collect::<Vec<PathBuf>>();
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![a.clone(), b.clone(), c.clone()]);
+	let hear = |ui: &mut Ui, event| {
+		ui.app.update(event, ui.now);
+		ui.draw();
+	};
+	assert_eq!(ui.app.shared.cover, Cover::Waiting);
+
+	// A track that becomes current is named to the worker for its full tags,
+	// and the worker decodes the cover on that same request. Until it
+	// answers there is no cover.
+	hear(&mut ui, Event::Player(player::Event::Track(0)));
+	assert_eq!(wanted(), vec![a.clone()]);
+	assert_eq!(ui.app.shared.cover, Cover::Waiting);
+	hear(&mut ui, app::cover(&a));
+	assert_eq!(ui.app.shared.cover, found(3, 2, &rgb));
+
+	// The cover goes at once when another track becomes current, and a late
+	// answer for the first track doesn't bring it back.
+	hear(&mut ui, Event::Player(player::Event::Track(1)));
+	assert_eq!(wanted(), vec![b.clone()]);
+	assert_eq!(ui.app.shared.cover, Cover::Waiting);
+	hear(&mut ui, app::cover(&a));
+	assert_eq!(ui.app.shared.cover, Cover::Waiting);
+	hear(&mut ui, app::cover(&b));
+	assert_eq!(ui.app.shared.cover, found(2, 2, &palette));
+
+	// The same track played again keeps its cover until the answer replaces
+	// it.
+	hear(&mut ui, Event::Player(player::Event::Track(1)));
+	assert_eq!(ui.app.shared.cover, found(2, 2, &palette));
+
+	// A cover wider than the worker keeps one comes back cut to 512 pixels
+	// on its longer side.
+	hear(&mut ui, Event::Player(player::Event::Track(2)));
+	hear(&mut ui, app::cover(&c));
+	let grays: Vec<Rgb> = wide.iter().map(|gray| [*gray; 3]).collect();
+	let whole = Pixels::new(600, 1, grays).unwrap();
+	let Cover::Found(kept) = &ui.app.shared.cover else {
+		panic!("no cover: {:?}", ui.app.shared.cover);
+	};
+	assert_eq!((kept.width(), kept.height()), (512, 1));
+	assert_eq!(**kept, whole.shrink(512));
+
+	// A track with no picture, and one whose picture won't decode, each get
+	// an answer that holds none.
+	let [bare, broken] = ["bare.mp3", "broken.mp3"].map(|name| dir.join(name));
+	fs::copy(common::FIXTURE, &bare).unwrap();
+	common::tagged(&broken, "converge", "homewrecker", "x", b"\x89PNG stand-in");
+	for path in [bare, broken] {
+		ui.app.load(mpsc::channel().0, vec![path.clone()]);
+		hear(&mut ui, Event::Player(player::Event::Track(0)));
+		assert_eq!(ui.app.shared.cover, Cover::Waiting);
+		hear(&mut ui, app::cover(&path));
+		assert_eq!(ui.app.shared.cover, Cover::Missing);
 	}
 }

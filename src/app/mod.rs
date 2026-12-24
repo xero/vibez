@@ -9,7 +9,10 @@
 use std::{
 	collections::{HashMap, HashSet},
 	path::{Path, PathBuf},
-	sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+	sync::{
+		Arc,
+		mpsc::{self, Receiver, RecvTimeoutError, Sender},
+	},
 	thread,
 	time::{Duration, Instant},
 };
@@ -19,9 +22,10 @@ use crossterm::event::{KeyEvent, KeyEventKind};
 use ratatui::DefaultTerminal;
 
 use crate::{
+	art::{self, Pixels},
 	config::{Keymap, Settings},
 	model::{
-		Track,
+		self, Track,
 		playlist::Store,
 		tags::{self, Field, SaveError, Tags},
 	},
@@ -47,6 +51,10 @@ pub enum Event {
 	/// `app` asked. They are boxed because they are far larger than any
 	/// other event.
 	Sheet(Box<Tags>),
+	/// The tag worker looked for the cover of the track at this path, the one
+	/// that was current when `app` asked. There is no picture when the tags
+	/// hold none, or hold one that won't decode.
+	Cover(PathBuf, Option<Arc<Pixels>>),
 	/// A signal asked vibez to end.
 	Quit,
 	/// The input thread stopped. The player holds a sender too, so the
@@ -192,6 +200,19 @@ impl Playlist {
 	}
 }
 
+/// The current track's cover, as far as the tag worker has answered.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Cover {
+	/// The worker hasn't answered for this track yet, or no track is current.
+	#[default]
+	Waiting,
+	/// The track's tags hold no picture, or one that won't decode.
+	Missing,
+	/// The picture, no larger than the worker keeps one. Each answer comes in
+	/// an `Arc` of its own, so a pane can tell a new picture by its pointer.
+	Found(Arc<Pixels>),
+}
+
 /// The data every screen reads and no screen changes. `App` fills it from
 /// the player's events, the two folders, and the tag worker.
 #[derive(Default)]
@@ -215,6 +236,24 @@ pub struct Shared {
 	/// The current track's full tags. There are none until the worker has
 	/// read them, and none with no current track.
 	pub sheet: Option<Tags>,
+	/// The current track's cover.
+	pub cover: Cover,
+}
+
+// The longer side of a cover as the worker keeps it, in pixels. A cover can
+// be thousands of pixels wide, and a pane samples the kept one again each
+// time its size or its style changes.
+const COVER: usize = 512;
+
+/// The tag worker's answer for one track's cover: the picture `model` picks
+/// from the file's tags, decoded and cut to the size the worker keeps. `run`
+/// calls this on the worker's thread and never on the loop's, so a large
+/// cover never holds a frame up. A test calls it to answer as the worker
+/// does.
+pub fn cover(path: &Path) -> Event {
+	let decoded = model::picture(path).and_then(|bytes| art::decode(&bytes).ok());
+	let kept = decoded.map(|pixels| Arc::new(pixels.shrink(COVER)));
+	Event::Cover(path.into(), kept)
 }
 
 /// Starts the player with `queue`, stopped on its first track, and runs the
@@ -242,7 +281,8 @@ pub fn run(settings: Settings, queue: Vec<PathBuf>, library: Option<Vec<PathBuf>
 	// track on a channel of its own and then sends its path on the first
 	// one, which wakes the worker. The worker looks here after each file it
 	// reads, so the full read never waits behind a long list, and it reads
-	// only the last track named.
+	// only the last track named. That track's cover is decoded here too, after
+	// its full tags, so the tag screen never waits behind a decode.
 	let (current, full) = mpsc::channel();
 	app.sheet(current);
 	let tags = tx.clone();
@@ -252,7 +292,8 @@ pub fn run(settings: Settings, queue: Vec<PathBuf>, library: Option<Vec<PathBuf>
 				break;
 			}
 			if let Some(path) = full.try_iter().last()
-				&& tags.send(Event::Sheet(Tags::read(&path).into())).is_err()
+				&& (tags.send(Event::Sheet(Tags::read(&path).into())).is_err()
+					|| tags.send(cover(&path)).is_err())
 			{
 				break;
 			}
@@ -444,6 +485,14 @@ impl App {
 				}
 				return;
 			}
+			// A cover for a track that is no longer current is dropped too.
+			Event::Cover(path, pixels) => {
+				let shared = &mut self.shared;
+				if shared.track.as_ref().is_some_and(|t| t.path == path) {
+					shared.cover = pixels.map_or(Cover::Missing, Cover::Found);
+				}
+				return;
+			}
 			Event::Quit => return self.apply(Action::Quit, now),
 			Event::Resize | Event::Hangup => return,
 		};
@@ -474,8 +523,14 @@ impl App {
 			// full tags too. It is asked for them first, because it looks for
 			// that path only once a path on its first channel wakes it. The
 			// full tags of the track before this one go, and those of the same
-			// track played again stay until the answer replaces them.
+			// track played again stay until the answer replaces them. The
+			// cover goes and stays by the same rule. The worker decodes it
+			// when it reads the full tags, so one request covers both.
 			player::Event::Track(at) => {
+				let path = shared.queue.get(at);
+				if shared.track.as_ref().map(|track| &track.path) != path {
+					shared.cover = Cover::Waiting;
+				}
 				shared.at = at;
 				shared.track = shared.queue.get(at).map(|path| {
 					let cached = shared.tags.get(path).cloned();
