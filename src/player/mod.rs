@@ -74,7 +74,9 @@ const QUIET: Duration = Duration::from_secs(1);
 /// can carry it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-	/// Replaces the queue. Its first track is loaded and nothing plays.
+	/// Replaces the queue. Its first track is loaded and nothing plays. The
+	/// sample events of a track it cuts off go on as they do after a pause,
+	/// so a `Jump` or a `Play` right behind it keeps them coming.
 	Load(Vec<PathBuf>),
 	Play,
 	/// Holds the position. `Stop` goes back to the start of the track.
@@ -134,9 +136,10 @@ pub enum Event {
 	/// An output pulls in bursts, so the events hand a burst out in turn,
 	/// each a sixtieth of a second of it. One holds less, or no samples,
 	/// when the output has pulled no more, and one holds more when over a
-	/// fifteenth of a second would wait. A paused track gives silence, and a
-	/// stopped player sends none. The events stop one second after the last
-	/// sample that isn't zero, and come back with the next one.
+	/// fifteenth of a second would wait. A paused track gives silence, and so
+	/// does a track that a `Load` cut off. A player stopped any other way
+	/// sends none. The events stop one second after the last sample that
+	/// isn't zero, and come back with the next one.
 	Samples {
 		rate: u32,
 		channels: u16,
@@ -145,9 +148,13 @@ pub enum Event {
 	/// The sound is over, so what draws the samples can go idle. It comes
 	/// right after a stop and after the end of the queue, with no sample
 	/// event behind it, and after a pause once its second of silence has
-	/// gone out. A pause with no silence left to send gets it at once. It
-	/// comes only after `Command::Listen(true)`, and never while a track
-	/// plays, however long that track is silent.
+	/// gone out. A pause with no silence left to send gets it at once. A
+	/// `Load` that cuts a track off ends the sound as a pause does, with a
+	/// second of silence that starts at the `Load`. A track that starts in
+	/// that second keeps the events coming, so a `Load` with a `Jump` or a
+	/// `Play` right behind it sends none. It comes only after
+	/// `Command::Listen(true)`, and never while a track plays, however long
+	/// that track is silent.
 	Quiet,
 }
 
@@ -640,7 +647,8 @@ struct Audio<F> {
 	copy: Arc<AtomicBool>,
 	/// The tap of the current play. There is none until a track has played.
 	tap: Option<Arc<Tap>>,
-	/// When a sample that isn't zero last came out of the tap.
+	/// When a sample that isn't zero last came out of the tap, or when a
+	/// `Load` cut off a track whose sample events were still due.
 	sound: Option<Instant>,
 	/// The part of a frame that the last sample event left over, in `FPS`ths
 	/// of a frame. Not every rate is a whole number of frames to an event.
@@ -707,7 +715,7 @@ impl<F: Fn(Event)> Audio<F> {
 	/// never once it doesn't. `last` is the deadline before this one. A
 	/// playing track always has one, so the events of a UI that still
 	/// listens end only with a stop, the end of the queue, or the silence
-	/// after a pause, and `Event::Quiet` marks that end.
+	/// after a pause or a `Load`, and `Event::Quiet` marks that end.
 	fn pace(&self, last: Option<Instant>, due: Instant, now: Instant) -> Option<Instant> {
 		let next = self.framed(now).then_some(due);
 		if last.is_some() && next.is_none() && self.listening {
@@ -729,7 +737,8 @@ impl<F: Fn(Event)> Audio<F> {
 	/// Whether sample events are due: the UI listens, and a track plays or
 	/// the last sound is under `QUIET` old. Past that a paused player has no
 	/// deadline again. A stop forgets the last sound, so a stopped player
-	/// has none at once.
+	/// has none at once. A `Load` counts as a sound, so the player it stops
+	/// keeps its deadline for `QUIET` more.
 	fn framed(&self, now: Instant) -> bool {
 		let live = || self.sound.is_some_and(|at| now.duration_since(at) < QUIET);
 		self.listening && self.tap.is_some() && (self.state == State::Playing || live())
@@ -739,9 +748,10 @@ impl<F: Fn(Event)> Audio<F> {
 	/// pulls in bursts, a sound device about three frames' time at once, so
 	/// sending all the tap holds would leave most events empty and the
 	/// picture standing still between bursts. A paused track gives one
-	/// frame's time of silence once the tap is empty. Nothing goes out when
-	/// the last sound is `QUIET` old, though a playing track's samples are
-	/// still taken, so its next sound is seen.
+	/// frame's time of silence once the tap is empty, and so does a track
+	/// that a `Load` cut off. Nothing goes out when the last sound is `QUIET`
+	/// old, though a playing track's samples are still taken, so its next
+	/// sound is seen.
 	fn frame(&mut self, now: Instant) {
 		let Some(tap) = &self.tap else {
 			return;
@@ -852,7 +862,16 @@ impl<F: Fn(Event)> Audio<F> {
 	fn obey(&mut self, command: Command) {
 		match command {
 			Command::Load(queue) => {
+				// The UI sends a pick as a `Load` and then a `Jump`, and the
+				// player can't see the `Jump` from here. So a `Load` doesn't
+				// end the sample events as a stop does. It counts as the last
+				// sound, and the events go on for the second a pause gets. A
+				// track that starts in that second keeps them coming, with no
+				// `Quiet` between.
+				let now = Instant::now();
+				let due = self.framed(now);
 				self.halt();
+				self.sound = due.then_some(now);
 				self.queue = queue;
 				self.at = 0;
 				if !self.queue.is_empty() {
@@ -909,14 +928,15 @@ impl<F: Fn(Event)> Audio<F> {
 
 	/// Ends playback and goes back to the start of the current track. The
 	/// last sound is forgotten, so no silence follows a stop as it follows a
-	/// pause.
+	/// pause. That holds for a player a `Load` has stopped already, so a
+	/// stop ends its silence too.
 	fn halt(&mut self) {
 		if self.state != State::Stopped {
 			self.rodio.stop();
 			self.set(State::Stopped);
 			self.emit(Event::Position(Duration::ZERO));
-			self.sound = None;
 		}
+		self.sound = None;
 	}
 
 	/// Plays the current track from its start. A file that won't decode is

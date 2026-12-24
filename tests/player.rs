@@ -1110,6 +1110,100 @@ fn listen_end_playing() {
 }
 
 #[test]
+fn listen_end_load() {
+	// The second track is 200 ms of sound and then silence.
+	let dir = common::tmp("listen_end_load");
+	let queue = vec![
+		sine(dir.join("a.wav"), 6_000),
+		sine(dir.join("b.wav"), 4_000),
+	];
+	hush(&queue[1], 200, 4_000);
+	let (player, events) = silent();
+	let send = |command| player.send(command).unwrap();
+	let sound = |e: &Event| samples(e).is_some_and(|held| held.iter().any(|s| *s != 0.0));
+	// The next event around a pick. None says the sound is over.
+	let playing = || {
+		let event = next(&events);
+		assert_ne!(event, Event::Quiet, "the sound is over on a pick");
+		event
+	};
+	send(Command::Load(queue.clone()));
+	send(Command::Listen(true));
+	send(Command::Play);
+	while !sound(&playing()) {}
+
+	// The UI sends a pick as a `Load` and then a `Jump`. The `Load` stops the
+	// track that plays and the `Jump` starts the picked one, and the sound is
+	// not over between them.
+	send(Command::Load(queue.clone()));
+	send(Command::Jump(1));
+	while playing() != Event::Track(1) {}
+	while !sound(&playing()) {}
+
+	// The picked track goes silent, and its sample events stop a second
+	// later. A pick there has no sound behind it, and it still isn't the end
+	// of the sound.
+	let mut last = Instant::now();
+	while last.elapsed() < QUIET {
+		if samples(&playing()).is_some() {
+			last = Instant::now();
+		}
+	}
+	send(Command::Load(queue.clone()));
+	send(Command::Jump(0));
+	while playing() != Event::State(State::Playing) {}
+	while !sound(&playing()) {}
+
+	// A `Load` with nothing behind it gives silence, as a pause does. A stop
+	// in that silence ends it at once and says once that the sound is over.
+	send(Command::Load(queue.clone()));
+	while playing() != Event::State(State::Stopped) {}
+	while samples(&playing()).is_none() {}
+	let stopped = Instant::now();
+	send(Command::Stop);
+	wait(&events, |e| (*e == Event::Quiet).then_some(()));
+	assert!(stopped.elapsed() < Duration::from_millis(500));
+	let end = Instant::now() + QUIET;
+	while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+		assert!(
+			samples(&event).is_none_or(<[f32]>::is_empty),
+			"samples after a stop"
+		);
+		assert_ne!(event, Event::Quiet, "the sound is over twice");
+	}
+
+	// Left alone, the silence lasts the second a pause's does, and then one
+	// event says the sound is over. Nothing comes after it. The test allows
+	// half a second each side of the second.
+	send(Command::Play);
+	while !sound(&playing()) {}
+	let loaded = Instant::now();
+	send(Command::Load(queue));
+	let end = loaded + Duration::from_millis(1_500) + QUIET;
+	let (mut tail, mut over) = (0, vec![]);
+	while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+		if samples(&event).is_some() {
+			assert!(over.is_empty(), "samples after the sound is over");
+			tail += 1;
+		} else if event == Event::Quiet {
+			over.push(loaded.elapsed());
+		} else {
+			assert!(over.is_empty(), "{event:?} after the sound is over");
+		}
+	}
+	// A second at 60 events a second.
+	assert!((30..=90).contains(&tail), "{tail} events of silence");
+	let [at] = over[..] else {
+		panic!("the sound is over {} times", over.len());
+	};
+	assert!(
+		at > Duration::from_millis(500),
+		"the sound is over at {at:?}"
+	);
+	assert!(at < Duration::from_millis(1_500), "over at {at:?}");
+}
+
+#[test]
 fn tap_full() {
 	// A track whose samples say where they come from: the left sample of
 	// frame `n` is `n / 8` at 16-bit scale. `sine` writes a header of 44
