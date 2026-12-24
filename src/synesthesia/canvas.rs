@@ -6,6 +6,8 @@
 //    \  __// |    /  \      /_       :       ___:
 //     \//     \\_/    \____// \\_____X0____//
 
+use std::collections::HashMap;
+
 use crate::art::{self, Depth, Rgb, Style};
 
 // The Unicode Standard, Braille Patterns. The bit of each dot, by the dot's
@@ -137,9 +139,14 @@ impl Canvas {
 
 	/// The sheet as cells in `style`, with every color in `depth`.
 	pub fn encode(&self, style: Style, depth: Depth) -> Grid {
-		let color = |color: Rgb| match depth {
+		// `art::xterm` searches all of the palette for one color. A frame
+		// holds few colors and many cells, so each color is searched once.
+		let mut entries = HashMap::new();
+		let mut color = |color: Rgb| match depth {
 			Depth::Truecolor => Color::Rgb(color),
-			Depth::Indexed => Color::Indexed(art::xterm(color)),
+			Depth::Indexed => {
+				Color::Indexed(*entries.entry(color).or_insert_with(|| art::xterm(color)))
+			}
 		};
 		let across = self.cols * self.sx;
 		let mut cells = Vec::with_capacity(self.cols * self.rows);
@@ -192,7 +199,7 @@ impl Canvas {
 				cells.push(Cell {
 					glyph,
 					fg: Some(color(fg)),
-					bg: bg.map(color),
+					bg: bg.map(&mut color),
 					bold: self.bold[cy * self.cols + cx],
 					reversed,
 				});

@@ -320,6 +320,46 @@ fn draws_every_mode_in_every_style_at_any_size() {
 	}
 }
 
+// A timing check means nothing in a debug build, so the plain suite leaves
+// this out. `cargo test --release --test synesthesia -- --ignored cost_256`
+// runs it.
+#[test]
+#[ignore = "times a frame, which only a release build can answer"]
+fn cost_256() {
+	// LED in braille colors every cell of the pane, so it looks up the most
+	// colors of any mode. The pane is a large terminal's, 400 by 110.
+	let sound = heard();
+	let truecolor = look(Mode::Led, Style::Braille, &COOL);
+	let indexed = Look {
+		depth: Depth::Indexed,
+		..truecolor
+	};
+	let (cols, rows) = (400, 110);
+
+	// Every color is the entry `art::xterm` picks for the color the same
+	// cell has in truecolor.
+	let entry = |color: Option<Color>| match color {
+		Some(Color::Rgb(color)) => Some(Color::Indexed(vibez::art::xterm(color))),
+		other => other,
+	};
+	let grid = synesthesia::draw(&sound, &indexed, cols, rows);
+	let full = synesthesia::draw(&sound, &truecolor, cols, rows);
+	assert!(full.cells.iter().all(|cell| cell.fg.is_some()));
+	for (at, (cell, full)) in grid.cells.iter().zip(&full.cells).enumerate() {
+		assert_eq!(paint(cell), (entry(full.fg), entry(full.bg)), "cell {at}");
+	}
+
+	// At 60 frames a second a frame has 16.67 ms. The mean of 20 frames
+	// fits in it.
+	let start = std::time::Instant::now();
+	for _ in 0..20 {
+		std::hint::black_box(synesthesia::draw(&sound, &indexed, cols, rows));
+	}
+	let mean = start.elapsed() / 20;
+	let budget = std::time::Duration::from_micros(16_670);
+	assert!(mean < budget, "a frame takes {mean:?}");
+}
+
 #[test]
 fn glow_lights_the_crests_and_widens_the_ring() {
 	// The same bars under two bass levels: a kick's, far over the beat's
