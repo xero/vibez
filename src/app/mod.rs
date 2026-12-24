@@ -572,8 +572,10 @@ impl App {
 	/// act once. A press of the key that was pressed last is dropped while
 	/// `merged` holds for it, whatever tags and sample events came between
 	/// the two. A release of that key ends the merge, so the press after it
-	/// acts. Once an event quits vibez, the turn takes no more. A test calls
-	/// this, because `run` takes the real terminal.
+	/// acts. Rewind, Forward, and a character typed into an open input keep
+	/// every press, and the keys that edit the input merge. Once an event
+	/// quits vibez, the turn takes no more. A test calls this, because `run`
+	/// takes the real terminal.
 	pub fn turn(&mut self, event: Event, events: &Receiver<Event>) -> Result<()> {
 		let (mut event, mut held, quit) = (Some(event), None, self.quit);
 		while let Some(next) = event {
@@ -609,20 +611,27 @@ impl App {
 	// key is looked up as it would be now, by the rule of `Shell::lookup`,
 	// and the leader is left as it is. A key bound to an action merges.
 	// Rewind and Forward are the two that don't, because holding one moves
-	// the playhead and every press counts. A key with no row doesn't either.
-	// It can be text for an open input, where two presses of one key are two
-	// characters.
+	// the playhead and every press counts. A key with no row doesn't either,
+	// with one exception. In normal mode it reaches the focused screen, and
+	// while that screen takes typed text, a key that types a character is
+	// text, where two presses of one key are two characters. A key that
+	// types none there edits the text or ends it, as Backspace and Enter do,
+	// and it merges.
 	fn merged(&self, key: KeyEvent) -> bool {
 		let (shell, keymap) = (&self.shell, &self.keymap);
-		let table = shell.table();
+		let (table, view) = (shell.table(), shell.panes.focused());
+		let normal = table == Lookup::Mode(Mode::Normal);
 		let action = keymap.get(table, key).or_else(|| {
-			let view = shell.panes.focused()?;
-			(table == Lookup::Mode(Mode::Normal) && !view.typing())
+			let view = view?;
+			(normal && !view.typing())
 				.then(|| keymap.get(Lookup::Screen(view.screen), key))
 				.flatten()
 		});
 		let scrub = |key| matches!(key, Playback::Rewind | Playback::Forward);
-		action.is_some_and(|action| !matches!(action, Action::Playback(key) if scrub(key)))
+		match action {
+			Some(action) => !matches!(action, Action::Playback(key) if scrub(key)),
+			None => normal && view.is_some_and(|view| view.typing() && !view.types(key)),
+		}
 	}
 
 	pub fn update(&mut self, event: Event, now: Instant) {

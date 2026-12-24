@@ -5819,6 +5819,18 @@ fn held_text() {
 	let left = turn(&mut ui, vec![pressed(KeyCode::Char('a')); 5]);
 	assert_eq!(ui.rows()[1], format!("│{:29}│", "find: aaaaa  0 of 12"));
 	assert_eq!(left, 0);
+
+	ui.code(KeyCode::Esc);
+	ui.key('/');
+	for c in "abcde".chars() {
+		ui.key(c);
+	}
+	assert_eq!(ui.rows()[1], format!("│{:29}│", "find: abcde  0 of 12"));
+	// Backspace types no character, so a held one is one step, as any other
+	// held key is. Had each press acted, the find would be empty.
+	let left = turn(&mut ui, vec![pressed(KeyCode::Backspace); 5]);
+	assert_eq!(ui.rows()[1], format!("│{:29}│", "find: abcd  0 of 12"));
+	assert_eq!(left, 0);
 }
 
 #[test]

@@ -140,6 +140,12 @@ impl View {
 		}
 	}
 
+	/// Whether `key` types a character into the text this pane's screen is
+	/// taking.
+	pub fn types(&self, key: KeyEvent) -> bool {
+		self.typing() && input::typed(key).is_some()
+	}
+
 	/// Tells this pane's tag screen that the save it asked for landed.
 	pub fn saved(&mut self) {
 		metadata::saved(&mut self.metadata);
