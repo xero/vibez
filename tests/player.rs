@@ -71,6 +71,58 @@ fn wav(file: PathBuf, ms: u32) -> PathBuf {
 	file
 }
 
+/// Writes `ms` of a 440 Hz sine as a WAV file: 16-bit PCM, stereo, 44100 Hz.
+/// The right channel is the left one turned over, so the two samples of a
+/// frame show which is which.
+fn sine(file: PathBuf, ms: u32) -> PathBuf {
+	const RATE: u32 = 44_100;
+	let data: Vec<u8> = (0..RATE / 1000 * ms)
+		.flat_map(|i| {
+			let turn = f64::from(i) * 440.0 / f64::from(RATE);
+			let left = ((turn * std::f64::consts::TAU).sin() * 8192.0) as i16;
+			[left, -left]
+		})
+		.flat_map(i16::to_le_bytes)
+		.collect();
+	let size = data.len() as u32;
+	let bytes = [
+		b"RIFF",
+		&(36 + size).to_le_bytes()[..],
+		b"WAVEfmt ",
+		// The format chunk's size, then PCM, and two channels.
+		&16u32.to_le_bytes(),
+		&1u16.to_le_bytes(),
+		&2u16.to_le_bytes(),
+		&RATE.to_le_bytes(),
+		// Bytes a second, bytes a frame, and bits a sample.
+		&(RATE * 4).to_le_bytes(),
+		&4u16.to_le_bytes(),
+		&16u16.to_le_bytes(),
+		b"data",
+		&size.to_le_bytes(),
+		&data,
+	]
+	.concat();
+	fs::write(&file, bytes).unwrap();
+	file
+}
+
+/// The samples of a sample event.
+fn samples(event: &Event) -> Option<&[f32]> {
+	match event {
+		Event::Samples { samples, .. } => Some(samples),
+		_ => None,
+	}
+}
+
+/// No sample event arrives for `QUIET`.
+fn deaf(events: &Receiver<Event>) {
+	let end = Instant::now() + QUIET;
+	while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+		assert!(samples(&event).is_none(), "samples nobody listens to");
+	}
+}
+
 /// The next event, whatever it is.
 fn next(events: &Receiver<Event>) -> Event {
 	events
@@ -744,4 +796,98 @@ fn play_not_file() {
 	assert_eq!(next(&events), Event::State(State::Playing));
 	assert_eq!(next(&events), Event::Position(Duration::ZERO));
 	assert!(matches!(next(&events), Event::Error(e) if e.starts_with("pipe.mp3")));
+}
+
+#[test]
+fn listen() {
+	let dir = common::tmp("listen");
+	let (player, events) = silent();
+	let send = |command| player.send(command).unwrap();
+	send(Command::Load(vec![sine(dir.join("a.wav"), 4_000)]));
+	send(Command::Listen(true));
+	send(Command::Play);
+	let played = Instant::now();
+
+	// Every sample event carries the file's own rate and channels, in whole
+	// frames with the left sample first. The answer is how many frames it
+	// holds, and whether any of it is sound.
+	let heard = |event: &Event| match event {
+		Event::Samples {
+			rate,
+			channels,
+			samples,
+		} => {
+			assert_eq!((*rate, *channels), (44_100, 2));
+			let whole = samples
+				.chunks(2)
+				.all(|frame| matches!(frame, [left, right] if *left == -*right));
+			assert!(whole, "a frame is cut short or out of step");
+			Some((samples.len() / 2, samples.iter().any(|s| *s != 0.0)))
+		}
+		_ => None,
+	};
+
+	// The track's sound comes within half a second of the play.
+	wait(&events, |e| heard(e).filter(|(_, sound)| *sound));
+	assert!(played.elapsed() < Duration::from_millis(500));
+
+	// Two seconds at 60 events a second are 120 events, and they hold two
+	// seconds of the track between them.
+	let end = Instant::now() + Duration::from_secs(2);
+	let (mut count, mut frames) = (0, 0);
+	while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+		if let Some((held, _)) = heard(&event) {
+			count += 1;
+			frames += held;
+		}
+	}
+	assert!((100..=140).contains(&count), "{count} events");
+	assert!((79_380..=97_020).contains(&frames), "{frames} frames");
+}
+
+#[test]
+fn listen_quiet() {
+	let dir = common::tmp("listen_quiet");
+	let (player, events) = silent();
+	let send = |command| player.send(command).unwrap();
+	let sound =
+		|e: &Event| samples(e).and_then(|held| held.iter().any(|s| *s != 0.0).then_some(()));
+	send(Command::Load(vec![sine(dir.join("a.wav"), 4_000)]));
+
+	// A track that plays with nobody listening sends no samples.
+	send(Command::Play);
+	deaf(&events);
+	send(Command::Listen(true));
+	wait(&events, sound);
+
+	// A paused track gives silence for a second, so what draws the samples
+	// falls to rest, and then nothing. The test allows half a second each
+	// side of that.
+	let paused = Instant::now();
+	send(Command::Pause);
+	let end = paused + Duration::from_millis(1_500) + QUIET;
+	let mut last = None;
+	while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+		if let Some(samples) = samples(&event) {
+			last = Some((paused.elapsed(), samples.iter().all(|s| *s == 0.0)));
+		}
+	}
+	let (at, still) = last.expect("no samples after the pause");
+	assert!(still, "the last samples of a paused track are sound");
+	assert!(
+		at > Duration::from_millis(500),
+		"the samples stop at {at:?}"
+	);
+	assert!(at < Duration::from_millis(1_500), "samples at {at:?}");
+
+	// The samples come back with the sound.
+	send(Command::Play);
+	wait(&events, sound);
+
+	// Once the player has heard that nobody listens, it sends no more. The
+	// volume event shows that it has.
+	send(Command::Listen(false));
+	send(Command::VolumeDown);
+	wait(&events, |e| matches!(e, Event::Volume(_)).then_some(()));
+	deaf(&events);
 }

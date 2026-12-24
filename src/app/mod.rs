@@ -655,6 +655,8 @@ impl App {
 			player::Event::Position(at) => shared.position = at,
 			player::Event::Volume(volume) => shared.volume = volume,
 			player::Event::NoDevice => shared.silent = true,
+			// Nothing draws the samples yet.
+			player::Event::Samples { .. } => {}
 			player::Event::Error(error) => {
 				self.shell.flash(&error, self.settings.alert.error_ms, now);
 			}

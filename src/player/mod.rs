@@ -48,6 +48,17 @@ const STALL: Duration = Duration::from_secs(5);
 /// out once.
 const REPEAT: Duration = Duration::from_secs(5);
 
+/// How many sample events go out a second while the UI listens. It is the
+/// rate the visualizer draws at.
+const FPS: u32 = 60;
+
+/// The time between two sample events.
+const FRAME: Duration = Duration::from_nanos(1_000_000_000 / FPS as u64);
+
+/// How long the sample events go on after the last sample that isn't zero,
+/// so what draws them can fall to rest.
+const QUIET: Duration = Duration::from_secs(1);
+
 /// What the UI asks of the player. It is plain data, so a later transport
 /// can carry it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +81,9 @@ pub enum Command {
 	Jump(usize),
 	VolumeUp,
 	VolumeDown,
+	/// Turns the sample events on or off. The UI asks for them only while
+	/// something draws them, so a player nobody listens to copies nothing.
+	Listen(bool),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,6 +116,18 @@ pub enum Event {
 	/// comes at most once, at the start or when the device goes, before the
 	/// error that says why.
 	NoDevice,
+	/// What the output pulled of the playing track since the last of these.
+	/// The samples are whole frames, each frame one sample for each of the
+	/// `channels` in order, at the track's own `rate` and after the volume.
+	/// They come 60 times a second after `Command::Listen(true)`, and one
+	/// holds no samples when the output pulled none in that time. A track
+	/// that isn't playing gives silence. The events stop one second after
+	/// the last sample that isn't zero, and come back with the next one.
+	Samples {
+		rate: u32,
+		channels: u16,
+		samples: Vec<f32>,
+	},
 }
 
 /// Where the sound goes.
@@ -256,6 +282,10 @@ pub fn spawn(output: Output, notify: impl Fn(Event) + Send + 'static) -> Sender<
 			inside: Arc::default(),
 			outs: vec![],
 			told: vec![],
+			listening: false,
+			copy: Arc::default(),
+			tap: None,
+			sound: None,
 		};
 		audio.turn(audio.volume);
 		if let Some(error) = error {
@@ -334,6 +364,68 @@ fn drain(mut out: Pulled, rig: Option<Weak<Rig>>) {
 	}
 }
 
+// The samples the output has pulled of one play that the audio thread has not
+// sent yet. They are whole frames, at the rate and the channel count the
+// track had when the play began. Each play has its own, so the samples of two
+// tracks never mix.
+struct Tap {
+	rate: u32,
+	channels: u16,
+	/// How many samples it holds at most, a quarter second of them. A sound
+	/// device pulls about a twentieth of a second at a time, and the audio
+	/// thread takes them 60 times a second.
+	room: usize,
+	samples: Mutex<Vec<Sample>>,
+}
+
+impl Tap {
+	fn new(rate: SampleRate, channels: ChannelCount) -> Self {
+		let (rate, channels) = (rate.get(), channels.get());
+		let room = (rate / 4) as usize * usize::from(channels);
+		Self {
+			rate,
+			channels,
+			room,
+			samples: Mutex::new(Vec::with_capacity(room)),
+		}
+	}
+
+	// The lock is never held across a pull, so a source that hangs can't
+	// make the audio thread wait here.
+	fn samples(&self) -> MutexGuard<'_, Vec<Sample>> {
+		self.samples.lock().unwrap_or_else(PoisonError::into_inner)
+	}
+
+	/// Empties it. The room stays, so the output's thread never allocates.
+	fn take(&self) -> Vec<Sample> {
+		let mut samples = self.samples();
+		let taken = samples.clone();
+		samples.clear();
+		taken
+	}
+
+	/// Copies the `n`th sample the output pulled, a whole frame at a time.
+	/// `frame` holds the frame so far. The track's first sample is pull 0,
+	/// so a frame starts where `n` is a multiple of the channels, and a copy
+	/// that starts partway through a frame waits for the next one. A full
+	/// tap takes no more. The audio thread is held up then, and the output
+	/// never waits for it.
+	fn keep(&self, frame: &mut Vec<Sample>, n: usize, sample: Sample) {
+		let channels = usize::from(self.channels);
+		if frame.is_empty() && !n.is_multiple_of(channels) {
+			return;
+		}
+		frame.push(sample);
+		if frame.len() == channels {
+			let mut samples = self.samples();
+			if samples.len() + channels <= self.room {
+				samples.extend_from_slice(frame);
+			}
+			frame.clear();
+		}
+	}
+}
+
 // The queue of one rodio player, as the output pulls it. It counts the pulls,
 // so the player can tell an output that asks for no audio from a source that
 // is slow to give it. The audio thread shares the queue, so it can free one
@@ -345,6 +437,11 @@ struct Pulled {
 	/// The pulls that have not returned, of this rodio player and of every
 	/// other one on the output.
 	inside: Arc<AtomicUsize>,
+	/// Whether the pulls are copied into the tap.
+	copy: Arc<AtomicBool>,
+	tap: Arc<Tap>,
+	/// The samples of the frame the output is partway through.
+	frame: Vec<Sample>,
 }
 
 impl Pulled {
@@ -370,7 +467,15 @@ impl Iterator for Pulled {
 		self.inside.fetch_add(1, Ordering::Relaxed);
 		let _inside = Inside(&self.inside);
 		let sample = self.out().next();
-		self.pulls.fetch_add(1, Ordering::Relaxed);
+		let n = self.pulls.fetch_add(1, Ordering::Relaxed);
+		match sample {
+			Some(sample) if self.copy.load(Ordering::Relaxed) => {
+				self.tap.keep(&mut self.frame, n, sample);
+			}
+			// A frame cut short is dropped, so none holds samples from two
+			// times.
+			_ => self.frame.clear(),
+		}
 		sample
 	}
 
@@ -477,6 +582,14 @@ struct Audio<F> {
 	outs: Vec<Weak<Mutex<SourcesQueueOutput>>>,
 	/// The device errors sent in the last `REPEAT`, and when each went out.
 	told: Vec<(String, Instant)>,
+	/// Whether the UI asked for the sample events.
+	listening: bool,
+	/// Whether the output copies its pulls. Every play's `Pulled` reads it.
+	copy: Arc<AtomicBool>,
+	/// The tap of the current play. There is none until a track has played.
+	tap: Option<Arc<Tap>>,
+	/// When a sample that isn't zero last came out of the tap.
+	sound: Option<Instant>,
 }
 
 impl<F: Fn(Event)> Audio<F> {
@@ -493,13 +606,25 @@ impl<F: Fn(Event)> Audio<F> {
 		// position to report, so a paused or stopped player waits with no
 		// timeout and does no work.
 		let mut tick: Option<Instant> = None;
+		// When the next sample event is due. It has its own deadline, because
+		// `tick` counts a stall in steps of `TICK`. It runs on from the last
+		// one and not from the clock, so a late wake doesn't slow the rate.
+		let mut frame: Option<Instant> = None;
 		loop {
-			let msg = match tick {
+			self.gate();
+			let msg = match [tick, frame].into_iter().flatten().min() {
 				Some(due) => match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
 					Ok(msg) => msg,
 					Err(RecvTimeoutError::Timeout) => {
-						self.tick();
-						tick = (self.state == State::Playing).then(|| Instant::now() + TICK);
+						let now = Instant::now();
+						if tick.is_some_and(|due| due <= now) {
+							self.tick();
+							tick = (self.state == State::Playing).then(|| Instant::now() + TICK);
+						}
+						if let Some(due) = frame.filter(|due| *due <= now) {
+							self.frame(now);
+							frame = self.framed(now).then(|| (due + FRAME).max(now));
+						}
 						continue;
 					}
 					Err(RecvTimeoutError::Disconnected) => return,
@@ -518,6 +643,50 @@ impl<F: Fn(Event)> Audio<F> {
 			}
 			tick = (self.state == State::Playing)
 				.then(|| tick.unwrap_or_else(|| Instant::now() + TICK));
+			let now = Instant::now();
+			frame = self.framed(now).then(|| frame.unwrap_or(now + FRAME));
+		}
+	}
+
+	/// Lets the output copy its pulls while the UI listens and a track plays,
+	/// and at no other time. A paused queue gives zeros. After a stop or a
+	/// track's own end it gives the audio crate's filler, which has a rate
+	/// and a channel count of its own. So `frame` makes the silence of a
+	/// track that isn't playing, and an idle player copies nothing.
+	fn gate(&self) {
+		let copy = self.listening && self.state == State::Playing;
+		self.copy.store(copy, Ordering::Relaxed);
+	}
+
+	/// Whether sample events are due: the UI listens, and a track plays or
+	/// the last sound is under `QUIET` old. Past that a paused or stopped
+	/// player has no deadline again.
+	fn framed(&self, now: Instant) -> bool {
+		let live = || self.sound.is_some_and(|at| now.duration_since(at) < QUIET);
+		self.listening && self.tap.is_some() && (self.state == State::Playing || live())
+	}
+
+	/// Sends what the output pulled since the last frame. A track that
+	/// isn't playing gives one frame's time of silence once the tap is empty.
+	/// Nothing goes out when the last sound is `QUIET` old, though a playing
+	/// track's samples are still taken, so its next sound is seen.
+	fn frame(&mut self, now: Instant) {
+		let Some(tap) = &self.tap else {
+			return;
+		};
+		let mut samples = tap.take();
+		if samples.is_empty() && self.state != State::Playing {
+			samples = vec![0.0; (tap.rate / FPS) as usize * usize::from(tap.channels)];
+		}
+		if samples.iter().any(|sample| *sample != 0.0) {
+			self.sound = Some(now);
+		}
+		if self.sound.is_some_and(|at| now.duration_since(at) < QUIET) {
+			self.emit(Event::Samples {
+				rate: tap.rate,
+				channels: tap.channels,
+				samples,
+			});
 		}
 	}
 
@@ -633,6 +802,17 @@ impl<F: Fn(Event)> Audio<F> {
 			Command::Jump(to) => self.jump(to),
 			Command::VolumeUp => self.turn(self.volume.saturating_add(VOLUME_STEP).min(100)),
 			Command::VolumeDown => self.turn(self.volume.saturating_sub(VOLUME_STEP)),
+			Command::Listen(on) => {
+				// What the tap kept when the UI last stopped listening is
+				// old by now.
+				if on
+					&& !self.listening
+					&& let Some(tap) = &self.tap
+				{
+					tap.samples().clear();
+				}
+				self.listening = on;
+			}
 		}
 	}
 
@@ -729,12 +909,20 @@ impl<F: Fn(Event)> Audio<F> {
 		if self.state == State::Paused {
 			rodio.pause();
 		}
+		let tap = Arc::new(Tap::new(source.sample_rate(), source.channels()));
 		let out = Pulled {
 			out,
 			pulls: Arc::default(),
 			inside: self.inside.clone(),
+			copy: self.copy.clone(),
+			frame: Vec::with_capacity(tap.channels.into()),
+			tap: tap.clone(),
 		};
 		(self.base, self.pulls, self.heard) = (at, out.pulls.clone(), None);
+		// The gate is set before anything pulls the new rodio player, so a
+		// track's first samples are copied too.
+		self.tap = Some(tap);
+		self.gate();
 		self.started += 1;
 		let (tx, n) = (self.tx.clone(), self.started);
 		let rig = self.rig.as_ref().map(Arc::downgrade);
