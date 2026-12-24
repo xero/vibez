@@ -76,6 +76,10 @@ pub enum Action {
 	Resize(Dir),
 	NextScreen,
 	PrevScreen,
+	/// Step the focused pane's album art to the next style, or to the one
+	/// before.
+	NextStyle,
+	PrevStyle,
 	Playback(Playback),
 	/// A browser key, for the focused pane's playlist browser.
 	Browse(Browse),
@@ -208,8 +212,8 @@ pub enum Cover {
 	Waiting,
 	/// The track's tags hold no picture, or one that won't decode.
 	Missing,
-	/// The picture, no larger than the worker keeps one. Each answer comes in
-	/// an `Arc` of its own, so a pane can tell a new picture by its pointer.
+	/// The picture, no larger than the worker keeps one. It is shared, so a
+	/// pane holds the picture it drew with no copy of it.
 	Found(Arc<Pixels>),
 }
 
@@ -706,6 +710,16 @@ impl App {
 			Action::NextScreen | Action::PrevScreen => {
 				if let Some(view) = panes.focused_mut() {
 					view.screen = view.screen.step(action == Action::NextScreen);
+				}
+			}
+			// The alert names the style the pane lands on, for as long as it
+			// names a mode.
+			Action::NextStyle | Action::PrevStyle => {
+				let forward = action == Action::NextStyle;
+				let view = panes.focused_mut();
+				if let Some(style) = view.map(|view| view.restyle(&self.settings, forward)) {
+					let ms = self.settings.alert.duration_ms;
+					self.shell.flash(style.name(), ms, now);
 				}
 			}
 			Action::Playback(key) => self.send(match key {

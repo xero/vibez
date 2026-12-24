@@ -150,6 +150,16 @@ impl Default for Keymap {
 			let table = Lookup::Screen(Screen::Metadata);
 			map.insert((table, key, plain), Action::Tag(action));
 		}
+
+		// The album art screen's own keys. `M` gets a second row with shift,
+		// as the browser's capital letters do.
+		for (key, mods, action) in [
+			(Char('m'), plain, Action::NextStyle),
+			(Char('M'), plain, Action::PrevStyle),
+			(Char('M'), shift, Action::PrevStyle),
+		] {
+			map.insert((Lookup::Screen(Screen::AlbumArt), key, mods), action);
+		}
 		Self(map)
 	}
 }

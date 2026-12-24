@@ -4692,3 +4692,395 @@ fn art_flow() {
 		assert_eq!(ui.app.shared.cover, Cover::Missing);
 	}
 }
+
+/// A pane on the album art screen, a current track, and `cover` as the
+/// worker's answer for it.
+fn covered(width: u16, height: u16, settings: Settings, cover: Pixels) -> Ui {
+	let mut ui = Ui::new(width, height, settings);
+	ui.leader('p');
+	ui.app.shared.track = Some(Track {
+		path: "a.mp3".into(),
+		title: "jane doe".into(),
+		..Track::default()
+	});
+	ui.app.shared.cover = Cover::Found(Arc::new(cover));
+	ui.draw();
+	ui
+}
+
+/// A cover of `width` by `height` pixels, each one the color `of` gives its
+/// column and row.
+fn picture(width: usize, height: usize, of: impl Fn(usize, usize) -> Rgb) -> Pixels {
+	let data = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+	Pixels::new(width, height, data.map(|(x, y)| of(x, y)).collect()).unwrap()
+}
+
+fn rgb([r, g, b]: Rgb) -> Color {
+	Color::Rgb(r, g, b)
+}
+
+/// One cell's glyph, foreground, and background.
+type Drawn = (String, Color, Color);
+
+fn drawn(ui: &Ui, x: u16, y: u16) -> Drawn {
+	let cell = &ui.term.backend().buffer()[(x, y)];
+	(cell.symbol().into(), cell.fg, cell.bg)
+}
+
+/// The cells of `area` that hold a glyph or a color, row by row.
+fn inked(ui: &Ui, area: Rect) -> Vec<(u16, u16, Drawn)> {
+	let blank = (" ".to_string(), Color::Reset, Color::Reset);
+	area.positions()
+		.map(|p| (p.x, p.y, drawn(ui, p.x, p.y)))
+		.filter(|(_, _, cell)| *cell != blank)
+		.collect()
+}
+
+/// The rectangle that holds every cell of `area` with a glyph or a color.
+fn extent(ui: &Ui, area: Rect) -> Rect {
+	let cells = inked(ui, area);
+	let (xs, ys) = (cells.iter().map(|c| c.0), cells.iter().map(|c| c.1));
+	let (left, top) = (xs.clone().min().unwrap(), ys.clone().min().unwrap());
+	let (right, bottom) = (xs.max().unwrap(), ys.max().unwrap());
+	Rect::new(left, top, right - left + 1, bottom - top + 1)
+}
+
+/// A cover of 72 pixels by 72 in white and black stripes. Each stripe is 12
+/// rows, the top 3 white and the other 9 black. In a pane with 6 rows the
+/// cover is 12 cells by 6, so a cell is one stripe in every style: its 2, 3,
+/// or 4 samples down are 6, 4, or 3 rows each.
+fn stripes() -> Pixels {
+	picture(72, 72, |_, y| [if y % 12 < 3 { 255 } else { 0 }; 3])
+}
+
+/// The name of each style and the cell it makes of one stripe, in the order
+/// the styles cycle. A sample is the mean of the rows it covers, rounded half
+/// up.
+fn striped() -> [(&'static str, Drawn); 6] {
+	let (white, black) = (rgb([255; 3]), rgb([0; 3]));
+	let cell = |glyph: char, fg, bg| (glyph.to_string(), fg, bg);
+	[
+		// The upper sample is 3 white rows and 3 black, a gray of 128, and
+		// the lower one is black. The lower half block has the lower sample
+		// as its foreground.
+		("half", cell('▄', black, rgb([128; 3]))),
+		// The same two grays. The upper two quarters are the foreground,
+		// and their block is the upper half.
+		("quadrant", cell('▀', rgb([128; 3]), black)),
+		// The upper two sixths are 3 white rows and 1 black, a gray of 191.
+		// They are sixths 1 and 2. The sextants start at U+1FB00 with sixth
+		// 1, then sixth 2, and then the two together.
+		("sextant", cell('\u{1FB02}', rgb([191; 3]), black)),
+		// The upper two eighths are white. Their octant is one of those that
+		// is a character from another block, the upper one quarter block.
+		("octant", cell('\u{1FB82}', white, black)),
+		// The upper two dots are lit, which are dots 1 and 4 of the braille
+		// pattern. A dot has no background.
+		("braille", cell('\u{2809}', white, Color::Reset)),
+		// The one sample is 3 white rows and 9 black, a gray of 64. Turned
+		// over it is 191, and 191 * 64 / 256 is place 47 on the ramp of 64
+		// glyphs, counted from 0.
+		("ascii", cell('|', rgb([64; 3]), Color::Reset)),
+	]
+}
+
+#[test]
+fn art_screen() {
+	// The pane has 20 columns by 6 rows inside its border. On cells half as
+	// wide as tall, a cover of 4 pixels by 4 is 12 cells by 6 there, and it
+	// sits in the middle with 4 blank columns on each side.
+	let color = |x: usize, y: usize| [50 * x as u8 + 5, 50 * y as u8 + 5, 100];
+	let ui = covered(22, 8, quiet(), picture(4, 4, color));
+	let inner = Rect::new(1, 1, 20, 6);
+	assert_eq!(extent(&ui, inner), Rect::new(5, 1, 12, 6));
+	// The default style is the half block, with two samples to a cell, one
+	// over the other. The 12 samples across and down each read one pixel,
+	// three samples to a pixel. So a cell's column is the pixel's column
+	// times three, and its two samples are rows `2r` and `2r + 1` of twelve.
+	// Two equal samples draw a blank cell in their color. Two that differ
+	// draw the lower half block, the lower one as its foreground.
+	for row in 0..6 {
+		for col in 0..12 {
+			let (upper, lower) = (
+				color(col / 3, 2 * row / 3),
+				color(col / 3, (2 * row + 1) / 3),
+			);
+			let cell = if upper == lower {
+				(" ".to_string(), Color::Reset, rgb(upper))
+			} else {
+				("▄".to_string(), rgb(lower), rgb(upper))
+			};
+			let (x, y) = (5 + col as u16, 1 + row as u16);
+			assert_eq!(drawn(&ui, x, y), cell, "column {col}, row {row}");
+		}
+	}
+	// Three of those cells, written out.
+	let blank = |r, g, b| (" ".to_string(), Color::Reset, Color::Rgb(r, g, b));
+	assert_eq!(drawn(&ui, 5, 1), blank(5, 5, 100));
+	assert_eq!(drawn(&ui, 16, 6), blank(155, 155, 100));
+	assert_eq!(
+		drawn(&ui, 8, 2),
+		(
+			"▄".to_string(),
+			Color::Rgb(55, 55, 100),
+			Color::Rgb(55, 5, 100)
+		)
+	);
+
+	// A wide cover is held by the columns. Five pixels by one is 20 cells by
+	// 2, and it sits in the middle with 2 blank rows over it and 2 under.
+	let ui = covered(22, 8, quiet(), picture(5, 1, |_, _| [9, 80, 200]));
+	assert_eq!(extent(&ui, inner), Rect::new(1, 3, 20, 2));
+	assert_eq!(drawn(&ui, 1, 3), blank(9, 80, 200));
+
+	// A pane starts in the style `[art] style` names.
+	let [_, _, (_, sextant), ..] = striped();
+	let settings = Settings {
+		art: config::Art {
+			style: art::Style::Sextant,
+			..config::Art::default()
+		},
+		..quiet()
+	};
+	let ui = covered(22, 8, settings, stripes());
+	let cells = inked(&ui, inner);
+	assert_eq!(extent(&ui, inner), Rect::new(5, 1, 12, 6));
+	assert_eq!(cells.len(), 72);
+	assert!(cells.iter().all(|(_, _, cell)| *cell == sextant));
+}
+
+#[test]
+fn art_screen_aspect() {
+	// A square cover in a pane of 20 columns by 6 rows. On cells half as
+	// wide as tall it is twice as many cells across as down.
+	let mut ui = covered(22, 8, quiet(), picture(4, 4, |_, _| [200, 100, 50]));
+	let inner = Rect::new(1, 1, 20, 6);
+	assert_eq!(extent(&ui, inner), Rect::new(5, 1, 12, 6));
+	// On square cells it is as many across as down.
+	ui.app.settings.art.cell_aspect = 1.0;
+	ui.draw();
+	assert_eq!(extent(&ui, inner), Rect::new(8, 1, 6, 6));
+	// On cells a quarter as wide as tall it is four times as many across,
+	// and the columns hold it at 20 cells by 5.
+	ui.app.settings.art.cell_aspect = 0.25;
+	ui.draw();
+	assert_eq!(extent(&ui, inner), Rect::new(1, 1, 20, 5));
+
+	// A pane that changes size draws the cover again at the new size.
+	ui.app.settings.art.cell_aspect = 0.5;
+	ui.resize(42, 14);
+	assert_eq!(
+		extent(&ui, Rect::new(1, 1, 40, 12)),
+		Rect::new(9, 1, 24, 12)
+	);
+}
+
+#[test]
+fn art_keys() {
+	let settings = Settings {
+		border: bordered(),
+		animation: Animation {
+			enabled: false,
+			..Animation::default()
+		},
+		..Settings::default()
+	};
+	// Two panes side by side on the album art screen. Each has 21 columns by
+	// 6 rows inside its border, so each draws the stripes as 12 cells by 6.
+	let mut ui = covered(45, 8, settings, stripes());
+	ui.leader('v');
+	let (left, right) = (Rect::new(1, 1, 21, 6), Rect::new(23, 1, 21, 6));
+	let striped = striped();
+	// The style a pane draws in. Every cell of its cover has to be that
+	// style's.
+	let style = |ui: &Ui, pane: Rect| {
+		let cells = inked(ui, pane);
+		assert_eq!(cells.len(), 72);
+		let found = striped.iter().position(|(_, cell)| *cell == cells[0].2);
+		let found = found.unwrap_or_else(|| panic!("no style draws {:?}", cells[0].2));
+		assert!(cells.iter().all(|(_, _, cell)| *cell == striped[found].1));
+		striped[found].0
+	};
+	// The alert holds the style's name and nothing else. Its box is in the
+	// frame's bottom-right corner, as wide as the name and a blank each
+	// side.
+	let alert = |ui: &Ui, name: &str| {
+		let rows = ui.rows();
+		let top = format!("┌{}┤", "─".repeat(name.len() + 2));
+		assert!(rows[5].ends_with(&top), "{name}: {}", rows[5]);
+		assert!(
+			rows[6].ends_with(&format!("│ {name} │")),
+			"{name}: {}",
+			rows[6]
+		);
+	};
+	assert_eq!((style(&ui, left), style(&ui, right)), ("half", "half"));
+
+	// `m` steps the focused pane through the six styles in order and wraps
+	// to the first. The other pane keeps its own style.
+	for name in ["quadrant", "sextant", "octant", "braille", "ascii", "half"] {
+		ui.key('m');
+		alert(&ui, name);
+		// The alert covers a corner of the pane until it ends.
+		ui.wait(1000);
+		assert_eq!((style(&ui, left), style(&ui, right)), ("half", name));
+	}
+	// `M` steps back and wraps to the last. Some systems report the capital
+	// with shift held and some without.
+	let back = ["ascii", "braille", "octant", "sextant", "quadrant", "half"];
+	for (at, name) in back.into_iter().enumerate() {
+		let shift = [KeyModifiers::NONE, KeyModifiers::SHIFT][at % 2];
+		ui.press(KeyCode::Char('M'), shift);
+		alert(&ui, name);
+		ui.wait(1000);
+		assert_eq!((style(&ui, left), style(&ui, right)), ("half", name));
+	}
+
+	// The left pane steps on its own too.
+	ui.key('M');
+	ui.leader('f');
+	ui.key('h');
+	ui.code(KeyCode::Esc);
+	ui.key('m');
+	alert(&ui, "quadrant");
+	ui.wait(1000);
+	assert_eq!((style(&ui, left), style(&ui, right)), ("quadrant", "ascii"));
+
+	// A new pane starts in `[art] style`, whatever the pane it came from
+	// draws in.
+	ui.leader('x');
+	assert_eq!(style(&ui, Rect::new(1, 1, 43, 6)), "ascii");
+	ui.leader('v');
+	assert_eq!((style(&ui, left), style(&ui, right)), ("ascii", "half"));
+}
+
+#[test]
+fn art_empty() {
+	let dir = common::tmp("art_empty");
+	// A real mp3 with no tag, and one whose tag holds a picture that is no
+	// picture.
+	let [bare, broken] = ["bare.mp3", "broken.mp3"].map(|name| dir.join(name));
+	fs::copy(common::FIXTURE, &bare).unwrap();
+	common::tagged(&broken, "converge", "homewrecker", "x", b"\x89PNG stand-in");
+
+	// The alerts are on, so one for a picture that won't decode would show.
+	let settings = Settings {
+		border: bordered(),
+		..Settings::default()
+	};
+	let mut ui = Ui::new(22, 8, settings);
+	ui.leader('p');
+	let text = |text: &str| format!("│{text:20}│");
+	// With no track the pane names its screen.
+	assert_eq!(ui.rows()[1], text("album art"));
+	for path in [bare, broken] {
+		ui.app.load(mpsc::channel().0, vec![path.clone()]);
+		ui.app
+			.update(Event::Player(player::Event::Track(0)), ui.now);
+		// The worker's answer, as the worker makes it.
+		ui.app.update(app::cover(&path), ui.now);
+		ui.draw();
+		assert_eq!(ui.app.shared.cover, Cover::Missing);
+		assert_eq!(ui.rows()[1], text("no album art"));
+		// The rest of the pane is blank, the corner an alert would take
+		// included.
+		assert_eq!(inked(&ui, Rect::new(1, 2, 20, 5)), []);
+	}
+}
+
+#[test]
+fn art_colors() {
+	let depth = |style| Settings {
+		art: config::Art {
+			style,
+			colors: Depth::Indexed,
+			..config::Art::default()
+		},
+		..quiet()
+	};
+	let inner = Rect::new(1, 1, 20, 6);
+	// The entry of xterm's 256 colors nearest this one is 68, which is
+	// (95, 135, 215) in the cube.
+	let ui = covered(
+		22,
+		8,
+		depth(art::Style::Half),
+		picture(4, 4, |_, _| [100, 150, 200]),
+	);
+	let cells = inked(&ui, inner);
+	assert_eq!(cells.len(), 72);
+	let cell = (" ".to_string(), Color::Reset, Color::Indexed(68));
+	assert!(cells.iter().all(|(_, _, drawn)| *drawn == cell));
+
+	// A cover of many colors, in every style. Each color a cell carries is
+	// an entry from 16 to 255 of the 256, and none is RGB.
+	let many = |x: usize, y: usize| [(x * 5) as u8, (y * 5) as u8, (x * y % 256) as u8];
+	for style in art::Style::ALL {
+		let ui = covered(22, 8, depth(style), picture(48, 48, many));
+		let cells = inked(&ui, inner);
+		let colors: Vec<Color> = cells
+			.iter()
+			.flat_map(|(_, _, (_, fg, bg))| [*fg, *bg])
+			.filter(|color| *color != Color::Reset)
+			.collect();
+		assert!(colors.len() >= 72, "{style:?}: {}", colors.len());
+		for color in colors {
+			assert!(
+				matches!(color, Color::Indexed(16..=255)),
+				"{style:?}: {color:?}"
+			);
+		}
+	}
+}
+
+#[test]
+fn art_flow_pane() {
+	let dir = common::tmp("art_flow_pane");
+	let [a, b] = ["a.mp3", "b.mp3"].map(|name| dir.join(name));
+	// Two real mp3 files. The first cover is 3 pixels by 2 and the second is
+	// 2 by 2, both PNG.
+	common::tagged(&a, "converge", "jane doe", "x", &cover_file("rgb.png"));
+	common::tagged(
+		&b,
+		"converge",
+		"the saddest day",
+		"x",
+		&cover_file("palette.png"),
+	);
+
+	let mut ui = Ui::new(22, 8, quiet());
+	ui.leader('p');
+	let inner = Rect::new(1, 1, 20, 6);
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![a.clone(), b.clone()]);
+	let hear = |ui: &mut Ui, event| {
+		ui.app.update(event, ui.now);
+		ui.draw();
+	};
+
+	// Once the player names a track current, the pane draws nothing until
+	// the worker's answer for that track arrives.
+	hear(&mut ui, Event::Player(player::Event::Track(0)));
+	assert_eq!(inked(&ui, inner), []);
+	// Three pixels by two is 18 cells by 6, held by the pane's 6 rows, with
+	// one blank column on each side. Its first pixel is red, and its last is
+	// white.
+	hear(&mut ui, app::cover(&a));
+	assert_eq!(extent(&ui, inner), Rect::new(2, 1, 18, 6));
+	let blank = |r, g, b| (" ".to_string(), Color::Reset, Color::Rgb(r, g, b));
+	assert_eq!(drawn(&ui, 2, 1), blank(255, 0, 0));
+	assert_eq!(drawn(&ui, 19, 6), blank(255, 255, 255));
+
+	// The cover is gone at once when the second track becomes current, and
+	// a late answer for the first track changes nothing.
+	hear(&mut ui, Event::Player(player::Event::Track(1)));
+	assert_eq!(inked(&ui, inner), []);
+	hear(&mut ui, app::cover(&a));
+	assert_eq!(inked(&ui, inner), []);
+	// Two pixels by two is 12 cells by 6. Its first pixel is black, and its
+	// last is blue.
+	hear(&mut ui, app::cover(&b));
+	assert_eq!(extent(&ui, inner), Rect::new(5, 1, 12, 6));
+	assert_eq!(drawn(&ui, 5, 1), blank(0, 0, 0));
+	assert_eq!(drawn(&ui, 16, 6), blank(0, 0, 255));
+}

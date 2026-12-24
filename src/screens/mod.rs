@@ -19,6 +19,7 @@ use ratatui::{buffer::Buffer, layout::Rect};
 
 use crate::{
 	app::{Action, Browse, Shared, Tag},
+	art::Style,
 	config::Settings,
 };
 
@@ -103,6 +104,12 @@ impl View {
 	/// Hands a tag screen key to this pane's tag screen.
 	pub fn tag(&mut self, shared: &Shared, key: Tag) -> Vec<Action> {
 		metadata::tag(&mut self.metadata, shared, key)
+	}
+
+	/// Steps this pane's album art to the next style, or to the one before,
+	/// and returns the style it lands on.
+	pub fn restyle(&mut self, cfg: &Settings, forward: bool) -> Style {
+		album_art::restyle(&mut self.album_art, cfg, forward)
 	}
 
 	/// Whether the screen this pane shows is taking typed text.
