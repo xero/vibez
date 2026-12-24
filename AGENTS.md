@@ -245,6 +245,9 @@ tests run on the player's silent output.
   §4.8.1, and `--help` leaves out the "General help using GNU software"
   line of §4.8.2. Both are decided. Don't add them back.
 - **Config file syntax:** the TOML specification.
+- **Leader spelling:** tmux(1) §KEY BINDINGS, in the tmux manual page. It
+  fixes the modifier prefixes and the special key names that
+  `[keys] leader` takes.
 
 If a doc or a test contradicts one of these, the source wins. Flag the
 conflict instead of resolving it silently.
