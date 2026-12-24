@@ -6181,8 +6181,9 @@ fn leader_key_shift() {
 	use KeyCode::{BackTab, Char, Tab};
 	let (plain, shift, alt) = (KeyModifiers::NONE, KeyModifiers::SHIFT, KeyModifiers::ALT);
 
-	// Windows reports a shifted symbol or a capital with shift held, and
-	// other systems report it bare. The leader is the key either way.
+	// A shifted symbol arrives with shift held on Windows and bare on other
+	// systems. A capital arrives with shift held on every system, and bare
+	// under caps lock on Windows. The leader is the key either way.
 	for (spelling, c) in [("~", '~'), ("A", 'A')] {
 		assert!(leads(spelling, Char(c), plain), "{spelling}");
 		assert!(leads(spelling, Char(c), shift), "{spelling}");

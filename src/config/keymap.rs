@@ -30,10 +30,12 @@ pub struct Leader {
 }
 
 // Whether a press of `code` can arrive with shift held and without. Windows
-// reports a shifted character with shift held, and other systems report it
-// bare. Which symbols are shifted depends on the keyboard, so every
-// character counts except a lowercase letter, whose shifted form is another
-// key. Crossterm reports back-tab with shift held on every system.
+// reports a shifted character with shift held. Other systems report a
+// capital letter that way too, and a shifted symbol bare. A capital typed
+// under caps lock arrives bare on Windows. Which symbols are shifted depends
+// on the keyboard, so every character counts except a lowercase letter,
+// whose shifted form is another key. Crossterm reports back-tab with shift
+// held on every system.
 fn shifts(code: KeyCode) -> bool {
 	match code {
 		KeyCode::Char(c) => !c.is_lowercase(),
