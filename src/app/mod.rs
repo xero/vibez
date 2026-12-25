@@ -26,7 +26,7 @@ use crate::{
 	config::{Keymap, Settings},
 	model::{
 		self, Track,
-		playlist::Store,
+		playlist::{Fault, Store},
 		tags::{self, Field, SaveError, Tags},
 	},
 	player::{self, Command, Output, State},
@@ -191,7 +191,8 @@ pub enum Change {
 }
 
 /// One playlist as the browser lists it. A file that can't be read keeps its
-/// name, and holds the reason in place of its tracks.
+/// name, and holds the read's error, worded for the alert, in place of its
+/// tracks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Playlist {
 	pub name: String,
@@ -205,7 +206,7 @@ impl Playlist {
 	fn read(store: &Store, name: String) -> Self {
 		let (tracks, locked) = match store.load(&name) {
 			Ok((tracks, locked)) => (Ok(tracks), locked),
-			Err(e) => (Err(format!("{e:#}")), false),
+			Err(e) => (Err(worded(&e)), false),
 		};
 		Self {
 			name,
@@ -286,6 +287,16 @@ const UNREAD: &str = "can't read";
 fn name(path: &Path) -> String {
 	let name = path.file_name().unwrap_or(path.as_os_str());
 	name.to_string_lossy().into_owned()
+}
+
+// A playlist error as the alert shows it. The alert is cut at the right, so
+// an error that names something puts the reason first and the name last.
+// `model` words the same error the other way round for the command line.
+fn worded(error: &anyhow::Error) -> String {
+	match error.downcast_ref() {
+		Some(Fault { name, why, .. }) => format!("{why}: {name}"),
+		None => format!("{error:#}"),
+	}
 }
 
 // The track of a file whose reader panicked. Its file name is the title, as
@@ -464,7 +475,7 @@ impl App {
 				}
 				Err(e) => {
 					let ms = self.settings.alert.error_ms;
-					self.shell.flash(&format!("{e:#}"), ms, now);
+					self.shell.flash(&worded(&e), ms, now);
 				}
 			}
 		}
@@ -828,7 +839,7 @@ impl App {
 			let Some(from) = from else { return Ok(()) };
 			store.lends(from, track)?;
 			let held = track.is_file() || store.read(from)?.iter().any(|held| held == track);
-			ensure!(held, "{from}: no longer holds this track");
+			ensure!(held, "no longer holds this track: {from}");
 			Ok(())
 		};
 		let mut landed = true;
@@ -1040,7 +1051,7 @@ impl App {
 						self.alert("the list changed outside vibez, so try that again", now);
 					}
 				}
-				Err(e) => self.alert(&format!("{e:#}"), now),
+				Err(e) => self.alert(&worded(&e), now),
 			},
 			// Every pane's browser follows the read, as it follows a change.
 			// A list that can't be read has no page, so the page the browser

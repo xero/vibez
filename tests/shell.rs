@@ -2589,7 +2589,7 @@ fn browser_missing() {
 	let refused = |ui: &mut Ui| {
 		let alert = &ui.rows()[7];
 		assert!(
-			alert.contains("stuck: locked, a relative entry names no file"),
+			alert.contains("locked, a relative entry names no file: stuck"),
 			"{alert}"
 		);
 		assert_eq!(file("stuck").as_deref(), Some(&*stuck));
@@ -2761,7 +2761,7 @@ fn browser_refresh() {
 	assert_eq!(ui.fg(3, 4), Color::Red);
 	let before = ["bad", "mix", "stuck", "to"].map(file);
 	ui.key('a');
-	assert!(ui.rows()[7].contains("stuck: locked, a relative entry names no file"));
+	assert!(ui.rows()[7].contains("locked, a relative entry names no file: stuck"));
 	assert_eq!(ui.rows()[1..5], tracks);
 	assert_eq!(["bad", "mix", "stuck", "to"].map(file), before);
 	ui.wait(3000);
@@ -2899,7 +2899,7 @@ fn pick_lost_source() {
 	let refused = |ui: &mut Ui| {
 		let alert = &ui.rows()[7];
 		assert!(
-			alert.contains("stuck: no longer holds this track"),
+			alert.contains("no longer holds this track: stuck"),
 			"{alert}"
 		);
 		assert_eq!(["to", "z"].map(file), [Some(String::new()), None]);
@@ -2928,6 +2928,120 @@ fn pick_lost_source() {
 	ui.code(KeyCode::Enter);
 	assert_eq!(file("to"), Some(line(&far)));
 	assert_eq!(ui.rows()[1..4], ["‹ stuck  Esc", "", "┃ far.mp3"].map(row));
+}
+
+/// The alert's text on a frame nine rows high, without the box around it.
+fn alerted(ui: &Ui) -> String {
+	let row = &ui.rows()[7];
+	let mut parts = row.rsplit('│');
+	parts.nth(1).unwrap_or_default().trim().to_string()
+}
+
+#[test]
+fn playlist_reason_first() {
+	let (music, lists) = folders("playlist_reason_first", &[]);
+	let a = music.join("a.mp3");
+	fs::write(&a, "").unwrap();
+	// `mix` isn't UTF-8, so it can't be read. `stuck` holds a relative entry
+	// that names no file, so it is locked.
+	fs::create_dir_all(&lists).unwrap();
+	fs::write(lists.join("mix.m3u8"), [0xff]).unwrap();
+	fs::write(
+		lists.join("stuck.m3u8"),
+		format!("{}\nfar.mp3\n", a.display()),
+	)
+	.unwrap();
+	let (mut ui, _) = browsing(
+		81,
+		9,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			library: config::Library {
+				path: Some(music),
+				playlists: Some(lists.clone()),
+			},
+			..quiet()
+		},
+	);
+
+	// Enter on the list that can't be read. The alert gives the read's reason
+	// and then the playlist's name, and no part of the path to its file.
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	let alert = alerted(&ui);
+	let reason = alert.strip_suffix(": mix");
+	assert!(reason.is_some_and(|r| !r.is_empty()), "{alert}");
+	let folder = lists.display().to_string();
+	assert!(
+		!alert.contains(&folder) && !alert.contains("m3u8"),
+		"{alert}"
+	);
+	ui.wait(3000);
+	assert_eq!(alerted(&ui), "");
+
+	// A remove from the locked list is refused, with the reason and then the
+	// playlist's name.
+	let locked = format!("{}: stuck", vibez::model::playlist::LOCKED);
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	ui.key('d');
+	assert_eq!(alerted(&ui), locked);
+	ui.wait(3000);
+
+	// The worker says the second row's file is missing, so the row is grey,
+	// and `a` on it is refused at the key with the same text.
+	let track = Track {
+		path: lists.join("far.mp3"),
+		title: "far.mp3".into(),
+		missing: true,
+		..Track::default()
+	};
+	ui.app.update(Event::Tags(track), ui.now);
+	ui.key('j');
+	ui.key('a');
+	assert_eq!(alerted(&ui), locked);
+}
+
+#[test]
+fn gone_reason_first() {
+	let (music, lists) = folders("gone_reason_first", &[("to", &[])]);
+	// The one entry of `stuck` is relative and names no file, so the entry
+	// keeps its path beside the playlist.
+	fs::write(lists.join("stuck.m3u8"), "far.mp3\n").unwrap();
+	let (mut ui, _) = browsing(
+		61,
+		9,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			library: config::Library {
+				path: Some(music.clone()),
+				playlists: Some(lists.clone()),
+			},
+			..quiet()
+		},
+	);
+
+	// The pick page keeps the path the row held. The file then turns up under
+	// the library folder, so `stuck` reads with the entry at that path, and
+	// the kept path is one it no longer holds. The alert gives that reason and
+	// then the playlist's name.
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	ui.key('a');
+	fs::write(music.join("far.mp3"), "").unwrap();
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	assert_eq!(alerted(&ui), "no longer holds this track: stuck");
+	assert_eq!(
+		fs::read_to_string(lists.join("to.m3u8")).unwrap(),
+		String::new()
+	);
 }
 
 #[test]

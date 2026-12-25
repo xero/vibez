@@ -193,7 +193,7 @@ fn taken(paths: &[PathBuf], library: Option<&Path>, strict: bool) -> Result<Vec<
 			// would never return.
 			bail!("{}: not a file or a folder", named());
 		} else if playlist::is_file(root) {
-			let (entries, locked) = playlist::load(root, library)?;
+			let (entries, locked) = playlist::load(root, library).with_context(named)?;
 			let name = root.file_name().unwrap_or(root.as_os_str());
 			let name = name.to_string_lossy();
 			ensure!(!(strict && locked), "{name}: {}", playlist::LOCKED);

@@ -7,11 +7,11 @@
 //     \//     \\_/    \____// \\_____X0____//
 
 use std::{
-	fs, io,
+	fmt, fs, io,
 	path::{self, Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
 /// The extension of the playlists vibez keeps.
 const EXTENSION: &str = "m3u8";
@@ -24,9 +24,63 @@ const RESERVED: [&str; 28] = [
 	"LPT9", "LPT¹", "LPT²", "LPT³",
 ];
 
-/// Why a locked playlist is refused. The text follows the playlist's name, or
-/// the file's name when the playlist is a PATH.
+/// Why a locked playlist is refused. On the command line the text follows
+/// the playlist's name, or the file's name when the playlist is a PATH. In
+/// the TUI the playlist's name follows the text.
 pub const LOCKED: &str = "locked, a relative entry names no file";
+
+/// An error about one playlist, music file, or folder. It keeps what it names
+/// apart from the reason, because the two places that show it order them
+/// differently. Its text is `<path>: <reason>`, the order the command line
+/// prints. The TUI's alert is cut at the right, so `app` puts the reason
+/// first and `name` last.
+#[derive(Debug)]
+pub struct Fault {
+	// What the text names: the path, or a locked playlist's name.
+	path: String,
+	/// What the TUI names: a playlist by its name, a music file by its file
+	/// name, and a folder by its whole path.
+	pub name: String,
+	pub why: String,
+}
+
+impl Fault {
+	// A fault of the playlist `name`, whose file is `file`.
+	fn list(file: &Path, name: &str, why: impl fmt::Display) -> Self {
+		Self {
+			path: file.display().to_string(),
+			name: name.into(),
+			why: why.to_string(),
+		}
+	}
+
+	// A fault of the music file at `path`.
+	fn track(path: &Path, why: impl fmt::Display) -> Self {
+		let name = path.file_name().unwrap_or(path.as_os_str());
+		Self {
+			path: path.display().to_string(),
+			name: name.to_string_lossy().into_owned(),
+			why: why.to_string(),
+		}
+	}
+
+	// A locked playlist is named the same in both places.
+	fn locked(name: &str) -> Self {
+		Self {
+			path: name.into(),
+			name: name.into(),
+			why: LOCKED.into(),
+		}
+	}
+}
+
+impl fmt::Display for Fault {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		write!(f, "{}: {}", self.path, self.why)
+	}
+}
+
+impl std::error::Error for Fault {}
 
 /// A playlist file is a PATH that ends in `.m3u8` or `.m3u`, in any letter
 /// case.
@@ -43,7 +97,8 @@ pub fn is_file(path: &Path) -> bool {
 /// leading one is dropped. Blank lines and lines that start with `#` are
 /// skipped.
 pub fn read(file: &Path) -> Result<Vec<PathBuf>> {
-	Ok(load(file, None)?.0)
+	let loaded = load(file, None).with_context(|| file.display().to_string())?;
+	Ok(loaded.0)
 }
 
 // The entries as `read` gives them, and whether the list is locked. Here the
@@ -52,9 +107,10 @@ pub fn read(file: &Path) -> Result<Vec<PathBuf>> {
 // against its music folder. One found nowhere keeps its path beside the
 // playlist and locks the list, because a save would write that path out as
 // an absolute one that names nothing. An absolute entry is never looked
-// for, so a dead one locks nothing.
-pub(super) fn load(file: &Path, library: Option<&Path>) -> Result<(Vec<PathBuf>, bool)> {
-	let text = fs::read_to_string(file).with_context(|| file.display().to_string())?;
+// for, so a dead one locks nothing. The error is the read's own and names
+// nothing, because each caller names the file its own way.
+pub(super) fn load(file: &Path, library: Option<&Path>) -> io::Result<(Vec<PathBuf>, bool)> {
+	let text = fs::read_to_string(file)?;
 	// A link's entries are relative to the file the link names, which is the
 	// file a save replaces. Only a link is resolved, because `canonicalize`
 	// gives a `\\?\` path on Windows, and a plain file's entries have to come
@@ -90,11 +146,12 @@ pub(super) fn load(file: &Path, library: Option<&Path>) -> Result<(Vec<PathBuf>,
 // ends, and no `#EXTM3U` or `#EXTINF` line. The text goes to a new file that
 // is renamed over the old one, so a failed write leaves the old list as it
 // was. The first write makes the folder. A playlist that is a link is written
-// through it, so the new file replaces the one the link names.
-fn write(file: &Path, entries: &[PathBuf]) -> Result<()> {
+// through it, so the new file replaces the one the link names. `name` is the
+// playlist's name, for a fault of the file itself.
+fn write(file: &Path, name: &str, entries: &[PathBuf]) -> Result<()> {
 	let mut text = String::new();
 	for entry in entries {
-		let full = path::absolute(entry).with_context(|| entry.display().to_string())?;
+		let full = path::absolute(entry).map_err(|e| Fault::track(entry, e))?;
 		// A path that isn't Unicode, or one that holds a line end, can't be
 		// read back as the path it was.
 		match full.to_str() {
@@ -102,7 +159,7 @@ fn write(file: &Path, entries: &[PathBuf]) -> Result<()> {
 				text += line;
 				text.push('\n');
 			}
-			_ => bail!("{}: a playlist can't hold this path", full.display()),
+			_ => return Err(Fault::track(&full, "a playlist can't hold this path").into()),
 		}
 	}
 	let real = fs::canonicalize(file).unwrap_or_else(|_| file.into());
@@ -114,7 +171,7 @@ fn write(file: &Path, entries: &[PathBuf]) -> Result<()> {
 		.inspect_err(|_| {
 			let _ = fs::remove_file(&tmp);
 		})
-		.with_context(|| file.display().to_string())
+		.map_err(|e| Fault::list(file, name, e).into())
 }
 
 // The name is the file's name without its extension, so it has to be a file
@@ -207,7 +264,11 @@ impl Store {
 		let entries = match fs::read_dir(&self.dir) {
 			Ok(entries) => entries,
 			Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
-			Err(e) => return Err(e).with_context(|| self.dir.display().to_string()),
+			Err(e) => {
+				let dir = self.dir.display().to_string();
+				let (path, name, why) = (dir.clone(), dir, e.to_string());
+				return Err(Fault { path, name, why }.into());
+			}
 		};
 		let suffix = format!(".{EXTENSION}");
 		let mut names: Vec<_> = entries
@@ -225,23 +286,25 @@ impl Store {
 
 	/// The entries of the playlist `name`, in order.
 	pub fn read(&self, name: &str) -> Result<Vec<PathBuf>> {
-		Ok(load(&self.found(name)?, self.library.as_deref())?.0)
+		Ok(self.load(name)?.0)
 	}
 
 	/// The entries of the playlist `name`, in order, and whether the playlist
 	/// is locked. Both come from one read of the file, so the lock is never
 	/// older or newer than the entries.
 	pub fn load(&self, name: &str) -> Result<(Vec<PathBuf>, bool)> {
-		load(&self.found(name)?, self.library.as_deref())
+		let file = self.found(name)?;
+		let loaded = load(&file, self.library.as_deref());
+		Ok(loaded.map_err(|e| Fault::list(&file, name, e))?)
 	}
 
 	/// The entries of the playlist `name`, for a change to them. A locked
 	/// playlist is refused, so no save writes out a relative entry that
-	/// names no file. The reason starts with the name and not the path, so
-	/// the cause survives when the alert cuts it.
+	/// names no file. The error names the playlist by its name and not its
+	/// path.
 	pub fn unlocked(&self, name: &str) -> Result<Vec<PathBuf>> {
-		let (entries, locked) = load(&self.found(name)?, self.library.as_deref())?;
-		ensure!(!locked, "{name}: {LOCKED}");
+		let (entries, locked) = self.load(name)?;
+		ensure!(!locked, Fault::locked(name));
 		Ok(entries)
 	}
 
@@ -254,7 +317,7 @@ impl Store {
 	pub fn lends(&self, from: &str, track: &Path) -> Result<()> {
 		if !track.is_file() {
 			let (_, locked) = self.load(from)?;
-			ensure!(!locked, "{from}: {LOCKED}");
+			ensure!(!locked, Fault::locked(from));
 		}
 		Ok(())
 	}
@@ -270,12 +333,12 @@ impl Store {
 	/// Makes the playlist `name` from `entries`. A name that exists is
 	/// refused.
 	pub fn create(&self, name: &str, entries: &[PathBuf]) -> Result<()> {
-		write(&self.free(name)?, entries)
+		write(&self.free(name)?, name, entries)
 	}
 
 	/// Replaces the entries of the playlist `name`.
 	pub fn save(&self, name: &str, entries: &[PathBuf]) -> Result<()> {
-		write(&self.found(name)?, entries)
+		write(&self.found(name)?, name, entries)
 	}
 
 	/// Adds `entries` to the end of the playlist `name`. A locked playlist
@@ -294,11 +357,11 @@ impl Store {
 		if from == to || !same(&old, &new) {
 			self.free(to)?;
 		}
-		fs::rename(&old, &new).with_context(|| old.display().to_string())
+		fs::rename(&old, &new).map_err(|e| Fault::list(&old, from, e).into())
 	}
 
 	pub fn delete(&self, name: &str) -> Result<()> {
 		let file = self.found(name)?;
-		fs::remove_file(&file).with_context(|| file.display().to_string())
+		fs::remove_file(&file).map_err(|e| Fault::list(&file, name, e).into())
 	}
 }

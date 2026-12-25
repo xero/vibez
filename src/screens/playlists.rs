@@ -336,7 +336,7 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 				};
 				let dead = missing(shared, &tracks[i]);
 				if let Some(name) = list.as_deref().filter(|name| dead && locked(name)) {
-					let why = format!("{name}: {}", playlist::LOCKED);
+					let why = format!("{}: {name}", playlist::LOCKED);
 					asked.push(Action::Alert(why));
 				} else {
 					let pick = Kind::Pick(tracks[i].clone(), list.clone());

@@ -602,3 +602,28 @@ fn home_paths() {
 	// No run made a folder named `~`.
 	assert!(!cwd.join("~").exists());
 }
+
+#[test]
+fn relative_playlist_error() {
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("relative_playlist_error");
+	let _ = fs::remove_dir_all(&dir);
+	// The playlist isn't UTF-8, so it can't be read.
+	fs::create_dir_all(dir.join("rel")).unwrap();
+	fs::write(dir.join("rel").join("latin.m3u"), b"caf\xe9.mp3\n").unwrap();
+
+	// The run starts in the folder above the playlist's, and names the
+	// playlist by a relative path. The error names that path as it was given,
+	// and not the absolute path vibez makes of it.
+	let out = vibez()
+		.current_dir(&dir)
+		.arg("rel/latin.m3u")
+		.output()
+		.unwrap();
+	let err = String::from_utf8(out.stderr).unwrap();
+	assert_eq!(out.status.code(), Some(1));
+	assert!(out.stdout.is_empty());
+	assert!(err.starts_with("vibez: rel/latin.m3u: "), "{err}");
+	assert!(!err.contains(&dir.display().to_string()), "{err}");
+}
