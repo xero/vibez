@@ -229,8 +229,8 @@ fn leave() {
 /// Turns on the terminal's bracketed paste, so a paste arrives as one event.
 /// Without it a paste arrives as keys, and a pasted line break is Enter.
 /// Windows keeps the mode off, because crossterm's Windows input reads
-/// console records and never makes a paste event, so a paste arrives as keys
-/// there.
+/// console records and never makes a paste event. The input thread makes
+/// the paste itself there, by the rule on `step`.
 #[cfg(unix)]
 fn paste_on() {
 	// A terminal that won't take the mode still runs vibez, so the error is
