@@ -1008,6 +1008,16 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 			file("bit4.mp3", &id3(3, 0x10, &title(3))),
 			tags::AUDIO_CHANGED.into(),
 		),
+		// A tag behind bytes other than $00. The reader finds it there, and
+		// the model reads no tag, so a save would put a second tag in front
+		// of this one.
+		(
+			file(
+				"behind.mp3",
+				&[&[b'x'; 16][..], &id3(3, 0, &title(3))].concat(),
+			),
+			tags::UNREADABLE.into(),
+		),
 		// ID3v2.4.0-structure §3.4, ID3v2 footer. Flag bit 4 says a footer
 		// follows the frames, and it starts with "3DI". This tag sets the flag
 		// and has no footer, so the ten bytes after its frames are the
@@ -1170,13 +1180,15 @@ fn tag_sheet() {
 	assert_eq!(wav.format, "wav");
 	assert_eq!(values(&wav)[..2], ["a title", "an artist"]);
 	assert_eq!(Tags::read(&dir.join("sort.mp3")).rows[0].name, "TSOP");
-	// A tag the reader reads in part shows that part, and a tag the model
-	// can't walk shows as the reader gives it. So does a tag that an ID3v1
-	// tag starts inside.
+	// A tag the reader reads in part shows that part. So does a tag behind
+	// $00 bytes, and a tag that an ID3v1 tag starts inside.
 	for name in ["remaster.mp3", "zeros.mp3", "tiny.mp3"] {
 		let read = Tags::read(&dir.join(name));
 		assert_eq!(read.field(Field::Title).text, "a title", "{name}");
 	}
+	// A tag the model can't walk shows as the reader gives it.
+	let behind = Tags::read(&dir.join("behind.mp3"));
+	assert_eq!(behind.field(Field::Title).text, "a title");
 	assert_eq!(
 		Tags::read(&dir.join("gone.mp3")).fields,
 		<[tags::Value; 10]>::default()
