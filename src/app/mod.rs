@@ -279,8 +279,7 @@ pub fn cover(path: &Path) -> Event {
 // The error the loop ends with when the input thread is gone.
 const GONE: &str = "the input thread stopped";
 
-// The reason the alert gives for a file whose reader panicked. That file's
-// full tags hold it too, as the reason the file can't be edited.
+// The reason the alert gives for a file whose reader panicked.
 const UNREAD: &str = "can't read";
 
 // A file's name as an alert shows it.
@@ -337,16 +336,17 @@ impl Read {
 
 	/// The events for a file whose reader panicked: the answer the reader
 	/// gives for a file it can't open, and then the report. The track has its
-	/// file name as the title, the full tags hold the reason the file can't
-	/// be edited and nothing else, and there is no cover. A test calls this
-	/// to answer as the worker does.
+	/// file name as the title, and there is no cover. The full tags hold
+	/// nothing but the reason the file can't be edited, which is the one a
+	/// file has when its tags won't parse. A test calls this to answer as
+	/// the worker does.
 	pub fn lost(self, path: &Path) -> [Event; 2] {
 		let path = path.to_path_buf();
 		let answer = match self {
 			Self::Track => Event::Tags(untitled(&path)),
 			Self::Sheet => Event::Sheet(Box::new(Tags {
 				path: path.clone(),
-				locked: Some(UNREAD.into()),
+				locked: Some(tags::UNREADABLE.into()),
 				..Tags::default()
 			})),
 			Self::Cover => Event::Cover(path.clone(), None),
@@ -437,6 +437,10 @@ pub struct App {
 	full: Option<Sender<PathBuf>>,
 	/// What the player was last told: whether to send its samples.
 	listening: bool,
+	/// The files the alert has named as unreadable since the player last
+	/// named a track. Up to four readers can fail on one file, and the alert
+	/// shows for the first alone.
+	unread: HashSet<PathBuf>,
 	quit: bool,
 }
 
@@ -452,6 +456,7 @@ impl App {
 			worker: None,
 			full: None,
 			listening: false,
+			unread: HashSet::new(),
 			quit: false,
 		}
 	}
@@ -698,8 +703,15 @@ impl App {
 			// The answer that stands in for the reader's came first, so only
 			// the alert is left. The reason goes in front of the name, as it
 			// does in a save's error, so a long name is cut and the reason
-			// isn't.
-			Event::Unread(path) => return self.alert(&format!("{UNREAD}: {}", name(&path)), now),
+			// isn't. A file the alert has named since the last track started
+			// isn't named again, however many of its readers fail.
+			Event::Unread(path) => {
+				let text = format!("{UNREAD}: {}", name(&path));
+				if self.unread.insert(path) {
+					self.alert(&text, now);
+				}
+				return;
+			}
 			Event::Quit => return self.apply(Action::Quit, now),
 			Event::Resize | Event::Hangup => return,
 		};
@@ -736,8 +748,10 @@ impl App {
 			// when it reads the full tags, so one request covers both. The
 			// read here runs under the guard, as the worker's reads do, so a
 			// reader that panics on the track costs it its tags and ends
-			// nothing.
+			// nothing. Each start is a new play, the same track's included, so
+			// a file that can't be read is reported again from here on.
 			player::Event::Track(at) => {
+				self.unread.clear();
 				let path = shared.queue.get(at);
 				if shared.track.as_ref().map(|track| &track.path) != path {
 					shared.cover = Cover::Waiting;

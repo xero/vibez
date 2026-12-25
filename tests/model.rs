@@ -2856,6 +2856,41 @@ fn copy_left() {
 	assert!(tree(&dir) == before);
 }
 
+#[cfg(unix)]
+#[test]
+fn save_bare_error() {
+	use std::os::unix::fs::PermissionsExt;
+	let dir = tmp("save_bare_error").join("shut");
+	fs::create_dir(&dir).unwrap();
+	let file = mp3(dir.join("v3.mp3"), &id3(3, 0, &rich(3)), b"");
+	let mode = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+	// The folder takes no new file, so the save can't make its copy. The
+	// file itself can still be written, so the save gets that far.
+	mode(0o555);
+	// File modes don't hold the superuser, whose save would land.
+	if fs::write(dir.join("probe"), b"").is_ok() {
+		mode(0o755);
+		return;
+	}
+	let before = tree(&dir);
+	let err = tags::save(&file, &edits(&[(Field::Title, "new title")]));
+	let after = tree(&dir);
+	// The mode goes back before anything can fail, so the next run can
+	// clear the folder.
+	mode(0o755);
+	// The system's own error is the cause, and the reason leads with what
+	// became of the save, as the save's own reasons do.
+	match err.unwrap_err() {
+		tags::SaveError::File(name, why) => {
+			assert_eq!(name, "v3.mp3");
+			let cause = why.strip_prefix("not saved, ");
+			assert!(cause.is_some_and(|cause| !cause.is_empty()), "{why}");
+		}
+		other => panic!("{other}"),
+	}
+	assert!(after == before);
+}
+
 #[test]
 fn v23_date() {
 	let dir = tmp("v23_date");

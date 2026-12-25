@@ -5401,11 +5401,15 @@ fn unread() {
 	assert!(!ui.rows()[6].contains(alert), "{}", ui.rows()[6]);
 
 	// The reader of the full tags panics. The tag screen gets a file it
-	// can't edit, and the reason is the alert's.
+	// can't edit, with the reason of a file whose tags can't be read. The
+	// alert has named the file since the track started, so it stays down.
 	hear(&mut ui, &Read::Sheet.lost(&file));
 	let sheet = ui.app.shared.sheet.as_ref().unwrap();
-	assert_eq!(sheet.locked.as_deref(), Some("can't read"));
-	assert!(ui.rows()[6].contains(alert), "{}", ui.rows()[6]);
+	assert_eq!(
+		sheet.locked.as_deref(),
+		Some(vibez::model::tags::UNREADABLE)
+	);
+	assert!(!ui.rows()[6].contains(alert), "{}", ui.rows()[6]);
 	ui.wait(3000);
 
 	// The cover's reader panics, and the album art pane says there is no
@@ -5415,7 +5419,67 @@ fn unread() {
 	hear(&mut ui, &Read::Cover.lost(&file));
 	assert_eq!(ui.app.shared.cover, Cover::Missing);
 	assert_eq!(ui.rows()[1], text("no album art"));
-	assert!(ui.rows()[6].contains(alert), "{}", ui.rows()[6]);
+	assert!(!ui.rows()[6].contains(alert), "{}", ui.rows()[6]);
+}
+
+#[test]
+fn unread_once() {
+	let dir = common::tmp("unread_once");
+	let [a, b] = ["a.mp3", "b.mp3"].map(|name| dir.join(name));
+	for file in [&a, &b] {
+		common::tagged(file, "converge", "jane doe", "x", &cover_file("rgb.png"));
+	}
+	// The alerts are on, and an error stays up for three seconds.
+	let settings = Settings {
+		border: bordered(),
+		..Settings::default()
+	};
+	let mut ui = Ui::new(30, 8, settings);
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![a.clone(), b]);
+	let hear = |ui: &mut Ui, events: &[Event]| {
+		for event in events {
+			ui.app.update(event.clone(), ui.now);
+		}
+		ui.draw();
+	};
+	let alert = "│ can't read: a.mp3 │";
+	let shown = |ui: &Ui| ui.rows()[6].contains(alert);
+
+	// The track starts, and each of its three readers panics, the track's
+	// twice. The alert names the file for the first and stays down for the
+	// rest.
+	hear(&mut ui, &[Event::Player(player::Event::Track(0))]);
+	hear(&mut ui, &Read::Track.lost(&a));
+	assert!(shown(&ui), "{}", ui.rows()[6]);
+	ui.wait(3000);
+	assert!(!shown(&ui), "{}", ui.rows()[6]);
+	for read in [Read::Sheet, Read::Cover, Read::Track] {
+		hear(&mut ui, &read.lost(&a));
+		assert!(!shown(&ui), "{read:?}: {}", ui.rows()[6]);
+	}
+	// The tag screen still learns why the file can't be edited, and the
+	// reason is that of a file whose tags can't be read.
+	let sheet = ui.app.shared.sheet.as_ref().unwrap();
+	assert_eq!(
+		sheet.locked.as_deref(),
+		Some(vibez::model::tags::UNREADABLE)
+	);
+
+	// Another track starts, and a reader panics on the first file again, as
+	// the worker's does when the file sits in a list. The alert names the
+	// file once more, and once only.
+	hear(&mut ui, &[Event::Player(player::Event::Track(1))]);
+	hear(&mut ui, &Read::Track.lost(&a));
+	assert!(shown(&ui), "{}", ui.rows()[6]);
+	ui.wait(3000);
+	hear(&mut ui, &Read::Track.lost(&a));
+	assert!(!shown(&ui), "{}", ui.rows()[6]);
+
+	// The same track starting again is a new play, so the alert is back.
+	hear(&mut ui, &[Event::Player(player::Event::Track(1))]);
+	hear(&mut ui, &Read::Track.lost(&a));
+	assert!(shown(&ui), "{}", ui.rows()[6]);
 }
 
 /// The name each pane draws on line 1, from left to right.

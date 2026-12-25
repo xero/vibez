@@ -10,7 +10,7 @@ use std::{
 	borrow::Cow,
 	fmt,
 	fs::{self, OpenOptions},
-	io::{Cursor, Read, Seek, Write},
+	io::{self, Cursor, Read, Seek, Write},
 	ops::Range,
 	path::{Path, PathBuf},
 	time::Duration,
@@ -529,16 +529,24 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<(), SaveError> {
 		edits,
 		old: mp3.file.id3v1().and_then(|_| bytes.last_chunk()),
 	};
-	copy.replace(path)
-		.map_err(|err| match fs::remove_file(&tmp) {
+	copy.replace(path).map_err(|err| {
+		// A step the system refused fails with the system's own text, which
+		// doesn't say what became of the save. It gets the lead the save's
+		// own reasons start with.
+		let err = match err.downcast_ref::<io::Error>() {
+			Some(err) => format!("not saved, {err}"),
+			None => format!("{err:#}"),
+		};
+		match fs::remove_file(&tmp) {
 			// A copy that stays is as large as the file, so the reason starts
 			// with its name, where the alert's cut at the right can't take it.
 			Err(why) if tmp.symlink_metadata().is_ok() => {
 				let left = COPY_LEFT.replace("<name>", &copy_name(path));
-				file(&format!("{left}: {why}, after {err:#}"))
+				file(&format!("{left}: {why}, after {err}"))
 			}
-			_ => file(&format!("{err:#}")),
-		})
+			_ => file(&err),
+		}
+	})
 }
 
 // The name of the copy a save makes beside the file at `path`: `.vibez-`,
