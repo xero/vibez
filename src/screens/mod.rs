@@ -17,6 +17,8 @@ mod synesthesia;
 use crossterm::event::KeyEvent;
 use ratatui::{buffer::Buffer, layout::Rect};
 
+pub use input::typed;
+
 use crate::{
 	app::{Action, Browse, Shared, Tag},
 	art::Style,

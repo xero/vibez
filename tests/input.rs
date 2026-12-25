@@ -452,3 +452,68 @@ fn ctrl_enter() {
 	same(&steps, [&[Event::Key(down(ch('a')))], &[Event::Key(press)]]);
 	assert_eq!(asked, [None, None]);
 }
+#[test]
+fn altgr() {
+	// Windows reports a character typed with AltGr as one typed with ctrl
+	// and alt both held, and its console gives a pasted one the same two.
+	let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+	let at = |kind| key(ch('@'), altgr, kind);
+	let (press, release) = (at(KeyEventKind::Press), at(KeyEventKind::Release));
+
+	// `n@home` on a layout that types `@` with AltGr is one paste.
+	let keys = [
+		down(ch('n')),
+		up(ch('n')),
+		press,
+		release,
+		down(ch('h')),
+		up(ch('h')),
+		down(ch('o')),
+		up(ch('o')),
+		down(ch('m')),
+		up(ch('m')),
+		down(ch('e')),
+		up(ch('e')),
+	];
+	let mut at = 0;
+	let lines = keys.map(|key| {
+		at += 1;
+		line(at, key)
+	});
+	let (steps, _) = play(lines, Some(WAIT));
+	let releases = keys
+		.into_iter()
+		.filter(|key| key.kind == KeyEventKind::Release);
+	let mut want = vec![Event::Paste("n@home".into())];
+	want.extend(releases.map(Event::Key));
+	same(&steps, [&want]);
+
+	// Such a character opens a group too, and Shift held with the two
+	// changes nothing.
+	let shift = key(ch('É'), altgr | KeyModifiers::SHIFT, KeyEventKind::Press);
+	let (steps, _) = play([line(0, press), line(1, shift)], Some(WAIT));
+	same(&steps, [&[Event::Paste("@É".into())]]);
+
+	// A lone one is a group of one, so it goes on as the key it was, ctrl
+	// and alt and all, with the release it caught.
+	let lines = [line(0, press), line(3, release), line(50, down(ch('q')))];
+	let (steps, _) = play(lines, Some(WAIT));
+	same(
+		&steps,
+		[
+			&[Event::Key(press), Event::Key(release)],
+			&[Event::Key(down(ch('q')))],
+		],
+	);
+
+	// A control character with no modifier types nothing in an input, and
+	// it is a text press all the same. As a key it would split the paste,
+	// and as text the input drops it from the paste.
+	let lines = [
+		line(0, down(ch('a'))),
+		line(1, down(ch('\u{85}'))),
+		line(2, down(ch('b'))),
+	];
+	let (steps, _) = play(lines, Some(WAIT));
+	same(&steps, [&[Event::Paste("a\u{85}b".into())]]);
+}

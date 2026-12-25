@@ -27,7 +27,7 @@ use crossterm::{
 };
 use ratatui::{DefaultTerminal, Frame, Terminal, backend::CrosstermBackend};
 
-use crate::app::Event;
+use crate::{app::Event, screens};
 
 thread_local! {
 	// Set on a thread while a guarded read runs there.
@@ -373,12 +373,15 @@ pub fn input(events: Sender<Event>) {
 /// as keys. A text press opens a group. It is a press of a character, Enter,
 /// or Tab, with no modifier but Shift. A press of Enter with ctrl alone is
 /// one too, because Windows' console turns a pasted line feed into that key.
-/// Each input read inside the group restarts the wait, and the group closes
-/// when the wait runs out with nothing read. A group of `PASTE_KEYS` text
-/// presses or more goes on as one paste that holds their text, with Enter as
-/// a line break. So a pasted `q`, leader, or line break is text and never a
-/// key. A smaller group goes on as its keys, as read, so a lone text key
-/// waits out the wait first.
+/// So is a press of a character with ctrl and alt both held, with or without
+/// Shift, because Windows reports AltGr as the two together. `screens::typed`
+/// decides that one, so a group and a text input agree on it. Each input read
+/// inside the group restarts the wait, and the group closes when the wait
+/// runs out with nothing read. A group of `PASTE_KEYS` text presses or more
+/// goes on as one paste that holds their text, with Enter as a line break. So
+/// a pasted `q`, leader, or line break is text and never a key. A smaller
+/// group goes on as its keys, as read, so a lone text key waits out the wait
+/// first.
 ///
 /// Any other key press closes the group and goes on after it. A resize goes
 /// on after the group too, and doesn't close it. A release never opens a
@@ -444,7 +447,10 @@ fn typed(key: &KeyEvent) -> Option<char> {
 	}
 	let plain = KeyModifiers::SHIFT.contains(key.modifiers);
 	match key.code {
-		KeyCode::Char(ch) if plain => Some(ch),
+		// A control character with no modifier types nothing in an input,
+		// and it is text here all the same. An input drops it from a paste,
+		// and as a key it would split the paste.
+		KeyCode::Char(ch) if plain || screens::typed(*key).is_some() => Some(ch),
 		// A pasted line feed.
 		KeyCode::Enter if plain || key.modifiers == KeyModifiers::CONTROL => Some('\n'),
 		KeyCode::Tab if plain => Some('\t'),
