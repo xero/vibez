@@ -12,7 +12,7 @@ use std::{
 	panic::{self, PanicHookInfo, UnwindSafe},
 	process,
 	sync::{
-		OnceLock,
+		Mutex, MutexGuard, OnceLock, PoisonError,
 		atomic::{AtomicBool, Ordering::Relaxed},
 		mpsc::Sender,
 	},
@@ -24,7 +24,7 @@ use crossterm::{
 	event::{self, Event as Input},
 	terminal::{EnterAlternateScreen, enable_raw_mode, is_raw_mode_enabled},
 };
-use ratatui::{DefaultTerminal, Terminal, backend::CrosstermBackend};
+use ratatui::{DefaultTerminal, Frame, Terminal, backend::CrosstermBackend};
 
 use crate::app::Event;
 
@@ -34,11 +34,40 @@ thread_local! {
 	// Set on a thread from the panic of a guarded read there until the guard
 	// has caught it.
 	static UNWINDING: Cell<bool> = const { Cell::new(false) };
+	// Set on a thread while it holds the terminal lock.
+	static HELD: Cell<bool> = const { Cell::new(false) };
 }
 
 // Set while vibez holds the terminal, from before the first step of taking
-// it.
+// it until after the last step of giving it back.
 static TAKEN: AtomicBool = AtomicBool::new(false);
+
+// The terminal lock. Everything that writes to the terminal or changes its
+// mode runs under it: the setup, each frame, the restore, and the hook's
+// restore. The hook never lets go of it, so nothing follows its restore.
+static LOCK: Mutex<()> = Mutex::new(());
+
+// The terminal lock, held by the thread that made this.
+struct Held {
+	_lock: MutexGuard<'static, ()>,
+}
+
+impl Held {
+	// Waits for the lock. The thread must not hold it already.
+	fn wait() -> Self {
+		// The lock guards no data, so one that a panic poisoned is as good
+		// as new.
+		let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+		HELD.set(true);
+		Self { _lock }
+	}
+}
+
+impl Drop for Held {
+	fn drop(&mut self) {
+		HELD.set(false);
+	}
+}
 
 type Hook = Box<dyn Fn(&PanicHookInfo<'_>) + Sync + Send>;
 
@@ -75,6 +104,14 @@ pub fn guard<T>(read: impl FnOnce() -> T + UnwindSafe) -> Option<T> {
 /// because every frame hides it and the exit drops nothing, so the terminal
 /// handle never gets to show it.
 ///
+/// The hook takes the terminal lock before it looks at the terminal, and it
+/// still holds the lock when the process ends. A frame that is being drawn
+/// ends first, a setup that is running finishes first, and nothing reaches
+/// the terminal after the restore. A panic on the thread that holds the
+/// lock, such as one inside a draw, can't wait for it, so there the hook
+/// restores at once. That thread writes nothing more, and the lock stays
+/// held.
+///
 /// A guarded read's panic can meet a second one, from a drop that panics
 /// while the first unwinds. No guard can catch that one, because Rust aborts
 /// a thread that panics while it unwinds. The hook can't ask Rust whether
@@ -92,10 +129,8 @@ pub fn hook() {
 		if guarded && !UNWINDING.replace(true) {
 			return;
 		}
-		if TAKEN.load(Relaxed) {
-			restore();
-			let _ = crossterm::execute!(io::stdout(), cursor::Show);
-		}
+		let _held = (!HELD.get()).then(Held::wait);
+		leave();
 		if let Some(print) = PRINT.get() {
 			print(info);
 		}
@@ -114,7 +149,11 @@ pub fn hook() {
 /// The steps are the ones ratatui's own init runs, made here because that
 /// init first puts a panic hook of its own over vibez's. Its hook restores
 /// the terminal on every panic, a guarded one included.
+///
+/// The whole setup runs under the terminal lock, so the hook restores before
+/// the first step or after the last one, and never between two.
 pub fn init() -> io::Result<DefaultTerminal> {
+	let _held = Held::wait();
 	// With no hook from ratatui, vibez's hook is all that undoes the setup
 	// for a panic that ends vibez part way through it, so the mark goes up
 	// before the first step.
@@ -139,11 +178,35 @@ fn take() -> io::Result<DefaultTerminal> {
 	Terminal::new(CrosstermBackend::new(io::stdout()))
 }
 
-pub fn restore() {
-	TAKEN.store(false, Relaxed);
+/// Draws one frame under the terminal lock, so no part of it lands on a
+/// terminal that the hook has given back.
+pub fn draw(terminal: &mut DefaultTerminal, frame: impl FnOnce(&mut Frame)) -> io::Result<()> {
+	let _held = Held::wait();
+	terminal.draw(frame).map(|_| ())
+}
+
+/// Gives the terminal back when the loop ends. It takes the handle, whose
+/// drop writes to the terminal, so that write comes under the terminal lock
+/// with the rest and none can follow.
+pub fn restore(terminal: DefaultTerminal) {
+	let _held = Held::wait();
+	drop(terminal);
+	leave();
+}
+
+// Puts the terminal back as vibez found it, when vibez holds it. The caller
+// holds the terminal lock. The cursor is shown here, because the hook has no
+// handle to drop. The mark comes down last, so a panic on this thread part
+// way through runs every step again.
+fn leave() {
+	if !TAKEN.load(Relaxed) {
+		return;
+	}
 	#[cfg(unix)]
 	paste_off();
 	ratatui::restore();
+	let _ = crossterm::execute!(io::stdout(), cursor::Show);
+	TAKEN.store(false, Relaxed);
 }
 
 /// Turns on the terminal's bracketed paste, so a paste arrives as one event.

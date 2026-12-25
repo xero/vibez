@@ -415,7 +415,7 @@ pub fn run(settings: Settings, queue: Vec<PathBuf>, library: Option<Vec<PathBuf>
 	let mut terminal = term::init().context("can't take the terminal")?;
 	term::input(tx);
 	let out = app.run(&mut terminal, &rx);
-	term::restore();
+	term::restore(terminal);
 	out
 }
 
@@ -559,7 +559,7 @@ impl App {
 	fn run(&mut self, terminal: &mut DefaultTerminal, events: &Receiver<Event>) -> Result<()> {
 		while !self.quit {
 			let now = Instant::now();
-			terminal.draw(|frame| {
+			term::draw(terminal, |frame| {
 				shell::draw(&mut self.shell, &self.shared, &self.settings, frame, now)
 			})?;
 			// Sleep until the frame changes on its own. With nothing pending
