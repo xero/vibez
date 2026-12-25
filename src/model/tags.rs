@@ -1397,13 +1397,13 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 	// iTunes wrote a plain number there. One reading holds for the whole
 	// tag, so the frames are walked both ways. Sizes under 128 read the same
 	// both ways. Where the two walks differ, a walk counts only when nothing
-	// but $00 follows its last frame, because the wrong reading cuts a frame
-	// short and leaves the rest of it there. Both walks can count. A frame of
-	// 128 bytes or more near the end of a well formed tag reads as a plain
-	// number too, with a body that runs on into the padding. The synchsafe
-	// walk is the document's, so it is taken first. Taking it by mistake
-	// loses nothing, since only $00 bytes are behind it and a save writes
-	// them back.
+	// but $00 follows its last frame. The synchsafe walk is the document's,
+	// so it is taken first. Taking it by mistake loses nothing, because a
+	// save writes each size with the bytes the file holds, and $00 bytes
+	// where the walk found them. The plain walk is the longer one, and
+	// taking it by mistake would fold the frames behind a frame into that
+	// frame's body. So `frames` gives a plain walk only for a tag that reads
+	// no other way, and a tag that could be read both ways is not walked.
 	let plain = frames(rest, version, own, false);
 	let (frames, padding) = match version {
 		4 => {
@@ -1460,6 +1460,17 @@ fn frames(mut rest: &[u8], version: u8, own: bool, safe: bool) -> Option<(Vec<He
 			false => number(sized),
 		};
 		let body = rest.get(head..)?.get(..size)?;
+		// A plain size that is a synchsafe integer too reads two ways, and
+		// the plain number is the larger. ID3v2.4.0-structure §3.3,
+		// Padding, allows nothing between two frames, so what follows a
+		// frame is a frame, padding, or the tag's end. The plain reading is
+		// the right one only when neither a $00 byte nor a frame is where
+		// the shorter frame would end. Otherwise a frame may start there,
+		// and this reading would take it into the body.
+		let short = seven(sized).filter(|short| !safe && version == 4 && *short < size);
+		if short.is_some_and(|short| body[short] == 0 || framed(&rest[head + short..], version)) {
+			return None;
+		}
 		let mut header = rest[..head].to_vec();
 		if version == 4 {
 			header[4..8].copy_from_slice(&synchsafe(size)?);
@@ -1479,19 +1490,25 @@ fn frames(mut rest: &[u8], version: u8, own: bool, safe: bool) -> Option<(Vec<He
 // be its padding. ID3v2.4.0-structure §3.3, Padding, has padding as $00
 // bytes, and programs leave other bytes behind the first. They count as
 // padding only while they can be neither a frame nor audio, because a save
-// writes $00 over them. A frame is an ID and a size that fits what follows
-// it, by either reading of a v2.4 size. Audio is the sync of ID3v2.3 §5,
-// The unsynchronisation scheme: a $FF byte and a byte with its top three
-// bits set. A tag whose size takes in the start of the audio holds one.
+// writes $00 over them. Audio is the sync of ID3v2.3 §5, The
+// unsynchronisation scheme: a $FF byte and a byte with its top three bits
+// set. A tag whose size takes in the start of the audio holds one.
 fn spare(rest: &[u8], version: u8) -> bool {
-	let (name, head) = if version == 2 { (3, 6) } else { (4, 10) };
 	let sync = |pair: &[u8]| pair[0] == 0xff && pair[1] >= 0xe0;
-	let framed = |(at, header): (usize, &[u8])| {
-		let (id, sized) = header[..2 * name].split_at(name);
-		let size = seven(sized).filter(|_| version == 4);
-		printable(id) && size.unwrap_or_else(|| number(sized)) <= rest.len() - at - head
+	!rest.windows(2).any(sync) && !(0..rest.len()).any(|at| framed(&rest[at..], version))
+}
+
+// Whether `rest` starts with what reads as a frame of a tag of `version`: an
+// ID and a size that fits what follows its header, by either reading of a
+// v2.4 size.
+fn framed(rest: &[u8], version: u8) -> bool {
+	let (name, head) = if version == 2 { (3, 6) } else { (4, 10) };
+	let Some(header) = rest.get(..head) else {
+		return false;
 	};
-	!rest.windows(2).any(sync) && !rest.windows(head).enumerate().any(framed)
+	let (id, sized) = header[..2 * name].split_at(name);
+	let size = seven(sized).filter(|_| version == 4);
+	printable(id) && size.unwrap_or_else(|| number(sized)) <= rest.len() - head
 }
 
 // A number of eight bits to a byte, high byte first.

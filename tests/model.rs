@@ -2295,7 +2295,8 @@ fn sloppy() {
 	assert_eq!(saved.frames[1].1[..4], [0, 0, 2, 44]);
 
 	// The same tag with a $00 byte 172 bytes into the private frame's body.
-	// The frames don't end there, because other bytes than $00 follow.
+	// Padding starts with such a byte, so the frame may end there, with a
+	// synchsafe size. Nothing in the tag says which reading is right.
 	let mut ended = private.clone();
 	ended[172] = 0;
 	let sized = [&b"PRIV"[..], &300u32.to_be_bytes(), &[0, 0], &ended].concat();
@@ -2305,12 +2306,7 @@ fn sloppy() {
 		text(4, "TPE1", "an artist"),
 	]
 	.concat();
-	save(
-		"ended.mp3",
-		&id3(4, 0, &tag),
-		b"",
-		&[("PRIV", &ended), ("TPE1", artist)],
-	);
+	refuse("ended.mp3", &id3(4, 0, &tag));
 
 	// ID3v2.4.0-frames §4.8, Unsynchronised lyrics/text transcription. The
 	// body is an encoding byte, a language, a description and $00, and the
@@ -2353,6 +2349,18 @@ fn sloppy() {
 		&[("TPE1", artist), ("PRIV", &private)],
 	);
 	assert_eq!(saved.padding.len(), 1024);
+	// With other bytes in that padding, neither reading holds. The
+	// synchsafe one leaves them behind the frames, and the plain one would
+	// take them into the private frame's body.
+	let stuffed = [&[0; 4][..], &b"junk".repeat(5), &[0; 1000]].concat();
+	let tag = [
+		text(4, "TIT2", "a title"),
+		text(4, "TPE1", "an artist"),
+		frame(4, "PRIV", &private),
+		stuffed,
+	]
+	.concat();
+	refuse("stuffed.mp3", &id3(4, 0, &tag));
 
 	// One frame's size is a plain number, 200 as $00 00 00 C8, and the
 	// picture's is the synchsafe integer for 300. Neither reading walks the
@@ -2370,6 +2378,37 @@ fn sloppy() {
 	]
 	.concat();
 	refuse("mixed.mp3", &id3(4, 0, &tag));
+	// With $00 padding behind the frames, the 556 bytes fit, and they take
+	// the three frames behind the picture into its body. The private frame
+	// starts where the picture's synchsafe size ends, so the plain reading
+	// of that size doesn't hold either.
+	refuse("room.mp3", &id3(4, 0, &[&tag[..], &[0; 16]].concat()));
+	// The same frames and padding with every size a plain number, as old
+	// iTunes wrote them, read one way only. The picture's 300 is 172 as a
+	// synchsafe integer, and the $AA byte 172 bytes into its body starts
+	// neither a frame nor padding. `frame` builds a v2.3 frame with the same
+	// header and the plain number.
+	let tag = [
+		text(4, "TIT2", "a title"),
+		frame(3, "APIC", &cover),
+		frame(3, "PRIV", &short),
+		text(4, "TPE1", "an artist"),
+		text(4, "TALB", "an album"),
+		vec![0; 16],
+	]
+	.concat();
+	let saved = save(
+		"itunes.mp3",
+		&id3(4, 0, &tag),
+		b"",
+		&[
+			("APIC", &cover),
+			("PRIV", &short),
+			("TPE1", artist),
+			("TALB", b"\0an album"),
+		],
+	);
+	assert_eq!(saved.padding.len(), 16);
 
 	// ID3v2.3 §3.3, ID3v2 frame overview, makes a frame's ID of A to Z and
 	// 0 to 9. These two have a lowercase letter and a hyphen.
