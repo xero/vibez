@@ -373,6 +373,11 @@ impl Tags {
 				tags.length = mp3.file.properties().duration();
 				tags.fields = mp3.fields();
 				tags.rows = mp3.file.id3v2().map(rows).unwrap_or_default();
+				// The date frames of a v2.2 tag that the date doesn't show
+				// follow the reader's rows, which keep no place in the tag to
+				// put them at.
+				let undated = mp3.walk.as_ref().map(Walk::undated);
+				tags.rows.extend(undated.unwrap_or_default());
 				// The lock is looked up here and not in `Source::read`, so a
 				// save makes its own check and gives its own reason. A lock
 				// set or lifted later shows at the next read.
@@ -914,7 +919,7 @@ impl Mp3 {
 		let tag = self.file.id3v2().unwrap_or(&none);
 		Field::ALL.map(|field| {
 			let mut value = match (walk.version, field) {
-				(2, Field::Date) => shown(&walk.date()),
+				(2, Field::Date) => shown(&walk.date().0),
 				_ => value(tag, field),
 			};
 			// ID3v2.3 §3.3.1, Frame header flags: a frame flagged read only
@@ -1026,28 +1031,47 @@ impl Walk {
 		self.known() & 0x30
 	}
 
-	// The date of a v2.2 tag. ID3v2.2.0 §4.2.1: `TYE` is a year of four
+	// The date of a v2.2 tag, and how many of `TYE`, `TDA`, and `TIM` it
+	// takes, in that order. ID3v2.2.0 §4.2.1: `TYE` is a year of four
 	// digits, `TDA` a day and a month as DDMM, and `TIM` an hour and a
 	// minute as HHMM. A day needs a year in front of it, and a time needs a
 	// day, as in the timestamps the other fields show. The last frame of an
 	// ID counts, as with the reader.
-	fn date(&self) -> String {
+	fn date(&self) -> (String, usize) {
 		let held = |id: &str| {
 			let frame = self.frames.iter().rev().find(|frame| frame.id == id)?;
 			text(&frame.body)
 		};
 		let digits = |text: &String| text.len() == 4 && text.bytes().all(|b| b.is_ascii_digit());
 		let ids = Field::Date.ids(2);
-		let mut date = held(ids[0]).unwrap_or_default();
+		let (mut date, mut taken) = (held(ids[0]).unwrap_or_default(), 1);
 		if digits(&date)
 			&& let Some(day) = held(ids[1]).filter(digits)
 		{
 			date += &format!("-{}-{}", &day[2..], &day[..2]);
+			taken = 2;
 			if let Some(time) = held(ids[2]).filter(digits) {
 				date += &format!("T{}:{}", &time[..2], &time[2..]);
+				taken = 3;
 			}
 		}
-		date
+		(date, taken)
+	}
+
+	// A row for each date frame of a v2.2 tag that the date doesn't show:
+	// `TRD`, and a `TDA` or a `TIM` the date has no use for. The reader
+	// never gets these frames, so their rows come from the walk.
+	fn undated(&self) -> Vec<Row> {
+		let left = &Field::Date.ids(2)[self.date().1..];
+		let left = |frame: &&Held| self.version == 2 && left.contains(&&frame.id[..]);
+		let row = |frame: &Held| Row {
+			name: frame.id.clone(),
+			text: match text(&frame.body) {
+				Some(text) => line(&text),
+				None => format!("{} bytes", frame.body.len()),
+			},
+		};
+		self.frames.iter().filter(left).map(row).collect()
 	}
 
 	// The tag's bytes with `frames` in it: the header, the frames, the

@@ -2765,4 +2765,38 @@ fn v22_date() {
 	);
 	assert_eq!(Tags::read(&file).field(Field::Date).text, "2002-03-04");
 	assert!(clean(&dir));
+
+	// A date frame the date doesn't show is a row under its ID. `TRD` is one
+	// in any tag. `TDA` is one with no year of four digits in front of it,
+	// and `TIM` is one with no day.
+	let trd = "4th-7th June, 12th June";
+	for (name, held, date, rows) in [
+		("trd.mp3", vec![("TRD", "1999")], "", vec![("TRD", "1999")]),
+		(
+			"tda.mp3",
+			vec![("TDA", "2506"), ("TIM", "1234")],
+			"",
+			vec![("TDA", "2506"), ("TIM", "1234")],
+		),
+		(
+			"tim.mp3",
+			vec![("TYE", "1999"), ("TIM", "1234")],
+			"1999",
+			vec![("TIM", "1234")],
+		),
+		(
+			"tye.mp3",
+			vec![("TYE", "1999"), ("TDA", "2506"), ("TRD", trd)],
+			"1999-06-25",
+			vec![("TRD", trd)],
+		),
+	] {
+		let held = held.iter().map(|(id, value)| text(2, id, value));
+		let tag = [text(2, "TT2", "a title"), held.collect::<Vec<_>>().concat()].concat();
+		let read = Tags::read(&mp3(dir.join(name), &id3(2, 0, &tag), b""));
+		assert_eq!(read.locked, None, "{name}");
+		assert_eq!(read.field(Field::Date).text, date, "{name}");
+		let shown = read.rows.iter().map(|row| (&row.name[..], &row.text[..]));
+		assert_eq!(shown.collect::<Vec<_>>(), rows, "{name}");
+	}
 }
