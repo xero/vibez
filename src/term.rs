@@ -378,10 +378,10 @@ pub fn input(events: Sender<Event>) {
 /// decides that one, so a group and a text input agree on it. Each input read
 /// inside the group restarts the wait, and the group closes when the wait
 /// runs out with nothing read. A group of `PASTE_KEYS` text presses or more
-/// goes on as one paste that holds their text, with Enter as a line break. So
-/// a pasted `q`, leader, or line break is text and never a key. A smaller
-/// group goes on as its keys, as read, so a lone text key waits out the wait
-/// first.
+/// goes on as one paste that holds their text, with Enter as a line break. In
+/// such a paste a `q`, a leader that is a character, or a line break is text
+/// and never a key. A smaller group goes on as its keys, as read, so a lone
+/// text key waits out the wait first.
 ///
 /// Any other key press closes the group and goes on after it. A resize goes
 /// on after the group too, and doesn't close it. A release never opens a
@@ -389,10 +389,12 @@ pub fn input(events: Sender<Event>) {
 /// group caught go on after its paste, because `App::turn` ends a held key's
 /// merge on a release.
 ///
-/// The rule has three limits. A paste of one character is still a key. Two
-/// keys struck within the wait of each other read as a paste, which does
-/// nothing with no input open. A pasted emoji is lost, because crossterm
-/// 0.29.0 makes no event for one.
+/// The rule has three limits. A paste of one text press is still a key, so a
+/// `q` or a line break pasted alone acts as that key. Two text keys struck
+/// within the wait of each other read as a paste, which does nothing with no
+/// input open, and a ctrl+Enter or a ctrl+alt chord on a character is a text
+/// key there. A pasted emoji is lost, because crossterm 0.29.0 makes no event
+/// for one.
 ///
 /// A test calls this, because `input` reads the real terminal.
 pub fn step(
