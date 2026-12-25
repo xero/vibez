@@ -1,0 +1,387 @@
+//  _____      ___ _________  _____      _______
+// _\    |____:_   \    __  \/   _//___ \\___   \_
+// \     |     /   |    !   /   _)    //    _____/
+//  \    :    /    |    |   \   |     |     |    |
+//   \       /:    |__  :    \  :     |     :    |
+//    \  __// |    /  \      /_       :       ___:
+//     \//     \\_/    \____// \\_____X0____//
+
+use std::{collections::VecDeque, io, time::Duration};
+
+use crossterm::event::{
+	Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
+};
+use vibez::{app::Event, term};
+
+// The wait the tests hand the step. The step takes any wait, and each time in
+// a script is set against this one.
+const WAIT: Duration = Duration::from_millis(10);
+
+/// One line of a script: the time the terminal has it to read, in
+/// milliseconds on the script's own clock, and the input or the read error.
+type Line = (u64, io::Result<Input>);
+
+/// A terminal that plays a script back. No test sleeps, because a read that
+/// waits moves the script's clock and no other.
+struct Script {
+	now: u64,
+	lines: VecDeque<Line>,
+	// The wait of each read, in the order the step asked.
+	asked: Vec<Option<Duration>>,
+}
+
+impl Script {
+	fn read(&mut self, wait: Option<Duration>) -> io::Result<Option<Input>> {
+		self.asked.push(wait);
+		let end = wait.map(|wait| self.now + wait.as_millis() as u64);
+		let at = self.lines.front().map(|line| line.0);
+		match (at, end) {
+			// The real read would block for good.
+			(None, None) => panic!("a read with no wait, past the end of the script"),
+			(at, Some(end)) if at.is_none_or(|at| at >= end) => {
+				self.now = end;
+				Ok(None)
+			}
+			_ => {
+				let (at, input) = self.lines.pop_front().unwrap();
+				self.now = self.now.max(at);
+				input.map(Some)
+			}
+		}
+	}
+}
+
+/// Steps through `lines` until they are read out. It gives the events of each
+/// step, and the wait of each read.
+fn play<const N: usize>(
+	lines: [Line; N],
+	wait: Option<Duration>,
+) -> (Vec<Vec<Event>>, Vec<Option<Duration>>) {
+	let mut script = Script {
+		now: 0,
+		lines: lines.into(),
+		asked: Vec::new(),
+	};
+	let mut steps = Vec::new();
+	while !script.lines.is_empty() {
+		steps.push(term::step(&mut |wait| script.read(wait), wait));
+	}
+	(steps, script.asked)
+}
+
+/// Checks the events of each step. `Event` holds the player's types and has
+/// no equality, so the two sides are compared as they print.
+#[track_caller]
+fn same<const N: usize>(got: &[Vec<Event>], want: [&[Event]; N]) {
+	assert_eq!(format!("{got:#?}"), format!("{want:#?}"));
+}
+
+fn key(code: KeyCode, mods: KeyModifiers, kind: KeyEventKind) -> KeyEvent {
+	KeyEvent::new_with_kind(code, mods, kind)
+}
+
+// A press of a key with no modifier.
+fn down(code: KeyCode) -> KeyEvent {
+	key(code, KeyModifiers::NONE, KeyEventKind::Press)
+}
+
+// A release of a key with no modifier.
+fn up(code: KeyCode) -> KeyEvent {
+	key(code, KeyModifiers::NONE, KeyEventKind::Release)
+}
+
+fn ch(ch: char) -> KeyCode {
+	KeyCode::Char(ch)
+}
+
+// A script's line for a key.
+fn line(at: u64, key: KeyEvent) -> Line {
+	(at, Ok(Input::Key(key)))
+}
+
+fn mouse() -> Input {
+	Input::Mouse(MouseEvent {
+		kind: MouseEventKind::Moved,
+		column: 0,
+		row: 0,
+		modifiers: KeyModifiers::NONE,
+	})
+}
+
+#[test]
+fn paste_group() {
+	// Two text presses within the wait of each other are a paste, the
+	// smallest one. The first read blocks, and each read after it waits.
+	let (steps, asked) = play([line(0, down(ch('a'))), line(1, down(ch('b')))], Some(WAIT));
+	same(&steps, [&[Event::Paste("ab".into())]]);
+	assert_eq!(asked, [None, Some(WAIT), Some(WAIT)]);
+
+	// A paste as Windows sends it, a press and a release for each character.
+	// Each event comes 6 ms after the one before, so the whole paste takes
+	// far longer than one wait, and the wait starts again at each event. A
+	// capital comes with Shift, a line break is Enter, and a tab is Tab. The
+	// releases the group caught follow the paste.
+	let shift = |kind| key(ch('W'), KeyModifiers::SHIFT, kind);
+	let keys = [
+		down(ch('q')),
+		up(ch('q')),
+		down(ch(' ')),
+		up(ch(' ')),
+		shift(KeyEventKind::Press),
+		shift(KeyEventKind::Release),
+		down(KeyCode::Enter),
+		up(KeyCode::Enter),
+		down(KeyCode::Tab),
+		up(KeyCode::Tab),
+		down(ch('é')),
+		up(ch('é')),
+	];
+	let mut at = 0;
+	let lines = keys.map(|key| {
+		at += 6;
+		line(at, key)
+	});
+	let (steps, _) = play(lines, Some(WAIT));
+	let releases = keys
+		.into_iter()
+		.filter(|key| key.kind == KeyEventKind::Release);
+	let mut want = vec![Event::Paste("q W\n\té".into())];
+	want.extend(releases.map(Event::Key));
+	same(&steps, [&want]);
+}
+
+#[test]
+fn lone_key() {
+	let j = ch('j');
+
+	// Two taps of one key. The first tap's release comes within the wait of
+	// its press, so the group catches it, and the wait then runs out before
+	// the second press. Each tap goes on as its press and then its release.
+	let taps = [
+		line(0, down(j)),
+		line(3, up(j)),
+		line(20, down(j)),
+		line(23, up(j)),
+	];
+	let (steps, _) = play(taps, Some(WAIT));
+	let tap = [Event::Key(down(j)), Event::Key(up(j))];
+	same(&steps, [&tap, &tap]);
+
+	// A release that comes after the wait ran out goes on alone, and so does
+	// a lone Enter or Tab, which stays a key.
+	let slow = [
+		line(0, down(j)),
+		line(50, up(j)),
+		line(100, down(KeyCode::Enter)),
+		line(150, down(KeyCode::Tab)),
+	];
+	let (steps, _) = play(slow, Some(WAIT));
+	same(
+		&steps,
+		[
+			&[Event::Key(down(j))],
+			&[Event::Key(up(j))],
+			&[Event::Key(down(KeyCode::Enter))],
+			&[Event::Key(down(KeyCode::Tab))],
+		],
+	);
+}
+
+#[test]
+fn group_ends() {
+	let press = |code, mods| key(code, mods, KeyEventKind::Press);
+	for end in [
+		down(KeyCode::Left),
+		down(KeyCode::Esc),
+		down(KeyCode::Backspace),
+		press(ch('c'), KeyModifiers::CONTROL),
+		press(ch('x'), KeyModifiers::ALT),
+	] {
+		// The key lands in the middle of four text presses, all within the
+		// wait. The two before it are one paste, the key follows them, and
+		// the two after it are the next paste.
+		let lines = [
+			line(0, down(ch('a'))),
+			line(1, down(ch('b'))),
+			line(2, end),
+			line(3, down(ch('c'))),
+			line(4, down(ch('d'))),
+		];
+		let (steps, _) = play(lines, Some(WAIT));
+		same(
+			&steps,
+			[
+				&[Event::Paste("ab".into()), Event::Key(end)],
+				&[Event::Paste("cd".into())],
+			],
+		);
+
+		// A group short of a paste goes first too, as its press and the
+		// release it caught. The key opens no group of its own, so the `q`
+		// after it is a lone key.
+		let lines = [
+			line(0, down(ch('a'))),
+			line(1, up(ch('a'))),
+			line(2, end),
+			line(3, down(ch('q'))),
+		];
+		let (steps, _) = play(lines, Some(WAIT));
+		same(
+			&steps,
+			[
+				&[
+					Event::Key(down(ch('a'))),
+					Event::Key(up(ch('a'))),
+					Event::Key(end),
+				],
+				&[Event::Key(down(ch('q')))],
+			],
+		);
+	}
+}
+
+#[test]
+fn group_others() {
+	// A resize, two focus changes, and a mouse move inside a paste. None of
+	// them splits it. The resize goes on after the group, and the rest go
+	// nowhere.
+	let lines = [
+		line(0, down(ch('a'))),
+		(1, Ok(Input::Resize(80, 24))),
+		(2, Ok(Input::FocusLost)),
+		line(3, down(ch('b'))),
+		(4, Ok(mouse())),
+		(5, Ok(Input::FocusGained)),
+		line(6, up(ch('b'))),
+	];
+	let (steps, _) = play(lines, Some(WAIT));
+	same(
+		&steps,
+		[&[
+			Event::Paste("ab".into()),
+			Event::Key(up(ch('b'))),
+			Event::Resize,
+		]],
+	);
+
+	// The same holds in a group short of a paste.
+	let lines = [
+		line(0, down(ch('a'))),
+		(1, Ok(Input::Resize(80, 24))),
+		(2, Ok(Input::FocusLost)),
+		line(3, up(ch('a'))),
+	];
+	let (steps, _) = play(lines, Some(WAIT));
+	same(
+		&steps,
+		[&[
+			Event::Key(down(ch('a'))),
+			Event::Key(up(ch('a'))),
+			Event::Resize,
+		]],
+	);
+
+	// A read error inside a group. The group goes first, as a paste or as
+	// its key, and the step's last event is the hangup that stops the
+	// caller.
+	let gone = || Err(io::Error::other("the terminal is gone"));
+	let lines = [line(0, down(ch('a'))), line(1, down(ch('b'))), (2, gone())];
+	let (steps, _) = play(lines, Some(WAIT));
+	same(&steps, [&[Event::Paste("ab".into()), Event::Hangup]]);
+	let (steps, _) = play([line(0, down(ch('a'))), (1, gone())], Some(WAIT));
+	same(&steps, [&[Event::Key(down(ch('a'))), Event::Hangup]]);
+}
+
+#[test]
+fn release_only() {
+	// Releases that carry a character with no press before them, the form
+	// crossterm 0.29.0 gives an Alt code. Each goes on as a release, alone.
+	// Neither opens a group, so no read waits.
+	let lines = [line(0, up(ch('é'))), line(1, up(ch('ñ')))];
+	let (steps, asked) = play(lines, Some(WAIT));
+	same(
+		&steps,
+		[&[Event::Key(up(ch('é')))], &[Event::Key(up(ch('ñ')))]],
+	);
+	assert_eq!(asked, [None, None]);
+
+	// Inside a group such a release adds no text. One press and two
+	// releases are a lone key, with the releases after it.
+	let lines = [
+		line(0, down(ch('a'))),
+		line(1, up(ch('é'))),
+		line(2, up(ch('a'))),
+	];
+	let (steps, _) = play(lines, Some(WAIT));
+	same(
+		&steps,
+		[&[
+			Event::Key(down(ch('a'))),
+			Event::Key(up(ch('é'))),
+			Event::Key(up(ch('a'))),
+		]],
+	);
+
+	// A paste's text holds its presses only. The releases follow it, and
+	// that goes for a release of Enter as well.
+	let lines = [
+		line(0, down(ch('a'))),
+		line(1, up(ch('é'))),
+		line(2, down(ch('b'))),
+		line(3, up(KeyCode::Enter)),
+	];
+	let (steps, _) = play(lines, Some(WAIT));
+	same(
+		&steps,
+		[&[
+			Event::Paste("ab".into()),
+			Event::Key(up(ch('é'))),
+			Event::Key(up(KeyCode::Enter)),
+		]],
+	);
+}
+
+#[test]
+fn no_wait() {
+	// Every kind of input, a millisecond apart, with the wait off. Each one
+	// maps as the input thread always mapped it: a key, a paste, and a
+	// resize to one event each, in order, a focus change and a mouse move
+	// to none, and a read error to the hangup. Keys this close together
+	// stay keys, and no read waits.
+	let ctrl = key(ch('c'), KeyModifiers::CONTROL, KeyEventKind::Press);
+	let inputs = [
+		Ok(Input::Key(down(ch('a')))),
+		Ok(Input::Key(down(ch('b')))),
+		Ok(Input::Key(up(ch('b')))),
+		Ok(Input::Key(down(KeyCode::Enter))),
+		Ok(Input::FocusGained),
+		Ok(Input::Key(down(KeyCode::Left))),
+		Ok(Input::Paste("x\ny".into())),
+		Ok(mouse()),
+		Ok(Input::Resize(80, 24)),
+		Ok(Input::FocusLost),
+		Ok(Input::Key(ctrl)),
+		Err(io::Error::other("the terminal is gone")),
+	];
+	let mut at = 0;
+	let lines = inputs.map(|input| {
+		at += 1;
+		(at, input)
+	});
+	let (steps, asked) = play(lines, None);
+	same(
+		&steps,
+		[
+			&[Event::Key(down(ch('a')))],
+			&[Event::Key(down(ch('b')))],
+			&[Event::Key(up(ch('b')))],
+			&[Event::Key(down(KeyCode::Enter))],
+			&[Event::Key(down(KeyCode::Left))],
+			&[Event::Paste("x\ny".into())],
+			&[Event::Resize],
+			&[Event::Key(ctrl)],
+			&[Event::Hangup],
+		],
+	);
+	assert_eq!(asked, [None; 12]);
+}
