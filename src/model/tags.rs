@@ -1415,7 +1415,7 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 		}
 		_ => plain,
 	}
-	.filter(|(_, rest)| spare(rest, version))?;
+	.filter(|(_, rest)| spare(rest, version, bytes.get(end - footer)))?;
 	Some(Walk {
 		version,
 		revision,
@@ -1487,15 +1487,18 @@ fn frames(mut rest: &[u8], version: u8, own: bool, safe: bool) -> Option<(Vec<He
 }
 
 // Whether `rest`, the bytes behind the last frame of a tag of `version`, can
-// be its padding. ID3v2.4.0-structure §3.3, Padding, has padding as $00
-// bytes, and programs leave other bytes behind the first. They count as
-// padding only while they can be neither a frame nor audio, because a save
-// writes $00 over them. Audio is the sync of ID3v2.3 §5, The
-// unsynchronisation scheme: a $FF byte and a byte with its top three bits
-// set. A tag whose size takes in the start of the audio holds one.
-fn spare(rest: &[u8], version: u8) -> bool {
-	let sync = |pair: &[u8]| pair[0] == 0xff && pair[1] >= 0xe0;
-	!rest.windows(2).any(sync) && !(0..rest.len()).any(|at| framed(&rest[at..], version))
+// be its padding. `next` is the byte that follows them in the file.
+// ID3v2.4.0-structure §3.3, Padding, has padding as $00 bytes, and programs
+// leave other bytes behind the first. They count as padding only while they
+// can be neither a frame nor audio, because a save writes $00 over them.
+// Audio is the sync of ID3v2.3 §5, The unsynchronisation scheme: a $FF byte
+// and a byte with its top three bits set. A tag whose size takes in the
+// start of the audio holds one. When the size is one byte too large, the
+// $FF is the last byte here and the other byte is `next`.
+fn spare(rest: &[u8], version: u8, next: Option<&u8>) -> bool {
+	let sync = |(byte, next): (&u8, &u8)| *byte == 0xff && *next >= 0xe0;
+	let audio = rest.iter().zip(rest.iter().skip(1).chain(next)).any(sync);
+	!audio && !(0..rest.len()).any(|at| framed(&rest[at..], version))
 }
 
 // Whether `rest` starts with what reads as a frame of a tag of `version`: an

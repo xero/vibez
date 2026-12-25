@@ -2461,6 +2461,9 @@ fn sloppy() {
 	let held = [&pair(3)[..], &[0; 16]].concat();
 	assert_eq!(audio[..2], [0xff, 0xfb]);
 	refuse("large.mp3", &sized(held.len() + 500, &held));
+	// At one byte too large, the tag takes in the sync's $FF alone, and
+	// the byte with the three set bits is the first one behind the tag.
+	refuse("one.mp3", &sized(held.len() + 1, &held));
 	// And this size is 4 bytes too small, so the artist's frame runs past
 	// the tag's end. At 15 bytes too small, the tag ends inside that frame's
 	// header.
