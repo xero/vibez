@@ -1403,7 +1403,7 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 	// where the walk found them. The plain walk is the longer one, and
 	// taking it by mistake would fold the frames behind a frame into that
 	// frame's body. So `frames` gives a plain walk only for a tag that reads
-	// no other way, and a tag that could be read both ways is not walked.
+	// no other way, and a tag that neither walk proves is not walked.
 	let plain = frames(rest, version, own, false);
 	let (frames, padding) = match version {
 		4 => {
