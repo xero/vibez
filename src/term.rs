@@ -309,11 +309,16 @@ fn rush() -> Option<Held> {
 		}
 	};
 	let (done, wait) = mpsc::channel();
-	thread::spawn(move || {
+	// `thread::spawn` panics when the thread can't start, and the hook's
+	// wait for the lock is open ended. A thread that can't start is taken
+	// for a restore that didn't finish, so the signal still ends vibez.
+	let restore = thread::Builder::new().spawn(move || {
 		leave();
 		let _ = done.send(());
 	});
-	let _ = wait.recv_timeout(WAIT);
+	if restore.is_ok() {
+		let _ = wait.recv_timeout(WAIT);
+	}
 	held
 }
 
