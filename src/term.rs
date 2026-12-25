@@ -47,9 +47,10 @@ static TAKEN: AtomicBool = AtomicBool::new(false);
 // restore. The hook never lets go of it, so nothing follows its restore.
 static LOCK: Mutex<()> = Mutex::new(());
 
-// Set once the hook or a second signal starts to end vibez. No frame starts
-// after that, so the terminal lock comes free with the frame that is being
-// drawn, however fast the loop draws.
+// Set once the hook or a second signal starts to end vibez. `draw` checks it
+// before it waits for the terminal lock, and no frame gets past the check
+// after that. A frame that is already past it can still be drawn, and then
+// the lock comes free, however fast the loop draws.
 static ENDING: AtomicBool = AtomicBool::new(false);
 
 // The terminal lock, held by the thread that made this.
@@ -116,11 +117,13 @@ pub fn guard<T>(read: impl FnOnce() -> T + UnwindSafe) -> Option<T> {
 ///
 /// The hook takes the terminal lock before it looks at the terminal, and it
 /// still holds the lock when the process ends. A frame that is being drawn
-/// ends first and no other starts, a setup that is running finishes first,
-/// and nothing reaches the terminal after the restore. A panic on the thread
-/// that holds the lock, such as one inside a draw, can't wait for it, so
-/// there the hook restores at once. That thread writes nothing more, and the
-/// lock stays held.
+/// ends before the restore. So does one that is already past `draw`'s check
+/// when the hook begins, which can still be drawn whole. No frame gets past
+/// the check after that, a setup that is running finishes first, and nothing
+/// reaches the terminal after the restore. A panic on the thread that holds
+/// the lock, such as one inside a draw, can't wait for it, so there the hook
+/// restores at once. That thread writes nothing more, and the lock stays
+/// held.
 ///
 /// A guarded read's panic can meet a second one, from a drop that panics
 /// while the first unwinds. No guard can catch that one, because Rust aborts
@@ -187,8 +190,8 @@ fn take() -> io::Result<DefaultTerminal> {
 }
 
 /// Draws one frame under the terminal lock, so no part of it lands on a
-/// terminal that the hook has given back. Once the hook or a second signal
-/// has started to end vibez, this draws nothing and never returns.
+/// terminal that the hook has given back. A call that comes once the hook or
+/// a second signal has started to end vibez draws nothing and never returns.
 pub fn draw(terminal: &mut DefaultTerminal, frame: impl FnOnce(&mut Frame)) -> io::Result<()> {
 	while ENDING.load(Relaxed) {
 		thread::park();
@@ -282,13 +285,13 @@ pub fn signals(events: Sender<Event>) {
 
 // The second signal's restore, on the signal thread. Neither of its waits is
 // open ended, because the signal has to end vibez whatever the terminal
-// does. The loop starts no frame once `ENDING` is set, so the terminal lock
-// comes free with the frame that is being drawn. A draw that never returns
-// holds the lock for good, so after `WAIT` the restore goes ahead without
-// the lock, and part of that frame can then follow it. A terminal that takes
-// no more writes never lets the restore end, so the restore runs on a thread
-// of its own, and after `WAIT` the caller goes on without it and the
-// terminal stays as it is. The lock comes back when this got it.
+// does. No frame gets past `draw`'s check once `ENDING` is set, so the
+// terminal lock comes free with the last frame that did. A draw that never
+// returns holds the lock for good, so after `WAIT` the restore goes ahead
+// without the lock, and part of that frame can then follow it. A terminal
+// that takes no more writes never lets the restore end, so the restore runs
+// on a thread of its own, and after `WAIT` the caller goes on without it and
+// the terminal stays as it is. The lock comes back when this got it.
 #[cfg(unix)]
 fn rush() -> Option<Held> {
 	use std::{
