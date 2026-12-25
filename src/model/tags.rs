@@ -23,7 +23,7 @@ use lofty::{
 	file::{AudioFile, FileType, TaggedFile, TaggedFileExt},
 	id3::{
 		v1::GENRES,
-		v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame, upgrade_v2, upgrade_v3},
+		v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame},
 	},
 	mpeg::MpegFile,
 	picture::Picture,
@@ -1007,16 +1007,6 @@ impl Walk {
 		}
 	}
 
-	// The v2.4 name the reader gives a frame of an older tag.
-	fn newer<'a>(&self, id: &'a str) -> &'a str {
-		let newer = match self.version {
-			2 => upgrade_v2(id),
-			3 => upgrade_v3(id),
-			_ => None,
-		};
-		newer.unwrap_or(id)
-	}
-
 	// The header flags the tag's version defines. ID3v2.2.0 §3.1, ID3v2
 	// header, has two, ID3v2.3 §3.1 has three, and ID3v2.4.0-structure §3.1
 	// has four.
@@ -1089,13 +1079,31 @@ impl Walk {
 		Some(tag)
 	}
 
+	// Whether the reader has a form of its own for `frame`. It reads a tag
+	// that holds this frame alone, so the answer is the same wherever the
+	// frame sits in the file's tag. The $00 bytes behind the tag keep the
+	// reader's search for other tags at a file's end out of the frame. A
+	// frame the reader gives as bytes, or skips, has no form. One it fails
+	// on counts as having one, so a save keeps it.
+	fn parsed(&self, frame: &Held) -> bool {
+		let Some(tag) = self.tag(&[frame]) else {
+			return true;
+		};
+		let alone = [&tag[..], &[0; 256]].concat();
+		let options = ParseOptions::new().read_properties(false);
+		let formed = |frame: &Frame| !matches!(frame, Frame::Binary(_));
+		MpegFile::read_from(&mut Cursor::new(alone), options).map_or(true, |file| {
+			file.id3v2().is_some_and(|tag| tag.iter().any(formed))
+		})
+	}
+
 	// The tag a save writes: this one with a fresh frame for each of
 	// `writes`, at the start of the file. Every other frame stays as it is
 	// and where it is, but one: ID3v2.3 §3.3.1 and ID3v2.4.0-structure
 	// §4.1.1, Frame status flags, say to discard a frame that is unknown and
 	// has its tag alter preservation flag set when the tag is altered. A
-	// frame is unknown when the reader gives no frame of its ID a form of
-	// its own, which holds for an ID the reader skips too. `tag` is the
+	// frame of one of the ten fields is known whatever the reader makes of
+	// it, and so is any other frame the reader has a form for. `tag` is the
 	// reader's view of this tag. The new tag's bytes come back with it.
 	fn edit(
 		mut self,
@@ -1103,19 +1111,26 @@ impl Walk {
 		tag: Option<&Id3v2Tag>,
 	) -> Result<(Self, Vec<u8>)> {
 		let version = self.version;
-		let known = |id: &str| {
-			let parsed = |frame: &Frame| frame.id_str() == id && !matches!(frame, Frame::Binary(_));
-			tag.is_some_and(|tag| tag.iter().any(parsed))
+		let named = |id: &str| {
+			Field::ALL
+				.iter()
+				.any(|field| field.ids(version).contains(&id))
 		};
 		let mut frames = std::mem::take(&mut self.frames);
-		frames.retain(|frame| status(version, frame) & 0x80 == 0 || known(self.newer(&frame.id)));
+		frames.retain(|frame| {
+			status(version, frame) & 0x80 == 0 || named(&frame.id) || self.parsed(frame)
+		});
 		for (field, text) in writes {
-			// A fresh frame takes the place of the field's first frame. The
-			// frame of a field that had none goes in front of the others,
-			// because the reader loses its place behind a frame such as a
-			// URL with bytes after its $00, and finds no frame behind it.
+			// A fresh frame takes the place of the field's first frame when
+			// the reader shows the field. Otherwise it goes in front of the
+			// others, because the reader loses its place behind a frame such
+			// as a URL with bytes after its $00, and finds no frame behind
+			// it. A frame left there would not read back. The date of a v2.2
+			// tag is read from the walk, which finds it anywhere.
 			let old = spots(version, &frames, *field);
-			let at = old.first().copied().unwrap_or(0);
+			let seen = (version, *field) == (2, Field::Date)
+				|| tag.is_some_and(|tag| !value(tag, *field).text.is_empty());
+			let at = old.first().copied().filter(|_| seen).unwrap_or(0);
 			let ids = field.ids(version);
 			let new = match field {
 				_ if text.is_empty() => Some(Vec::new()),

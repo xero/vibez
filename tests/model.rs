@@ -2470,6 +2470,54 @@ fn frame_flags() {
 		assert_eq!(read.field(Field::Album).text, "an album");
 		assert_eq!(read.field(Field::Artist).locked, Some(tags::FLAGGED));
 	}
+
+	// ID3v2.3 §4.2.1, Text information frames - details. `TDAT` and `TIME`
+	// hold the date's day and its time, so the model knows them, though the
+	// reader folds them into another frame. The album's frame holds no
+	// byte, and the reader skips such a frame. Each of these has flag a set,
+	// and each stays through a save of the title, because a frame of one of
+	// the ten fields is known whatever the reader makes of it.
+	let tag = [
+		text(3, "TIT2", "a title"),
+		flagged(3, "TYER", [0x80, 0], b"\x001999"),
+		flagged(3, "TDAT", [0x80, 0], b"\x002506"),
+		flagged(3, "TIME", [0x80, 0], b"\x001234"),
+		flagged(3, "TALB", [0x80, 0], b""),
+	]
+	.concat();
+	let file = mp3(dir.join("dated.mp3"), &id3(3, 0, &tag), b"");
+	let before = laid(&fs::read(&file).unwrap()).frames;
+	assert_eq!(Tags::read(&file).locked, None);
+	tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
+	let after = laid(&fs::read(&file).unwrap()).frames;
+	assert!(after.len() == 5 && after[1..] == before[1..]);
+	let read = Tags::read(&file);
+	assert_eq!(read.field(Field::Date).text, "1999-06-25T12:34");
+
+	// The reader stops at the first $00 of a URL frame. With a byte after
+	// that $00, it reads no frame behind the URL. ID3v2.3 §4.2.1 has `TLAN`
+	// for the languages of the text, a frame the reader has a form for, so
+	// a save keeps this one, flag a and all, though the reader never gets
+	// to it. And a typed artist lands: its fresh frame goes in front of the
+	// others, where the reader finds it, and the old one goes.
+	let tag = [
+		text(3, "TIT2", "a title"),
+		frame(3, "WOAR", b"http://example.com/a\0junk"),
+		text(3, "TPE1", "an artist"),
+		text(3, "TALB", "an album"),
+		flagged(3, "TLAN", [0x80, 0], b"\0eng"),
+	]
+	.concat();
+	let file = mp3(dir.join("behind.mp3"), &id3(3, 0, &tag), b"");
+	let before = laid(&fs::read(&file).unwrap()).frames;
+	assert_eq!(Tags::read(&file).locked, None);
+	tags::save(&file, &edits(&[(Field::Artist, "new artist")])).unwrap();
+	let after = laid(&fs::read(&file).unwrap()).frames;
+	let ids: Vec<_> = after.iter().map(|frame| &frame.0[..]).collect();
+	assert_eq!(ids, ["TPE1", "TIT2", "WOAR", "TALB", "TLAN"]);
+	assert!(after[1..3] == before[..2] && after[3..] == before[3..]);
+	assert_eq!(Tags::read(&file).field(Field::Artist).text, "new artist");
+	assert!(clean(&dir));
 }
 
 #[test]
