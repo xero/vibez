@@ -1158,6 +1158,11 @@ impl Walk {
 		self.frames = frames;
 		self.flags &= self.kept();
 		self.lead = 0;
+		// ID3v2.4.0-structure §3.3, Padding: a tag with a footer must not
+		// have any padding.
+		if version == 4 && self.flags & 0x10 != 0 {
+			self.padding = 0;
+		}
 		let frames: Vec<_> = self.frames.iter().collect();
 		let tag = self.tag(&frames).ok_or_else(|| anyhow!(TOO_LARGE))?;
 		self.end = tag.len();

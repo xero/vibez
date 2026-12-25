@@ -2181,6 +2181,23 @@ fn tag_shape() {
 	assert_eq!(read.field(Field::Title).text, "a longer title");
 	assert_eq!(read.field(Field::Artist).text, "an artist");
 
+	// ID3v2.4.0-structure §3.3, Padding: a tag "MUST NOT have any padding
+	// when a tag footer is added to the tag". This one has a footer and 20
+	// bytes of padding, and the saved tag has the footer and none.
+	let held = [text(4, "TIT2", "a title"), vec![0; 20]].concat();
+	let head = id3(4, 0x10, &held);
+	let tag = [&head[..], b"3DI", &head[3..10]].concat();
+	let file = mp3(dir.join("padded.mp3"), &tag, b"");
+	assert_eq!(Tags::read(&file).locked, None);
+	tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let saved = laid(&after);
+	assert_eq!((after[5], saved.padding.len()), (0x10, 0));
+	let footer = &after[saved.end - 10..saved.end];
+	assert_eq!((&footer[..3], &footer[3..]), (&b"3DI"[..], &after[3..10]));
+	assert!(after[saved.end..] == audio);
+	assert_eq!(Tags::read(&file).field(Field::Title).text, "new title");
+
 	// A new tag has 1024 bytes of padding.
 	let file = mp3(dir.join("bare.mp3"), b"", b"");
 	tags::save(&file, &edits(&[(Field::Title, "first")])).unwrap();
