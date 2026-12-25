@@ -1281,11 +1281,27 @@ fn edits(list: &[(Field, &str)]) -> Vec<(Field, String)> {
 		.collect()
 }
 
+// The copy a save makes beside `file`: `.vibez-`, sixteen hex digits, and
+// `.tmp`. The digits are the 64 bit FNV-1a hash of the file's name. RFC 9923
+// (The FNV Non-Cryptographic Hash Algorithm) §2, FNV Basics: the hash starts
+// as the offset basis, and for each byte the byte is XORed into it and the
+// result is multiplied by the prime. §5, FNV Constants, has both numbers.
+fn copy_of(file: &Path) -> PathBuf {
+	let name = file.file_name().unwrap().to_str().unwrap();
+	let mut hash: u64 = 0xcbf29ce484222325;
+	for byte in name.bytes() {
+		hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+	}
+	file.with_file_name(format!(".vibez-{hash:016x}.tmp"))
+}
+
 // No copy of a save is left in `dir`.
 fn clean(dir: &Path) -> bool {
-	tree(dir)
-		.iter()
-		.all(|(file, _)| !file.to_string_lossy().ends_with(".vibez.tmp"))
+	let copy = |file: &Path| {
+		let name = file.file_name().unwrap().to_string_lossy();
+		name.starts_with(".vibez-") && name.ends_with(".tmp")
+	};
+	tree(dir).iter().all(|(file, _)| !copy(file))
 }
 
 #[test]
@@ -1633,18 +1649,19 @@ fn tag_refuse() {
 
 	let title = |file: &Path| held(&frames(&fs::read(file).unwrap()).2, "TIT2");
 	// A copy left by an earlier run is in no save's way.
-	fs::write(dir.join("v3.mp3.vibez.tmp"), "left over").unwrap();
+	fs::write(copy_of(&file), "left over").unwrap();
 	tags::save(&file, &edits(&[(Field::Title, "over a stray")])).unwrap();
 	assert_eq!(title(&file), ["over a stray"]);
 	assert!(clean(&dir));
 	// A folder of the copy's name is in the save's way, and the save can't
 	// remove it. The error says that it is still there.
-	let stray = dir.join("v3.mp3.vibez.tmp");
+	let stray = copy_of(&file);
 	fs::create_dir(&stray).unwrap();
 	fs::write(stray.join("keep"), "kept").unwrap();
 	let before = tree(&dir);
 	let err = tags::save(&file, &edits(&[(Field::Title, "in the way")])).unwrap_err();
-	let left = tags::COPY_LEFT.replace("<name>", "v3.mp3.vibez.tmp");
+	let left = stray.file_name().unwrap().to_string_lossy();
+	let left = tags::COPY_LEFT.replace("<name>", &left);
 	assert!(format!("{err:#}").contains(&left), "{err:#}");
 	assert!(tree(&dir) == before);
 	fs::remove_dir_all(&stray).unwrap();
@@ -1701,7 +1718,7 @@ fn tag_refuse() {
 		assert!(flag("uchg", &locked));
 		let before = tree(&dir);
 		let saved = tags::save(&locked, &edits(&[(Field::Title, "locked")]));
-		let copy = dir.join("locked.mp3.vibez.tmp");
+		let copy = copy_of(&locked);
 		flag("nouchg", &locked);
 		let _ = copy.exists() && flag("nouchg", &copy);
 		assert_eq!(
@@ -2408,6 +2425,51 @@ fn v1_only() {
 	assert_eq!(held(&saved, "TIT2"), ["new title"]);
 	assert_eq!(after[after.len() - 1], 200);
 	assert!(clean(&dir));
+}
+
+#[test]
+fn long_name() {
+	let dir = tmp("long_name");
+	// The longest name the system takes for a file. Most take 255 bytes,
+	// and the system says so by refusing a longer one.
+	let named = |length: usize| dir.join(format!("{}.mp3", "n".repeat(length - 4)));
+	let length = (5..=255)
+		.rev()
+		.find(|length| fs::write(named(*length), b"").is_ok());
+	let file = named(length.unwrap());
+	// One byte more is no name at all, so a copy named after the file with
+	// anything added could not be made.
+	assert!(fs::write(named(length.unwrap() + 1), b"").is_err());
+	mp3(file.clone(), &id3(3, 0, &rich(3)), b"");
+	assert_eq!(Tags::read(&file).locked, None);
+	tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
+	assert_eq!(Tags::read(&file).field(Field::Title).text, "new title");
+	assert!(clean(&dir));
+}
+
+#[test]
+fn copy_left() {
+	let dir = tmp("copy_left");
+	let file = mp3(dir.join("v3.mp3"), &id3(3, 0, &rich(3)), b"");
+	// A folder of the copy's name is in the save's way, and the save can't
+	// remove it. The file's reason starts with the copy's name, so an alert
+	// that is cut at its right still shows it.
+	let stray = copy_of(&file);
+	fs::create_dir(&stray).unwrap();
+	fs::write(stray.join("keep"), "kept").unwrap();
+	let before = tree(&dir);
+	let err = tags::save(&file, &edits(&[(Field::Title, "in the way")])).unwrap_err();
+	let left = stray.file_name().unwrap().to_string_lossy();
+	let left = tags::COPY_LEFT.replace("<name>", &left);
+	match &err {
+		tags::SaveError::File(name, why) => {
+			assert_eq!(name, "v3.mp3");
+			assert!(why.starts_with(&left), "{why}");
+		}
+		other => panic!("{other}"),
+	}
+	assert!(format!("{err:#}").starts_with(&format!("v3.mp3: {left}")));
+	assert!(tree(&dir) == before);
 }
 
 #[test]

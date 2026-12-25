@@ -61,8 +61,9 @@ pub const FILE_LOCKED: &str = "not saved, the file is locked or read-only";
 /// Why a save is refused when the tag would be larger than its size field
 /// can say.
 pub const TOO_LARGE: &str = "not saved, the tag is too large";
-/// What the error of a failed save ends with when the copy can't be removed.
-/// `<name>` stands for the copy's file name, and the system's reason follows.
+/// What the reason of a failed save starts with when the copy can't be
+/// removed. `<name>` stands for the copy's file name. The system's reason
+/// follows, and then the reason the save failed.
 pub const COPY_LEFT: &str = "the copy <name> is still there";
 /// Why a field with several values can't be edited. Each field reason
 /// follows the field's label, as `<label>: <reason>`.
@@ -508,10 +509,9 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<(), SaveError> {
 	let (lead, end) = (old.lead, old.end);
 	let new = old.edit(&writes, mp3.file.id3v2());
 	let (new, tag) = new.map_err(|err| file(&format!("{err:#}")))?;
-	let mut tmp = path.as_os_str().to_owned();
-	tmp.push(".vibez.tmp");
+	let tmp = path.with_file_name(copy_name(path));
 	let copy = Copy {
-		tmp: Path::new(&tmp),
+		tmp: &tmp,
 		lead: &bytes[..lead],
 		rest: &bytes[end..],
 		new: &new,
@@ -522,36 +522,53 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<(), SaveError> {
 	};
 	copy.replace(path)
 		.map_err(|err| match fs::remove_file(&tmp) {
-			// A copy that stays is as large as the file, so the error names it.
-			Err(why) if copy.tmp.symlink_metadata().is_ok() => {
-				let left = copy.tmp.file_name().unwrap_or(&tmp).to_string_lossy();
-				let left = COPY_LEFT.replace("<name>", &left);
-				file(&format!("{err:#}, and {left}: {why}"))
+			// A copy that stays is as large as the file, so the reason starts
+			// with its name, where the alert's cut at the right can't take it.
+			Err(why) if tmp.symlink_metadata().is_ok() => {
+				let left = COPY_LEFT.replace("<name>", &copy_name(path));
+				file(&format!("{left}: {why}, after {err:#}"))
 			}
 			_ => file(&format!("{err:#}")),
 		})
 }
 
+// The name of the copy a save makes beside the file at `path`: `.vibez-`,
+// sixteen hex digits, and `.tmp`. A copy named after the file would be too
+// long for a file whose own name is near the system's limit. The digits are
+// a hash of the file's name, so each file has one name for its copy, and a
+// copy an earlier save left behind is found and replaced. RFC 9923 (The FNV
+// Non-Cryptographic Hash Algorithm) §2, FNV Basics, gives the FNV-1a hash,
+// and §5, FNV Constants, its 64 bit offset basis and prime. The standard
+// library's own hasher may change from one release to the next.
+fn copy_name(path: &Path) -> String {
+	let name = path.file_name().unwrap_or(path.as_os_str());
+	let hash = name
+		.as_encoded_bytes()
+		.iter()
+		.fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+			(hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+		});
+	format!(".vibez-{hash:016x}.tmp")
+}
+
 // Whether the file is one no save can replace. The copy takes the file's
 // permission bits, and on macOS its flags. So nothing can write the copy of
-// such a file, and nothing can remove the copy of a flagged one.
+// a file that can't be written, and nothing can remove the copy of a flagged
+// one. The system says whether the file can be written, by an open of it
+// that writes nothing. The owner's write bit alone would refuse the
+// superuser, who can write a file without it.
 fn fixed(path: &Path) -> bool {
-	let Ok(about) = fs::metadata(path) else {
-		return false;
-	};
-	let bits = about.permissions();
-	// The copy is the user's own file, so the owner's write bit decides.
-	#[cfg(unix)]
-	let open = std::os::unix::fs::PermissionsExt::mode(&bits) & 0o200 != 0;
-	#[cfg(not(unix))]
-	let open = !bits.readonly();
+	let open = OpenOptions::new().write(true).open(path).is_ok();
 	// chflags(2), with the values from macOS's `sys/stat.h`. `UF_IMMUTABLE`,
 	// $2, is the lock that Finder's Locked box sets, and a file with
 	// `UF_APPEND`, $4, can only grow. `SF_IMMUTABLE`, $20000, and
 	// `SF_APPEND`, $40000, are the same two flags as the superuser sets
 	// them.
 	#[cfg(target_os = "macos")]
-	let open = open && std::os::macos::fs::MetadataExt::st_flags(&about) & 0x0006_0006 == 0;
+	let open = open
+		&& fs::metadata(path).is_ok_and(|about| {
+			std::os::macos::fs::MetadataExt::st_flags(&about) & 0x0006_0006 == 0
+		});
 	!open
 }
 
