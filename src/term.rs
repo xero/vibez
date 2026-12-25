@@ -371,12 +371,14 @@ pub fn input(events: Sender<Event>) {
 /// With a `wait`, keys that arrive back to back are a paste. That is
 /// Windows, where crossterm 0.29.0 makes no paste event and a paste arrives
 /// as keys. A text press opens a group. It is a press of a character, Enter,
-/// or Tab, with no modifier but Shift. Each input read inside the group
-/// restarts the wait, and the group closes when the wait runs out with
-/// nothing read. A group of `PASTE_KEYS` text presses or more goes on as one
-/// paste that holds their text, with Enter as a line break. So a pasted `q`,
-/// leader, or line break is text and never a key. A smaller group goes on as
-/// its keys, as read, so a lone text key waits out the wait first.
+/// or Tab, with no modifier but Shift. A press of Enter with ctrl alone is
+/// one too, because Windows' console turns a pasted line feed into that key.
+/// Each input read inside the group restarts the wait, and the group closes
+/// when the wait runs out with nothing read. A group of `PASTE_KEYS` text
+/// presses or more goes on as one paste that holds their text, with Enter as
+/// a line break. So a pasted `q`, leader, or line break is text and never a
+/// key. A smaller group goes on as its keys, as read, so a lone text key
+/// waits out the wait first.
 ///
 /// Any other key press closes the group and goes on after it. A resize goes
 /// on after the group too, and doesn't close it. A release never opens a
@@ -437,13 +439,15 @@ pub fn step(
 
 // The character a key adds to a group, when the key is a text press.
 fn typed(key: &KeyEvent) -> Option<char> {
-	if key.kind != KeyEventKind::Press || !KeyModifiers::SHIFT.contains(key.modifiers) {
+	if key.kind != KeyEventKind::Press {
 		return None;
 	}
+	let plain = KeyModifiers::SHIFT.contains(key.modifiers);
 	match key.code {
-		KeyCode::Char(ch) => Some(ch),
-		KeyCode::Enter => Some('\n'),
-		KeyCode::Tab => Some('\t'),
+		KeyCode::Char(ch) if plain => Some(ch),
+		// A pasted line feed.
+		KeyCode::Enter if plain || key.modifiers == KeyModifiers::CONTROL => Some('\n'),
+		KeyCode::Tab if plain => Some('\t'),
 		_ => None,
 	}
 }

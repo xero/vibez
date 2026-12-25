@@ -385,3 +385,70 @@ fn no_wait() {
 	);
 	assert_eq!(asked, [None; 12]);
 }
+
+#[test]
+fn ctrl_enter() {
+	// Windows' console turns a pasted line feed into a press of Enter with
+	// ctrl held.
+	let feed = |kind| key(KeyCode::Enter, KeyModifiers::CONTROL, kind);
+	let (press, release) = (feed(KeyEventKind::Press), feed(KeyEventKind::Release));
+
+	// `ab`, a line break, and `cd`, from a terminal that hands the console a
+	// carriage return and a line feed for the break. They come as Enter and
+	// then ctrl+Enter, and both are line breaks in one paste.
+	let keys = [
+		down(ch('a')),
+		up(ch('a')),
+		down(ch('b')),
+		up(ch('b')),
+		down(KeyCode::Enter),
+		up(KeyCode::Enter),
+		press,
+		release,
+		down(ch('c')),
+		up(ch('c')),
+		down(ch('d')),
+		up(ch('d')),
+	];
+	let mut at = 0;
+	let lines = keys.map(|key| {
+		at += 1;
+		line(at, key)
+	});
+	let (steps, _) = play(lines, Some(WAIT));
+	let releases = keys
+		.into_iter()
+		.filter(|key| key.kind == KeyEventKind::Release);
+	let mut want = vec![Event::Paste("ab\n\ncd".into())];
+	want.extend(releases.map(Event::Key));
+	same(&steps, [&want]);
+
+	// A break that is a line feed alone, at the start, in the middle, and at
+	// the end of a paste. The first one opens the group.
+	let lines = [
+		line(0, press),
+		line(1, down(ch('a'))),
+		line(2, press),
+		line(3, down(ch('b'))),
+		line(4, press),
+	];
+	let (steps, _) = play(lines, Some(WAIT));
+	same(&steps, [&[Event::Paste("\na\nb\n".into())]]);
+
+	// A lone ctrl+Enter is a group of one, so it goes on as the key it was,
+	// ctrl and all, with the release it caught.
+	let lines = [line(0, press), line(3, release), line(50, down(ch('q')))];
+	let (steps, _) = play(lines, Some(WAIT));
+	same(
+		&steps,
+		[
+			&[Event::Key(press), Event::Key(release)],
+			&[Event::Key(down(ch('q')))],
+		],
+	);
+
+	// With the wait off it is a key like any other.
+	let (steps, asked) = play([line(0, down(ch('a'))), line(1, press)], None);
+	same(&steps, [&[Event::Key(down(ch('a')))], &[Event::Key(press)]]);
+	assert_eq!(asked, [None, None]);
+}
