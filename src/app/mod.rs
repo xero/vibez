@@ -368,12 +368,12 @@ pub fn run(settings: Settings, queue: Vec<PathBuf>, library: Option<Vec<PathBuf>
 	let (paths, later) = mpsc::channel();
 	app.tag(paths);
 	// The full tags are read for the current track alone, because that read
-	// takes the whole file into memory for its trial save. `app` names the
-	// track on a channel of its own and then sends its path on the first
-	// one, which wakes the worker. The worker looks here after each file it
-	// reads, so the full read never waits behind a long list, and it reads
-	// only the last track named. That track's cover is decoded here too, after
-	// its full tags, so the tag screen never waits behind a decode.
+	// takes the whole file into memory. `app` names the track on a channel
+	// of its own and then sends its path on the first one, which wakes the
+	// worker. The worker looks here after each file it reads, so the full
+	// read never waits behind a long list, and it reads only the last track
+	// named. That track's cover is decoded here too, after its full tags, so
+	// the tag screen never waits behind a decode.
 	let (current, full) = mpsc::channel();
 	app.sheet(current);
 	let tags = tx.clone();
