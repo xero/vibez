@@ -124,8 +124,10 @@ it first.
 - **FFT crate:** `rustfft`. Only `synesthesia` imports it.
 - **Signal crate:** `signal-hook`, a direct dependency on Unix targets
   only, at the version crossterm already uses. Only `term.rs` imports
-  it. SIGTERM and SIGINT quit the way the quit key does. SIGHUP and
-  SIGQUIT keep their default action, and Windows has no signal code.
+  it. SIGTERM and SIGINT quit the way the quit key does. A second signal
+  of either kind, sent while vibez still runs, restores the terminal and
+  ends vibez by that signal's default action. SIGHUP and SIGQUIT keep
+  their default action, and Windows has no signal code.
 - **One package:** one cargo package named `vibez`, with a library and a
   thin binary. No workspace.
 - **One loop:** a sync loop reads one `Event` channel. Nothing else
