@@ -17,11 +17,12 @@ use std::{
 		mpsc::Sender,
 	},
 	thread,
+	time::Duration,
 };
 
 use crossterm::{
 	cursor,
-	event::{self, Event as Input},
+	event::{self, Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
 	terminal::{EnterAlternateScreen, enable_raw_mode, is_raw_mode_enabled},
 };
 use ratatui::{DefaultTerminal, Frame, Terminal, backend::CrosstermBackend};
@@ -296,7 +297,7 @@ pub fn signals(events: Sender<Event>) {
 fn rush() -> Option<Held> {
 	use std::{
 		sync::{TryLockError, mpsc},
-		time::{Duration, Instant},
+		time::Instant,
 	};
 	const WAIT: Duration = Duration::from_millis(100);
 	ENDING.store(true, Relaxed);
@@ -325,23 +326,124 @@ fn rush() -> Option<Held> {
 	held
 }
 
+// A paste on Windows is a group of at least this many text presses, and a
+// group closes when this wait runs out with nothing read. Both come from a
+// run on a Windows CI machine. A paste's console records were all waiting by
+// the time its first press was read, so the wait only has to outlast a Shift
+// record, which makes no event and ends a wait of zero. Keys typed 5 ms
+// apart stayed one to a group.
+const PASTE_KEYS: usize = 2;
+const PASTE_WAIT: Duration = Duration::from_millis(2);
+
 /// Starts the input thread, which feeds the one event channel. It stops
 /// when the loop hangs up or the terminal can't be read, and it tells the
-/// loop about the second.
+/// loop about the second. Only Windows gets the wait that turns keys into a
+/// paste, because macOS and Linux have bracketed paste.
 pub fn input(events: Sender<Event>) {
+	// `cfg!` is an expression, so the Windows path is built and linted on
+	// every system.
+	let wait = cfg!(windows).then_some(PASTE_WAIT);
 	thread::spawn(move || {
+		let mut read = |wait: Option<Duration>| match wait {
+			Some(wait) if !event::poll(wait)? => Ok(None),
+			_ => event::read().map(Some),
+		};
 		loop {
-			let event = match event::read() {
-				Ok(Input::Key(key)) => Event::Key(key),
-				Ok(Input::Paste(text)) => Event::Paste(text),
-				Ok(Input::Resize(..)) => Event::Resize,
-				Ok(_) => continue,
-				Err(_) => Event::Hangup,
-			};
-			let last = matches!(event, Event::Hangup);
-			if events.send(event).is_err() || last {
-				break;
+			for event in step(&mut read, wait) {
+				let last = matches!(event, Event::Hangup);
+				if events.send(event).is_err() || last {
+					return;
+				}
 			}
 		}
 	});
+}
+
+/// Reads one input, or one group of them, and gives the events to send on,
+/// in order. `read` blocks when it gets no wait, and with a wait it gives
+/// nothing once the wait runs out. Focus and mouse inputs are skipped. A
+/// read error becomes `Hangup`, which is always the last event, and the
+/// caller stops there.
+///
+/// With no `wait`, each input is one event. That is macOS and Linux, where
+/// bracketed paste makes the paste event.
+///
+/// With a `wait`, keys that arrive back to back are a paste. That is
+/// Windows, where crossterm 0.29.0 makes no paste event and a paste arrives
+/// as keys. A text press opens a group. It is a press of a character, Enter,
+/// or Tab, with no modifier but Shift. Each input read inside the group
+/// restarts the wait, and the group closes when the wait runs out with
+/// nothing read. A group of `PASTE_KEYS` text presses or more goes on as one
+/// paste that holds their text, with Enter as a line break. So a pasted `q`,
+/// leader, or line break is text and never a key. A smaller group goes on as
+/// its keys, as read, so a lone text key waits out the wait first.
+///
+/// Any other key press closes the group and goes on after it. A resize goes
+/// on after the group too, and doesn't close it. A release never opens a
+/// group and never adds text, whatever character it carries. The releases a
+/// group caught go on after its paste, because `App::turn` ends a held key's
+/// merge on a release.
+///
+/// The rule has three limits. A paste of one character is still a key. Two
+/// keys struck within the wait of each other read as a paste, which does
+/// nothing with no input open. A pasted emoji is lost, because crossterm
+/// 0.29.0 makes no event for one.
+///
+/// A test calls this, because `input` reads the real terminal.
+pub fn step(
+	read: &mut impl FnMut(Option<Duration>) -> io::Result<Option<Input>>,
+	wait: Option<Duration>,
+) -> Vec<Event> {
+	// The open group's keys and text, and what goes on after the group.
+	let (mut keys, mut text, mut after) = (Vec::new(), String::new(), Vec::new());
+	loop {
+		let open = !keys.is_empty();
+		match read(wait.filter(|_| open)) {
+			Ok(Some(Input::Key(key))) => {
+				let ch = wait.and_then(|_| typed(&key));
+				if ch.is_some() || open && key.kind == KeyEventKind::Release {
+					text.extend(ch);
+					keys.push(key);
+					continue;
+				}
+				after.push(Event::Key(key));
+			}
+			// A resize only wakes a draw, so its place among the keys is
+			// free, and a paste stays whole.
+			Ok(Some(Input::Resize(..))) => {
+				after.push(Event::Resize);
+				if open {
+					continue;
+				}
+			}
+			Ok(Some(Input::Paste(text))) => after.push(Event::Paste(text)),
+			Ok(Some(_)) => continue,
+			Ok(None) => {}
+			Err(_) => after.push(Event::Hangup),
+		}
+		break;
+	}
+	let paste = text.chars().count() >= PASTE_KEYS;
+	let keys = keys
+		.into_iter()
+		.filter(|key| !paste || key.kind == KeyEventKind::Release);
+	let paste = paste.then_some(Event::Paste(text));
+	paste
+		.into_iter()
+		.chain(keys.map(Event::Key))
+		.chain(after)
+		.collect()
+}
+
+// The character a key adds to a group, when the key is a text press.
+fn typed(key: &KeyEvent) -> Option<char> {
+	if key.kind != KeyEventKind::Press || !KeyModifiers::SHIFT.contains(key.modifiers) {
+		return None;
+	}
+	match key.code {
+		KeyCode::Char(ch) => Some(ch),
+		KeyCode::Enter => Some('\n'),
+		KeyCode::Tab => Some('\t'),
+		_ => None,
+	}
 }
