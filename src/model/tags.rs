@@ -35,7 +35,8 @@ use lofty::{
 /// in front of the file's name, as `<reason>: <file name>`. An error of
 /// [`save`] has the name first.
 pub const NOT_MP3: &str = "read-only, vibez edits mp3 tags only";
-/// Why a file whose tags can't be read can't be edited.
+/// Why a file whose tags can't be read can't be edited. A file that makes a
+/// reader panic has this reason too.
 pub const UNREADABLE: &str = "read-only, vibez can't read the file's tags";
 /// Why a path with no file at it can't be edited.
 pub const NO_FILE: &str = "read-only, no file";
