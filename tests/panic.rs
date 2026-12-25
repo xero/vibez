@@ -41,6 +41,18 @@ fn stderr(out: &Output) -> String {
 const QUIET: &str = "caught, so never printed";
 const LOUD: &str = "not caught";
 
+// What a drop says when it panics while a caught panic unwinds.
+const DROP: &str = "a drop panicked during the unwind";
+
+/// A value whose drop panics.
+struct Bomb;
+
+impl Drop for Bomb {
+	fn drop(&mut self) {
+		panic!("{DROP}")
+	}
+}
+
 /// A guarded read that panics.
 fn caught() -> Option<u8> {
 	term::guard(|| panic!("{QUIET}"))
@@ -89,6 +101,15 @@ fn child() {
 			term::hook();
 			die(|| assert_eq!(caught(), None))
 		}
+		// A guarded read that panics while it holds a value whose drop
+		// panics too. The second panic comes during the unwind of the
+		// first, so the guard can't catch it and the process aborts.
+		"double" => {
+			let _: Option<()> = term::guard(|| {
+				let _bomb = Bomb;
+				panic!("{QUIET}")
+			});
+		}
 		part => panic!("no part named {part}"),
 	}
 }
@@ -121,4 +142,12 @@ fn rehook() {
 		!stderr.contains(QUIET) && !stderr.contains(STAND_IN),
 		"{stderr}"
 	);
+}
+
+#[test]
+fn double() {
+	let out = play("double");
+	let stderr = stderr(&out);
+	assert_ne!(out.status.code(), Some(0), "{stderr}");
+	assert!(stderr.contains(DROP), "{stderr}");
 }

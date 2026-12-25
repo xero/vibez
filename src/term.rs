@@ -31,6 +31,9 @@ use crate::app::Event;
 thread_local! {
 	// Set on a thread while a guarded read runs there.
 	static GUARDED: Cell<bool> = const { Cell::new(false) };
+	// Set on a thread from the panic of a guarded read there until the guard
+	// has caught it.
+	static UNWINDING: Cell<bool> = const { Cell::new(false) };
 }
 
 // Set while vibez holds the terminal, from before the first step of taking
@@ -48,10 +51,16 @@ static PRINT: OnceLock<Hook> = OnceLock::new();
 /// before the unwind does, so a catch alone would still lose the terminal.
 /// The read's thread is marked for as long as the read runs, and the hook
 /// leaves a marked thread's panic alone. It works the same on any thread.
+///
+/// The guard catches one panic. A drop that panics while that one unwinds
+/// aborts the process, and the hook answers for it.
 pub fn guard<T>(read: impl FnOnce() -> T + UnwindSafe) -> Option<T> {
-	let was = GUARDED.replace(true);
+	// A guard inside a drop of an unwinding read starts with no panic of its
+	// own, so the second mark comes down for as long as it runs.
+	let was = (GUARDED.replace(true), UNWINDING.replace(false));
 	let out = panic::catch_unwind(read);
-	GUARDED.set(was);
+	GUARDED.set(was.0);
+	UNWINDING.set(was.1);
 	out.ok()
 }
 
@@ -66,13 +75,21 @@ pub fn guard<T>(read: impl FnOnce() -> T + UnwindSafe) -> Option<T> {
 /// because every frame hides it and the exit drops nothing, so the terminal
 /// handle never gets to show it.
 ///
+/// A guarded read's panic can meet a second one, from a drop that panics
+/// while the first unwinds. No guard can catch that one, because Rust aborts
+/// a thread that panics while it unwinds. The hook can't ask Rust whether
+/// the thread is unwinding, so it takes a marked thread's second panic for
+/// one. It restores the terminal and prints the message as for any other
+/// panic, and then it aborts.
+///
 /// The first call keeps the hook it replaces, Rust's own, to print the
 /// message. A later call puts vibez's hook back and drops the one on top of
 /// it.
 pub fn hook() {
 	PRINT.get_or_init(panic::take_hook);
 	panic::set_hook(Box::new(|info| {
-		if GUARDED.get() {
+		let guarded = GUARDED.get();
+		if guarded && !UNWINDING.replace(true) {
 			return;
 		}
 		if TAKEN.load(Relaxed) {
@@ -81,6 +98,9 @@ pub fn hook() {
 		}
 		if let Some(print) = PRINT.get() {
 			print(info);
+		}
+		if guarded {
+			process::abort();
 		}
 		process::exit(101);
 	}));
