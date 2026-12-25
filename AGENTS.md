@@ -248,6 +248,14 @@ tests run on the player's silent output.
 - **Leader spelling:** tmux(1) §KEY BINDINGS, in the tmux manual page. It
   fixes the modifier prefixes and the special key names that
   `[keys] leader` takes.
+- **ID3 tags:** the ID3 documents pinned in `research/id3/`, with their
+  checksums in `research/id3/SOURCES.md`. They are id3.org's own texts:
+  ID3v2.2.0 (`id3v2-00.txt`), ID3v2.3.0 (`id3v2.3.0.txt`),
+  ID3v2.4.0-structure (`id3v2.4.0-structure.txt`), ID3v2.4.0-frames
+  (`id3v2.4.0-frames.txt`), and the ID3v1 page (`ID3v1.txt`). ID3v2.2.0
+  Appendix A holds the ID3v1 layout, and ID3v2.3.0 Appendix A holds the
+  genre list. The tag code and its tests cite them by section, such as
+  `ID3v2.4.0-structure §4.1.1`.
 
 If a doc or a test contradicts one of these, the source wins. Flag the
 conflict instead of resolving it silently.
