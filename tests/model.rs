@@ -966,11 +966,6 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 	let private = frame(3, "PRIV", &[&b"o\0TAG"[..], &[b'x'; 21]].concat());
 	let tiny = [id3(3, 0, &[title(3), private].concat()), sound].concat();
 	fs::write(dir.join("tiny.mp3"), tiny).unwrap();
-	// No tag, and inside the audio the ten bytes of a v2.3 header that gives
-	// a tag 32 bytes.
-	let mut inside = fs::read(common::FIXTURE).unwrap();
-	inside[600..610].copy_from_slice(b"ID3\x03\0\0\0\0\0\x20");
-	fs::write(dir.join("inside.mp3"), inside).unwrap();
 	let file = |name: &str, tag: &[u8]| mp3(dir.join(name), tag, b"");
 	vec![
 		(dir.join("not.wav"), tags::NOT_MP3.into()),
@@ -1013,8 +1008,6 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 			file("bit4.mp3", &id3(3, 0x10, &title(3))),
 			tags::AUDIO_CHANGED.into(),
 		),
-		// The header inside the audio is no tag the model reads.
-		(dir.join("inside.mp3"), tags::UNREADABLE.into()),
 	]
 }
 
@@ -2031,6 +2024,30 @@ fn now_editable() {
 		(held(&saved, "TIT2"), held(&saved, "TALB")),
 		(vec!["a title".to_string()], vec!["new album".to_string()])
 	);
+
+	// No tag, and inside the audio the ten bytes of a v2.3 header that gives
+	// a tag 32 bytes. A header there starts no tag, so the file reads as one
+	// that has none. A save puts a v2.4 tag in front of the file, and every
+	// byte the file had follows it, the header among them.
+	let mut inside = audio.clone();
+	inside[600..610].copy_from_slice(b"ID3\x03\0\0\0\0\0\x20");
+	let file = dir.join("inside.mp3");
+	fs::write(&file, &inside).unwrap();
+	let read = Tags::read(&file);
+	assert_eq!((read.locked.as_deref(), &read.format[..]), (None, "mp3"));
+	assert_eq!(read.fields, <[tags::Value; 10]>::default());
+	tags::save(&file, &edits(&[(Field::Album, "new album")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let read = Tags::read(&file);
+	assert_eq!(
+		(read.locked.as_deref(), &read.format[..]),
+		(None, "mp3, ID3v2.4")
+	);
+	assert_eq!(read.field(Field::Album).text, "new album");
+	assert!(clean(&dir));
+	let saved = laid(&after);
+	assert_eq!(saved.version, 4);
+	assert!(after[saved.end..] == inside);
 }
 
 #[test]
