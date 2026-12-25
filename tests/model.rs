@@ -2216,6 +2216,17 @@ fn sloppy() {
 		saved
 	};
 	let artist = &text(3, "TPE1", "an artist")[10..];
+	// A tag the model can't walk without a guess. The file is read-only, a
+	// save is refused, and no byte of the file changes.
+	let refuse = |name: &str, tag: &[u8]| {
+		let file = mp3(dir.join(name), tag, b"");
+		let before = fs::read(&file).unwrap();
+		let locked = Tags::read(&file).locked;
+		assert_eq!(locked.as_deref(), Some(tags::UNREADABLE), "{name}");
+		let err = tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap_err();
+		assert_eq!(format!("{err:#}"), format!("{name}: {}", tags::UNREADABLE));
+		assert!(fs::read(&file).unwrap() == before && clean(&dir), "{name}");
+	};
 
 	// A tag behind $00 bytes.
 	save(
@@ -2245,6 +2256,83 @@ fn sloppy() {
 	);
 	// The saved size is the synchsafe integer.
 	assert_eq!(saved.frames[1].1[..4], [0, 0, 2, 44]);
+
+	// The same tag with a $00 byte 172 bytes into the private frame's body.
+	// The frames don't end there, because other bytes than $00 follow.
+	let mut ended = private.clone();
+	ended[172] = 0;
+	let sized = [&b"PRIV"[..], &300u32.to_be_bytes(), &[0, 0], &ended].concat();
+	let tag = [
+		text(4, "TIT2", "a title"),
+		sized,
+		text(4, "TPE1", "an artist"),
+	]
+	.concat();
+	save(
+		"ended.mp3",
+		&id3(4, 0, &tag),
+		b"",
+		&[("PRIV", &ended), ("TPE1", artist)],
+	);
+
+	// ID3v2.4.0-frames §4.8, Unsynchronised lyrics/text transcription. The
+	// body is an encoding byte, a language, a description and $00, and the
+	// text. These lyrics are 300 bytes too, and the four bytes 172 into them
+	// are `long`, which reads as a frame's ID. No frame starts there: its
+	// size would be the four bytes ` ago`, which run past the tag.
+	let words = "these are the words of a song that someone typed in long ago\n".repeat(5);
+	let lyrics = [&b"\0eng\0"[..], &words.as_bytes()[7..302]].concat();
+	assert_eq!((lyrics.len(), &lyrics[172..180]), (300, &b"long ago"[..]));
+	let sized = [&b"USLT"[..], &300u32.to_be_bytes(), &[0, 0], &lyrics].concat();
+	let tag = [
+		text(4, "TIT2", "a title"),
+		sized,
+		text(4, "TPE1", "an artist"),
+	]
+	.concat();
+	save(
+		"lyrics.mp3",
+		&id3(4, 0, &tag),
+		b"",
+		&[("USLT", &lyrics), ("TPE1", artist)],
+	);
+
+	// A well formed tag reads both ways as well, when $00 padding follows a
+	// frame of 128 bytes or more. Read as a plain number, the private
+	// frame's size is 556, and the 256 bytes past its body are padding. The
+	// synchsafe reading is the document's, so it holds. The frame keeps its
+	// 300 bytes, and the padding its 1024.
+	let tag = [
+		text(4, "TIT2", "a title"),
+		text(4, "TPE1", "an artist"),
+		frame(4, "PRIV", &private),
+		vec![0; 1024],
+	]
+	.concat();
+	let saved = save(
+		"both.mp3",
+		&id3(4, 0, &tag),
+		b"",
+		&[("TPE1", artist), ("PRIV", &private)],
+	);
+	assert_eq!(saved.padding.len(), 1024);
+
+	// One frame's size is a plain number, 200 as $00 00 00 C8, and the
+	// picture's is the synchsafe integer for 300. Neither reading walks the
+	// whole tag: 200 is no synchsafe integer, and the picture's size read as
+	// a plain number, 556, runs past the tag.
+	let cover = [&b"\0image/png\0\x03\0"[..], &[0xaa; 287]].concat();
+	let short = [&b"o\0"[..], &[0xbb; 198]].concat();
+	let sized = [&b"PRIV"[..], &200u32.to_be_bytes(), &[0, 0], &short].concat();
+	let tag = [
+		text(4, "TIT2", "a title"),
+		frame(4, "APIC", &cover),
+		sized,
+		text(4, "TPE1", "an artist"),
+		text(4, "TALB", "an album"),
+	]
+	.concat();
+	refuse("mixed.mp3", &id3(4, 0, &tag));
 
 	// ID3v2.3 §3.3, ID3v2 frame overview, makes a frame's ID of A to Z and
 	// 0 to 9. These two have a lowercase letter and a hyphen.
@@ -2276,16 +2364,32 @@ fn sloppy() {
 		&[("TPE1", artist)],
 	);
 	assert_eq!(saved.padding, [0; 24]);
-	// And this one starts with what reads as a frame whose size runs past
-	// the tag's end.
+	// What follows these frames starts with no $00. It reads as a frame
+	// whose size runs past the tag's end, and it may be one, in a tag whose
+	// size is wrong. So it is no padding.
 	let past = b"JUNK\x7f\xff\xff\xff\0\0 and more";
-	let saved = save(
-		"past.mp3",
-		&id3(3, 0, &[&pair(3)[..], past].concat()),
-		b"",
-		&[("TPE1", artist)],
-	);
-	assert_eq!(saved.padding, vec![0; past.len()]);
+	refuse("past.mp3", &id3(3, 0, &[&pair(3)[..], past].concat()));
+	// A whole frame behind a $00 byte is no padding either. Nor is the
+	// sync that starts a frame of audio, which is a $FF byte and a byte with
+	// its top three bits set, as ID3v2.3 §5, The unsynchronisation scheme,
+	// has it.
+	let gap = [&pair(3)[..], &[0; 4], &text(3, "TALB", "an album")].concat();
+	refuse("gap.mp3", &id3(3, 0, &gap));
+	let sync = [&pair(3)[..], &[0; 4], &[0xff, 0xfb, 0x90, 0xc4], &[0; 8]].concat();
+	refuse("sync.mp3", &id3(3, 0, &sync));
+
+	// ID3v2.3 §3.1, ID3v2 header, has the tag's size in the header. This
+	// one is 500 bytes too large, so the tag takes in the start of the
+	// audio, behind its 16 bytes of padding. The audio starts with a sync.
+	let sized = |size: usize, held: &[u8]| [&b"ID3\x03\0\0"[..], &synchsafe(size), held].concat();
+	let held = [&pair(3)[..], &[0; 16]].concat();
+	assert_eq!(audio[..2], [0xff, 0xfb]);
+	refuse("large.mp3", &sized(held.len() + 500, &held));
+	// And this size is 4 bytes too small, so the artist's frame runs past
+	// the tag's end. At 15 bytes too small, the tag ends inside that frame's
+	// header.
+	refuse("small.mp3", &sized(pair(3).len() - 4, &pair(3)));
+	refuse("cut.mp3", &sized(pair(3).len() - 15, &pair(3)));
 }
 
 #[test]

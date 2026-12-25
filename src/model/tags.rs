@@ -1294,8 +1294,6 @@ fn synced(body: &[u8]) -> Vec<u8> {
 // reader, which drops frames as it reads and keeps no frame's bytes. `None`
 // is a tag this can't walk.
 fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
-	let number = |bytes: &[u8]| bytes.iter().fold(0, |n, byte| n << 8 | usize::from(*byte));
-
 	// ID3v2.3 §3.1, ID3v2 header, and ID3v2.4.0-structure §3.1, ID3v2
 	// header. It is "ID3", the version in two bytes, a flags byte, and the
 	// size of what follows as a synchsafe integer. ID3v2.2.0 §3.1 has the
@@ -1347,13 +1345,28 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 	// frames is unsynchronised, as a frame's own flag does.
 	let own = unsync && version == 4;
 	// ID3v2.4.0-structure §4 has a frame's size as a synchsafe integer. Old
-	// iTunes wrote a plain number there. So where the synchsafe size leads
-	// nowhere and the plain one leads on, every size of the tag is plain.
-	let (frames, padding) = match frames(rest, version, own, version == 4) {
-		Err(Stop::Plain) => frames(rest, version, own, false),
-		other => other,
+	// iTunes wrote a plain number there. One reading holds for the whole
+	// tag, so the frames are walked both ways. Sizes under 128 read the same
+	// both ways. Where the two walks differ, a walk counts only when nothing
+	// but $00 follows its last frame, because the wrong reading cuts a frame
+	// short and leaves the rest of it there. Both walks can count. A frame of
+	// 128 bytes or more near the end of a well formed tag reads as a plain
+	// number too, with a body that runs on into the padding. The synchsafe
+	// walk is the document's, so it is taken first. Taking it by mistake
+	// loses nothing, since only $00 bytes are behind it and a save writes
+	// them back.
+	let plain = frames(rest, version, own, false);
+	let (frames, padding) = match version {
+		4 => {
+			let zeros = |walk: &(Vec<Held>, &[u8])| walk.1.iter().all(|byte| *byte == 0);
+			match (frames(rest, version, own, true), plain) {
+				(Some(safe), Some(plain)) if safe.0 == plain.0 => Some(safe),
+				(safe, plain) => safe.filter(zeros).or(plain.filter(zeros)),
+			}
+		}
+		_ => plain,
 	}
-	.ok()?;
+	.filter(|(_, rest)| spare(rest, version))?;
 	Some(Walk {
 		version,
 		revision,
@@ -1361,7 +1374,7 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 		lead,
 		end,
 		frames,
-		padding,
+		padding: padding.len(),
 	})
 }
 
@@ -1371,67 +1384,75 @@ fn seven(bytes: &[u8]) -> Option<usize> {
 	safe.then(|| bytes.iter().fold(0, |n, byte| n << 7 | usize::from(*byte)))
 }
 
-// Why a walk of a tag's frames stops short.
-enum Stop {
-	// The tag is one this can't walk.
-	Refused,
-	// The sizes read as synchsafe integers are plain numbers.
-	Plain,
-}
-
-// The frames at the start of `rest`, in a tag of `version`, and the count of
-// the bytes after them, which are the tag's padding whatever they hold.
-// `own` says each frame is unsynchronised, and `safe` that a size is a
-// synchsafe integer.
+// The frames at the start of `rest`, in a tag of `version`, and the bytes
+// behind them, which are empty or start with $00. `own` says each frame is
+// unsynchronised, and `safe` that a size is a synchsafe integer. `None` is
+// a tag this can't walk.
 //
 // ID3v2.3 §3.3, ID3v2 frame overview: a frame's header is a four character
 // ID, a four byte size, and two flag bytes. ID3v2.2.0 §3.2, ID3v2 frames
 // overview: a three character ID and a three byte size. Both want an ID of
 // A to Z and 0 to 9, and programs write others, so any printable ASCII
-// character passes. The frames end at an ID that starts with $00, where no
-// header fits, or at a size that runs past the tag.
-fn frames(mut rest: &[u8], version: u8, own: bool, safe: bool) -> Result<(Vec<Held>, usize), Stop> {
-	let number = |bytes: &[u8]| bytes.iter().fold(0, |n, byte| n << 8 | usize::from(*byte));
+// character passes. The frames end at the tag's end or at a $00 byte.
+// Anything else there is no frame and no padding: an ID with another byte
+// in it, a size that runs past the tag, or the start of a header the tag's
+// end cuts off. A tag whose size is wrong looks like that, and a save of it
+// would write $00 over a frame.
+fn frames(mut rest: &[u8], version: u8, own: bool, safe: bool) -> Option<(Vec<Held>, &[u8])> {
 	let (name, head) = if version == 2 { (3, 6) } else { (4, 10) };
-	let printable = |id: &[u8]| id.iter().all(|byte| (0x21..=0x7e).contains(byte));
-	// Whether frames can go on at `rest`, or end there.
-	let lands = |rest: &[u8]| rest.len() < head || rest[0] == 0 || printable(&rest[..name]);
 	let mut frames = Vec::new();
-	while rest.len() >= head && rest[0] != 0 {
-		let id = &rest[..name];
+	while rest.first().is_some_and(|byte| *byte != 0) {
+		let (id, sized) = rest.get(..2 * name)?.split_at(name);
 		if !printable(id) {
-			return Err(Stop::Refused);
+			return None;
 		}
-		let sized = &rest[name..name + if version == 2 { 3 } else { 4 }];
-		let plain = number(sized);
-		let fits = |size: usize| size <= rest.len() - head;
-		let good = |size: usize| fits(size) && lands(&rest[head + size..]);
-		let size = match seven(sized).filter(|_| safe) {
-			_ if !safe => plain,
-			Some(size) if good(size) => size,
-			_ if good(plain) => return Err(Stop::Plain),
-			Some(size) => size,
-			// A size that is no synchsafe integer, with a plain reading that
-			// fits the tag and leads to no frame.
-			None if fits(plain) => return Err(Stop::Refused),
-			None => plain,
+		let size = match safe {
+			true => seven(sized)?,
+			false => number(sized),
 		};
-		if !fits(size) {
-			break;
-		}
+		let body = rest.get(head..)?.get(..size)?;
 		let mut header = rest[..head].to_vec();
 		if version == 4 {
-			header[4..8].copy_from_slice(&synchsafe(size).ok_or(Stop::Refused)?);
+			header[4..8].copy_from_slice(&synchsafe(size)?);
 			header[9] |= if own { 0x02 } else { 0 };
 		}
 		frames.push(Held {
 			id: String::from_utf8_lossy(id).into_owned(),
 			head: header,
-			body: rest[head..head + size].to_vec(),
+			body: body.to_vec(),
 		});
 		rest = &rest[head + size..];
 	}
-	Ok((frames, rest.len()))
+	Some((frames, rest))
+}
+
+// Whether `rest`, the bytes behind the last frame of a tag of `version`, can
+// be its padding. ID3v2.4.0-structure §3.3, Padding, has padding as $00
+// bytes, and programs leave other bytes behind the first. They count as
+// padding only while they can be neither a frame nor audio, because a save
+// writes $00 over them. A frame is an ID and a size that fits what follows
+// it, by either reading of a v2.4 size. Audio is the sync of ID3v2.3 §5,
+// The unsynchronisation scheme: a $FF byte and a byte with its top three
+// bits set. A tag whose size takes in the start of the audio holds one.
+fn spare(rest: &[u8], version: u8) -> bool {
+	let (name, head) = if version == 2 { (3, 6) } else { (4, 10) };
+	let sync = |pair: &[u8]| pair[0] == 0xff && pair[1] >= 0xe0;
+	let framed = |(at, header): (usize, &[u8])| {
+		let (id, sized) = header[..2 * name].split_at(name);
+		let size = seven(sized).filter(|_| version == 4);
+		printable(id) && size.unwrap_or_else(|| number(sized)) <= rest.len() - at - head
+	};
+	!rest.windows(2).any(sync) && !rest.windows(head).enumerate().any(framed)
+}
+
+// A number of eight bits to a byte, high byte first.
+fn number(bytes: &[u8]) -> usize {
+	bytes.iter().fold(0, |n, byte| n << 8 | usize::from(*byte))
+}
+
+// Whether each byte of a frame's ID is a printable ASCII character.
+fn printable(id: &[u8]) -> bool {
+	id.iter().all(|byte| (0x21..=0x7e).contains(byte))
 }
 
 // The text of a text frame's body, which is an encoding byte and then the
