@@ -2310,6 +2310,107 @@ fn frame_flags() {
 }
 
 #[test]
+fn v1_only() {
+	let dir = tmp("v1_only");
+	let audio = fs::read(common::FIXTURE).unwrap();
+	let values = |tags: &Tags| Field::ALL.map(|field| tags.field(field).text.clone());
+
+	// A file with an ID3v1 tag and no ID3v2 tag shows the title, the
+	// artist, the album, the year, the track, and the genre of that tag.
+	// ID3v2.3 Appendix A, Genre List from ID3v1, has Rock as genre 17.
+	let old = old_tag("1990", 5, 17);
+	let file = mp3(dir.join("old.mp3"), b"", &old);
+	let read = Tags::read(&file);
+	assert_eq!(read.locked, None);
+	assert_eq!(
+		values(&read),
+		[
+			"old title",
+			"old artist",
+			"old album",
+			"",
+			"5",
+			"",
+			"1990",
+			"Rock",
+			"",
+			""
+		]
+	);
+	assert!(read.fields.iter().all(|value| value.locked.is_none()));
+
+	// The first save writes a v2.4 tag with those values and the edit. In
+	// the ID3v1 tag, the album's bytes hold the edit and no other byte
+	// differs.
+	tags::save(&file, &edits(&[(Field::Album, "new album")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let (version, end, saved) = frames(&after);
+	assert_eq!((version, saved.len()), (4, 6));
+	for (id, text) in [
+		("TIT2", "old title"),
+		("TPE1", "old artist"),
+		("TALB", "new album"),
+		("TRCK", "5"),
+		("TDRC", "1990"),
+		("TCON", "Rock"),
+	] {
+		assert_eq!(held(&saved, id), [text], "{id}");
+	}
+	let (sound, tail) = after[end..].split_at(audio.len());
+	assert!(sound == audio);
+	assert_eq!(tail[63..72], b"new album"[..]);
+	assert!(tail[72..93].iter().all(|byte| *byte == 0));
+	assert!(tail[..63] == old[..63] && tail[93..] == old[93..]);
+	let read = Tags::read(&file);
+	assert_eq!(
+		values(&read),
+		[
+			"old title",
+			"old artist",
+			"new album",
+			"",
+			"5",
+			"",
+			"1990",
+			"Rock",
+			"",
+			""
+		]
+	);
+	assert!(clean(&dir));
+
+	// Appendix A lists 126 genres, 0 to 125. The first is Blues, Polka is
+	// 75, and the last is Dance Hall. A byte past the list shows as no
+	// genre.
+	for (byte, name) in [
+		(0, "Blues"),
+		(75, "Polka"),
+		(125, "Dance Hall"),
+		(126, ""),
+		(200, ""),
+		(255, ""),
+	] {
+		let file = mp3(
+			dir.join(format!("genre{byte}.mp3")),
+			b"",
+			&old_tag("1990", 5, byte),
+		);
+		let read = Tags::read(&file);
+		assert_eq!(read.field(Field::Genre).text, name, "{byte}");
+		assert_eq!(read.locked, None, "{byte}");
+	}
+	// A save of such a file writes no genre, and the genre byte stays.
+	let file = dir.join("genre200.mp3");
+	tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let saved = frames(&after).2;
+	assert_eq!(held(&saved, "TCON"), [""; 0]);
+	assert_eq!(held(&saved, "TIT2"), ["new title"]);
+	assert_eq!(after[after.len() - 1], 200);
+	assert!(clean(&dir));
+}
+
+#[test]
 fn v23_date() {
 	let dir = tmp("v23_date");
 	// ID3v2.3 §4.2.1, Text information frames - details. `TYER` is a year,

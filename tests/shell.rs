@@ -3477,6 +3477,128 @@ fn tag_edit() {
 }
 
 #[test]
+fn v1_only() {
+	let (music, lists) = folders("v1_only", &[("mix", &["a.mp3", "b.mp3"])]);
+	let [a, b] = ["a.mp3", "b.mp3"].map(|name| music.join(name));
+	let audio = fs::read(concat!(
+		env!("CARGO_MANIFEST_DIR"),
+		"/tests/fixtures/quiet.mp3"
+	))
+	.unwrap();
+	// Each file is the audio and an ID3v1 tag, with no ID3v2 tag. ID3v2.2.0
+	// §A.2, ID3v1 Implementation: the tag is the file's last 128 bytes,
+	// "TAG", a title, an artist, and an album of 30 bytes each, a year of 4,
+	// a comment of 30, and a genre byte. §A.4, Track addition - ID3v1.1: a
+	// $00 in the comment's 29th byte makes its 30th the track. ID3v2.3
+	// Appendix A, Genre List from ID3v1, has Metal as genre 9 and ends at
+	// genre 125, so it gives 126 no name.
+	let field = |text: &str, size: usize| [text.as_bytes(), &vec![0; size - text.len()]].concat();
+	let old = |genre: u8| {
+		let old = [
+			b"TAG",
+			&field("jane doe", 30)[..],
+			&field("converge", 30),
+			&field("you fail me", 30),
+			b"2004",
+			&field("", 28),
+			&[0, 12, genre],
+		]
+		.concat();
+		assert_eq!(old.len(), 128);
+		old
+	};
+	fs::write(&a, [&audio[..], &old(9)].concat()).unwrap();
+	fs::write(&b, [&audio[..], &old(126)].concat()).unwrap();
+
+	let mut ui = Ui::new(
+		61,
+		19,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			library: config::Library {
+				path: None,
+				playlists: Some(lists),
+			},
+			..quiet()
+		},
+	);
+	ui.app.scan(None, ui.now);
+	ui.leader('n');
+	let row = |text: &str| format!("│{text:59}│");
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![a.clone(), b.clone()]);
+	// The test stands in for the tag worker, as in `tag_edit`.
+	let current = |ui: &mut Ui, at: usize, path: &Path| {
+		ui.app
+			.update(Event::Player(player::Event::Track(at)), ui.now);
+		ui.app
+			.update(Event::Sheet(Box::new(Tags::read(path))), ui.now);
+		ui.draw();
+	};
+
+	// The tag screen shows the six values the ID3v1 tag holds, and a genre
+	// byte the list doesn't name shows as no genre.
+	let shown = |album: &str, genre: &str| {
+		[
+			"┃ title         jane doe".to_string(),
+			"┃ artist        converge".to_string(),
+			format!("┃ album         {album}"),
+			"┃ album artist".to_string(),
+			"┃ track         12".to_string(),
+			"┃ disc".to_string(),
+			"┃ date          2004".to_string(),
+			format!("┃ genre         {genre}").trim_end().to_string(),
+			"┃ composer".to_string(),
+			"┃ comment".to_string(),
+		]
+		.map(|text| row(&text))
+	};
+	tags(&mut ui, &b, "jane doe", "converge");
+	current(&mut ui, 1, &b);
+	assert_eq!(ui.rows()[1], row("b.mp3"));
+	assert_eq!(ui.rows()[2..12], shown("you fail me", ""));
+	tags(&mut ui, &a, "jane doe", "converge");
+	current(&mut ui, 0, &a);
+	assert_eq!(ui.rows()[1], row("a.mp3"));
+	assert_eq!(ui.rows()[2..12], shown("you fail me", "Metal"));
+
+	// The file can be edited. A new album is typed and saved.
+	ui.key('j');
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	for _ in 0..2 {
+		ui.code(KeyCode::Backspace);
+	}
+	"us".chars().for_each(|c| ui.key(c));
+	ui.code(KeyCode::Enter);
+	ui.key('w');
+	assert_eq!(ui.rows()[17], row(""));
+	assert_eq!(ui.rows()[2..12], shown("you fail us", "Metal"));
+	// The file's first save gave it an ID3v2.4 tag, which holds the values
+	// the screen showed and the edit. ID3v2.4.0-frames §4.2.1 to §4.2.5 name
+	// the frames.
+	for (id, text) in [
+		("TIT2", "jane doe"),
+		("TPE1", "converge"),
+		("TALB", "you fail us"),
+		("TRCK", "12"),
+		("TDRC", "2004"),
+		("TCON", "Metal"),
+	] {
+		assert_eq!(text_of(&a, id).as_deref(), Some(text), "{id}");
+	}
+	// The ID3v1 tag holds the new album, and no other byte of it differs.
+	let saved = fs::read(&a).unwrap();
+	let tail = &saved[saved.len() - 128..];
+	let before = old(9);
+	assert_eq!(tail[63..93], field("you fail us", 30));
+	assert!(tail[..63] == before[..63] && tail[93..] == before[93..]);
+}
+
+#[test]
 fn paste() {
 	let (music, lists) = folders("paste", &[("mix", &["a.mp3"])]);
 	let a = music.join("a.mp3");

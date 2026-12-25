@@ -76,6 +76,137 @@ pub const NUMBER: &str = "takes a number, or a number/total";
 /// Why a typed date is refused. The text follows the field's label.
 pub const DATE: &str = "takes a date like 1999, 1999-06, or 1999-06-25";
 
+// ID3v2.3 Appendix A, Genre List from ID3v1. The genre byte of an ID3v1 tag
+// is a place in this list, and a byte past its end names no genre.
+const OLD_GENRES: [&str; 126] = [
+	"Blues",
+	"Classic Rock",
+	"Country",
+	"Dance",
+	"Disco",
+	"Funk",
+	"Grunge",
+	"Hip-Hop",
+	"Jazz",
+	"Metal",
+	"New Age",
+	"Oldies",
+	"Other",
+	"Pop",
+	"R&B",
+	"Rap",
+	"Reggae",
+	"Rock",
+	"Techno",
+	"Industrial",
+	"Alternative",
+	"Ska",
+	"Death Metal",
+	"Pranks",
+	"Soundtrack",
+	"Euro-Techno",
+	"Ambient",
+	"Trip-Hop",
+	"Vocal",
+	"Jazz+Funk",
+	"Fusion",
+	"Trance",
+	"Classical",
+	"Instrumental",
+	"Acid",
+	"House",
+	"Game",
+	"Sound Clip",
+	"Gospel",
+	"Noise",
+	"AlternRock",
+	"Bass",
+	"Soul",
+	"Punk",
+	"Space",
+	"Meditative",
+	"Instrumental Pop",
+	"Instrumental Rock",
+	"Ethnic",
+	"Gothic",
+	"Darkwave",
+	"Techno-Industrial",
+	"Electronic",
+	"Pop-Folk",
+	"Eurodance",
+	"Dream",
+	"Southern Rock",
+	"Comedy",
+	"Cult",
+	"Gangsta",
+	"Top 40",
+	"Christian Rap",
+	"Pop/Funk",
+	"Jungle",
+	"Native American",
+	"Cabaret",
+	"New Wave",
+	"Psychadelic",
+	"Rave",
+	"Showtunes",
+	"Trailer",
+	"Lo-Fi",
+	"Tribal",
+	"Acid Punk",
+	"Acid Jazz",
+	"Polka",
+	"Retro",
+	"Musical",
+	"Rock & Roll",
+	"Hard Rock",
+	"Folk",
+	"Folk-Rock",
+	"National Folk",
+	"Swing",
+	"Fast Fusion",
+	"Bebob",
+	"Latin",
+	"Revival",
+	"Celtic",
+	"Bluegrass",
+	"Avantgarde",
+	"Gothic Rock",
+	"Progressive Rock",
+	"Psychedelic Rock",
+	"Symphonic Rock",
+	"Slow Rock",
+	"Big Band",
+	"Chorus",
+	"Easy Listening",
+	"Acoustic",
+	"Humour",
+	"Speech",
+	"Chanson",
+	"Opera",
+	"Chamber Music",
+	"Sonata",
+	"Symphony",
+	"Booty Bass",
+	"Primus",
+	"Porn Groove",
+	"Satire",
+	"Slow Jam",
+	"Club",
+	"Tango",
+	"Samba",
+	"Folklore",
+	"Ballad",
+	"Power Ballad",
+	"Rhythmic Soul",
+	"Freestyle",
+	"Duet",
+	"Punk Rock",
+	"Drum Solo",
+	"Acapella",
+	"Euro-House",
+	"Dance Hall",
+];
+
 /// The fields of a tag that can be edited, in the order a screen lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -362,10 +493,20 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<(), SaveError> {
 			return Err(SaveError::Field(format!("{}: {reason}", field.label())));
 		}
 	}
-	// A file with no ID3v2 tag gains a v2.4 one.
+	// A file with no ID3v2 tag gains a v2.4 one. The values its ID3v1 tag
+	// shows go into the new tag with the edits, so the fields read after the
+	// save as they did before it.
+	let edited = |field: Field| edits.iter().any(|(named, _)| *named == field);
+	let shown = Field::ALL.into_iter().zip(fields);
+	let shown = shown.filter(|(field, value)| !value.text.is_empty() && !edited(*field));
+	let carried = shown.map(|(field, value)| (field, value.text));
+	let writes: Vec<_> = match &mp3.walk {
+		None => carried.chain(edits.iter().cloned()).collect(),
+		Some(_) => edits.to_vec(),
+	};
 	let old = mp3.walk.take().unwrap_or_else(Walk::new);
 	let (lead, end) = (old.lead, old.end);
-	let new = old.edit(edits, mp3.file.id3v2());
+	let new = old.edit(&writes, mp3.file.id3v2());
 	let (new, tag) = new.map_err(|err| file(&format!("{err:#}")))?;
 	let mut tmp = path.as_os_str().to_owned();
 	tmp.push(".vibez.tmp");
@@ -375,7 +516,7 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<(), SaveError> {
 		rest: &bytes[end..],
 		new: &new,
 		tag: &tag,
-		writes: edits,
+		writes: &writes,
 		edits,
 		old: mp3.file.id3v1().and_then(|_| bytes.last_chunk()),
 	};
@@ -747,9 +888,10 @@ impl Mp3 {
 	// The ten fields as a screen shows them, in the order of `Field::ALL`.
 	fn fields(&self) -> [Value; 10] {
 		let Some(walk) = &self.walk else {
-			let none = Id3v2Tag::default();
-			let tag = self.file.id3v2().unwrap_or(&none);
-			return Field::ALL.map(|field| value(tag, field));
+			return match self.file.id3v2() {
+				Some(tag) => Field::ALL.map(|field| value(tag, field)),
+				None => self.old(),
+			};
 		};
 		let none = Id3v2Tag::default();
 		let tag = self.file.id3v2().unwrap_or(&none);
@@ -768,6 +910,34 @@ impl Mp3 {
 				value.locked = Some(FLAGGED);
 			}
 			value
+		})
+	}
+
+	// The fields of a file with no ID3v2 tag, from its ID3v1 tag when it has
+	// one: the title, artist, album, year, track, and genre. The reader
+	// gives no year that isn't four digits and no track of $00.
+	fn old(&self) -> [Value; 10] {
+		let Some(old) = self.file.id3v1() else {
+			return Default::default();
+		};
+		let name = |genre: u8| OLD_GENRES.get(usize::from(genre)).copied();
+		Field::ALL.map(|field| {
+			shown(
+				&match field {
+					Field::Title => old.title.clone(),
+					Field::Artist => old.artist.clone(),
+					Field::Album => old.album.clone(),
+					// The date check refuses the year 0000, so it shows as none.
+					Field::Date => old
+						.year
+						.filter(|year| *year != 0)
+						.map(|year| format!("{year:04}")),
+					Field::Track => old.track_number.map(|track| track.to_string()),
+					Field::Genre => old.genre.and_then(name).map(String::from),
+					_ => None,
+				}
+				.unwrap_or_default(),
+			)
 		})
 	}
 }
