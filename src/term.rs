@@ -125,9 +125,9 @@ pub fn guard<T>(read: impl FnOnce() -> T + UnwindSafe) -> Option<T> {
 /// A guarded read's panic can meet a second one, from a drop that panics
 /// while the first unwinds. No guard can catch that one, because Rust aborts
 /// a thread that panics while it unwinds. The hook can't ask Rust whether
-/// the thread is unwinding, so it takes a marked thread's second panic for
-/// one. It restores the terminal and prints the message as for any other
-/// panic, and then it aborts.
+/// the thread is unwinding, so it takes the second panic inside one guarded
+/// read for such a drop. It restores the terminal and prints the message as
+/// for any other panic, and then it aborts.
 ///
 /// The first call keeps the hook it replaces, Rust's own, to print the
 /// message. A later call puts vibez's hook back and drops the one on top of
