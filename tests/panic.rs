@@ -44,6 +44,13 @@ const LOUD: &str = "not caught";
 // What a drop says when it panics while a caught panic unwinds.
 const DROP: &str = "a drop panicked during the unwind";
 
+// What the `signals` part prints once it takes the signals, and once the
+// quit event of the first one comes.
+#[cfg(unix)]
+const READY: &str = "ready for a signal";
+#[cfg(unix)]
+const HEARD: &str = "the quit event came";
+
 /// A value whose drop panics.
 struct Bomb;
 
@@ -110,6 +117,20 @@ fn child() {
 				panic!("{QUIET}")
 			});
 		}
+		// Takes the two signals and reads the quit event of the first. It
+		// then stops reading for 5 s and keeps the channel open, so nothing
+		// acts on a second signal but the signal thread. A child that
+		// outlives the 5 s exits with status 0.
+		#[cfg(unix)]
+		"signals" => {
+			let (tx, rx) = std::sync::mpsc::channel();
+			term::signals(tx);
+			println!("{READY}");
+			if matches!(rx.recv(), Ok(vibez::app::Event::Quit)) {
+				println!("{HEARD}");
+			}
+			thread::sleep(std::time::Duration::from_secs(5));
+		}
 		part => panic!("no part named {part}"),
 	}
 }
@@ -150,4 +171,41 @@ fn double() {
 	let stderr = stderr(&out);
 	assert_ne!(out.status.code(), Some(0), "{stderr}");
 	assert!(stderr.contains(DROP), "{stderr}");
+}
+
+/// The second SIGTERM and the second SIGINT each end a vibez that no longer
+/// reads its events, and the first one only asks it to quit. The parent
+/// sends the second signal once the child has read the quit event of the
+/// first, so the two can't arrive as one.
+#[cfg(unix)]
+#[test]
+fn second_signal() {
+	use std::{
+		io::{BufRead, BufReader},
+		os::unix::process::ExitStatusExt,
+		process::Stdio,
+	};
+	// POSIX.1-2017 kill, OPTIONS, fixes the number of each of the two.
+	for (name, number) in [("TERM", 15), ("INT", 2)] {
+		let mut child = Command::new(env::current_exe().unwrap())
+			.args(["--exact", "child", "--nocapture", "--test-threads=1"])
+			.env(PART, "signals")
+			.stdout(Stdio::piped())
+			.spawn()
+			.unwrap();
+		let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+		let mut said = |text| lines.by_ref().any(|line| line.unwrap().ends_with(text));
+		let pid = child.id().to_string();
+		let kill = || {
+			Command::new("kill")
+				.args(["-s", name, &pid])
+				.status()
+				.unwrap()
+		};
+		assert!(said(READY), "{name}");
+		assert!(kill().success(), "{name}");
+		assert!(said(HEARD), "{name}");
+		assert!(kill().success(), "{name}");
+		assert_eq!(child.wait().unwrap().signal(), Some(number), "{name}");
+	}
 }

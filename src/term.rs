@@ -12,7 +12,7 @@ use std::{
 	panic::{self, PanicHookInfo, UnwindSafe},
 	process,
 	sync::{
-		Mutex, MutexGuard, OnceLock, PoisonError,
+		LockResult, Mutex, MutexGuard, OnceLock, PoisonError,
 		atomic::{AtomicBool, Ordering::Relaxed},
 		mpsc::Sender,
 	},
@@ -47,19 +47,29 @@ static TAKEN: AtomicBool = AtomicBool::new(false);
 // restore. The hook never lets go of it, so nothing follows its restore.
 static LOCK: Mutex<()> = Mutex::new(());
 
+// Set once the hook or a second signal starts to end vibez. No frame starts
+// after that, so the terminal lock comes free with the frame that is being
+// drawn, however fast the loop draws.
+static ENDING: AtomicBool = AtomicBool::new(false);
+
 // The terminal lock, held by the thread that made this.
 struct Held {
 	_lock: MutexGuard<'static, ()>,
 }
 
 impl Held {
+	// Marks the thread as the holder of `lock`. The lock guards no data, so
+	// one that a panic poisoned is as good as new.
+	fn new(lock: LockResult<MutexGuard<'static, ()>>) -> Self {
+		HELD.set(true);
+		Self {
+			_lock: lock.unwrap_or_else(PoisonError::into_inner),
+		}
+	}
+
 	// Waits for the lock. The thread must not hold it already.
 	fn wait() -> Self {
-		// The lock guards no data, so one that a panic poisoned is as good
-		// as new.
-		let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-		HELD.set(true);
-		Self { _lock }
+		Self::new(LOCK.lock())
 	}
 }
 
@@ -106,11 +116,11 @@ pub fn guard<T>(read: impl FnOnce() -> T + UnwindSafe) -> Option<T> {
 ///
 /// The hook takes the terminal lock before it looks at the terminal, and it
 /// still holds the lock when the process ends. A frame that is being drawn
-/// ends first, a setup that is running finishes first, and nothing reaches
-/// the terminal after the restore. A panic on the thread that holds the
-/// lock, such as one inside a draw, can't wait for it, so there the hook
-/// restores at once. That thread writes nothing more, and the lock stays
-/// held.
+/// ends first and no other starts, a setup that is running finishes first,
+/// and nothing reaches the terminal after the restore. A panic on the thread
+/// that holds the lock, such as one inside a draw, can't wait for it, so
+/// there the hook restores at once. That thread writes nothing more, and the
+/// lock stays held.
 ///
 /// A guarded read's panic can meet a second one, from a drop that panics
 /// while the first unwinds. No guard can catch that one, because Rust aborts
@@ -129,6 +139,7 @@ pub fn hook() {
 		if guarded && !UNWINDING.replace(true) {
 			return;
 		}
+		ENDING.store(true, Relaxed);
 		let _held = (!HELD.get()).then(Held::wait);
 		leave();
 		if let Some(print) = PRINT.get() {
@@ -179,8 +190,12 @@ fn take() -> io::Result<DefaultTerminal> {
 }
 
 /// Draws one frame under the terminal lock, so no part of it lands on a
-/// terminal that the hook has given back.
+/// terminal that the hook has given back. Once the hook or a second signal
+/// has started to end vibez, this draws nothing and never returns.
 pub fn draw(terminal: &mut DefaultTerminal, frame: impl FnOnce(&mut Frame)) -> io::Result<()> {
+	while ENDING.load(Relaxed) {
+		thread::park();
+	}
 	let _held = Held::wait();
 	terminal.draw(frame).map(|_| ())
 }
@@ -195,9 +210,10 @@ pub fn restore(terminal: DefaultTerminal) {
 }
 
 // Puts the terminal back as vibez found it, when vibez holds it. The caller
-// holds the terminal lock. The cursor is shown here, because the hook has no
-// handle to drop. The mark comes down last, so a panic on this thread part
-// way through runs every step again.
+// holds the terminal lock, or is the second signal's restore, which can't
+// wait for it. The cursor is shown here, because the hook has no handle to
+// drop. The mark comes down last, so a panic on this thread part way through
+// runs every step again.
 fn leave() {
 	if !TAKEN.load(Relaxed) {
 		return;
@@ -230,27 +246,78 @@ fn paste_off() {
 	let _ = crossterm::execute!(io::stdout(), event::DisableBracketedPaste);
 }
 
-/// Starts the thread that turns SIGTERM and SIGINT into the quit event, so
-/// either one ends vibez the way the quit key does, with the terminal
-/// restored. SIGHUP and SIGQUIT keep their default action, because a hangup
-/// leaves no terminal to restore.
+/// Starts the thread that takes SIGTERM and SIGINT. The first one of either
+/// becomes the quit event, so it ends vibez the way the quit key does, with
+/// the terminal restored. The second one of either is for a vibez that the
+/// first didn't end, such as one whose draw never returns. The thread then
+/// restores the terminal itself and ends vibez by that signal's default
+/// action, so the shell sees the status the signal gives a program that
+/// doesn't take it. SIGHUP and SIGQUIT keep their default action, because a
+/// hangup leaves no terminal to restore.
 #[cfg(unix)]
 pub fn signals(events: Sender<Event>) {
 	use signal_hook::{
 		consts::{SIGINT, SIGTERM},
 		iterator::Signals,
+		low_level::emulate_default_handler,
 	};
 	// When the signals can't be taken, both keep their default action.
 	let Ok(mut signals) = Signals::new([SIGINT, SIGTERM]) else {
 		return;
 	};
 	thread::spawn(move || {
-		for _ in signals.forever() {
-			if events.send(Event::Quit).is_err() {
-				break;
-			}
+		let mut signals = signals.forever();
+		if signals.next().is_some() {
+			// A loop that has hung up is already on its way out, and the
+			// second signal still counts for it.
+			let _ = events.send(Event::Quit);
+		}
+		if let Some(signal) = signals.next() {
+			// Held until the process ends, so no frame follows the restore.
+			let _held = rush();
+			// signal-hook's emulation puts the default action back and
+			// raises the signal on this thread. For these two signals it
+			// never returns.
+			let _ = emulate_default_handler(signal);
 		}
 	});
+}
+
+// The second signal's restore, on the signal thread. Neither of its waits is
+// open ended, because the signal has to end vibez whatever the terminal
+// does. The loop starts no frame once `ENDING` is set, so the terminal lock
+// comes free with the frame that is being drawn. A draw that never returns
+// holds the lock for good, so after `WAIT` the restore goes ahead without
+// the lock, and part of that frame can then follow it. A terminal that takes
+// no more writes never lets the restore end, so the restore runs on a thread
+// of its own, and after `WAIT` the caller goes on without it and the
+// terminal stays as it is. The lock comes back when this got it.
+#[cfg(unix)]
+fn rush() -> Option<Held> {
+	use std::{
+		sync::{TryLockError, mpsc},
+		time::{Duration, Instant},
+	};
+	const WAIT: Duration = Duration::from_millis(100);
+	ENDING.store(true, Relaxed);
+	let end = Instant::now() + WAIT;
+	let held = loop {
+		match LOCK.try_lock() {
+			Err(TryLockError::WouldBlock) if Instant::now() < end => {
+				thread::sleep(Duration::from_millis(1));
+			}
+			Err(TryLockError::WouldBlock) => break None,
+			Ok(lock) => break Some(Held::new(Ok(lock))),
+			Err(TryLockError::Poisoned(lock)) => break Some(Held::new(Err(lock))),
+		}
+	};
+	let (done, wait) = mpsc::channel();
+	thread::spawn(move || {
+		leave();
+		let _ = done.send(());
+	});
+	let _ = wait.recv_timeout(WAIT);
+	held
 }
 
 /// Starts the input thread, which feeds the one event channel. It stops
