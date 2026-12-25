@@ -10,7 +10,7 @@ use std::{
 	borrow::Cow,
 	fmt,
 	fs::{self, OpenOptions},
-	io::{Cursor, Read, Seek, SeekFrom, Write},
+	io::{Cursor, Read, Seek, Write},
 	ops::Range,
 	path::{Path, PathBuf},
 	time::Duration,
@@ -19,19 +19,16 @@ use std::{
 use anyhow::{Result, anyhow, bail, ensure};
 use lofty::{
 	TextEncoding,
-	config::{ParseOptions, ParsingMode, WriteOptions},
+	config::{ParseOptions, ParsingMode},
 	file::{AudioFile, FileType, TaggedFile, TaggedFileExt},
 	id3::{
 		v1::GENRES,
-		v2::{
-			CommentFrame, Frame, FrameId, Id3v2Tag, TextInformationFrame, TimestampFrame,
-			upgrade_v2, upgrade_v3,
-		},
+		v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame},
 	},
 	mpeg::MpegFile,
 	picture::Picture,
 	probe::Probe,
-	tag::{Accessor, ItemKey, TagExt, items::Timestamp},
+	tag::{Accessor, ItemKey, items::Timestamp},
 };
 
 /// Why a file that is not an mp3 can't be edited. An alert has a file reason
@@ -44,32 +41,26 @@ pub const UNREADABLE: &str = "read-only, vibez can't read the file's tags";
 pub const NO_FILE: &str = "read-only, no file";
 /// Why a file with a second ID3v2 tag behind its first can't be edited.
 pub const TWO_TAGS: &str = "read-only, the file holds two ID3v2 tags";
-/// Why a tag can't be edited when a trial save of it fails, or gives a file
-/// that can't be read.
-pub const TRIAL_FAILED: &str = "read-only, a trial save of the tag failed";
-/// Why a tag can't be edited when a trial save loses or changes a frame.
-/// `<id>` stands for the frame's ID as the file holds it.
-pub const FRAME_CHANGED: &str = "read-only, a save would lose or change the <id> frame";
-/// Why a tag can't be edited when a trial save holds fewer frames than the
-/// file.
-pub const FRAME_DROPPED: &str =
-	"read-only, the tag holds a repeated or empty frame a save would drop";
-/// Why a file can't be edited when a trial save moves or cuts what follows
-/// the tag.
+/// Why a file can't be edited when its tag's header sets a flag the tag's
+/// version leaves undefined. Such a flag can change where the tag ends, so
+/// a save could cut or move the audio.
 pub const AUDIO_CHANGED: &str = "read-only, a save would change the file's audio";
-/// Why a file that is locked, or that its owner can't write, can't be
+/// Why a file that is locked, or that can't be opened for writing, can't be
 /// edited. A read gives this reason, and a save gives [`FILE_LOCKED`].
 pub const UNWRITABLE: &str = "read-only, the file is locked or has no write permission";
-/// Why a save is refused when an edited field does not read back from the
+/// Why a save is refused when a written field does not read back from the
 /// copy as typed. `<label>` stands for the field's label.
 pub const FIELD_NOT_SAVED: &str = "not saved, <label> did not read back as typed";
 /// Why a save is refused when the copy lost or changed another frame.
 pub const FRAME_NOT_SAVED: &str = "not saved, the copy lost or changed a frame";
 /// Why a save is refused when the copy's audio is not the file's.
 pub const AUDIO_NOT_SAVED: &str = "not saved, the copy's audio changed";
-/// Why a save is refused when the file is locked, or when its owner can't
-/// write it. The save makes no copy of such a file.
+/// Why a save is refused when the file is locked, or when it can't be opened
+/// for writing. The save makes no copy of such a file.
 pub const FILE_LOCKED: &str = "not saved, the file is locked or read-only";
+/// Why a save is refused when the tag would be larger than its size field
+/// can say.
+pub const TOO_LARGE: &str = "not saved, the tag is too large";
 /// What the error of a failed save ends with when the copy can't be removed.
 /// `<name>` stands for the copy's file name, and the system's reason follows.
 pub const COPY_LEFT: &str = "the copy <name> is still there";
@@ -150,22 +141,46 @@ impl Field {
 		Ok(())
 	}
 
-	// ID3v2.4.0-frames §4.2, Text information frames, and §4.10, Comments.
-	// The frame that holds the field. The reader gives the frames of an older
-	// tag these names too. A tag can hold many `COMM` frames, and the comment
-	// is the first one whose description is empty.
+	// The frame that holds the field as the reader names it, which is its
+	// ID3v2.4 name. The reader gives the frames of an older tag these names
+	// too.
 	fn id(self) -> &'static str {
-		match self {
-			Self::Title => "TIT2",
-			Self::Artist => "TPE1",
-			Self::Album => "TALB",
-			Self::AlbumArtist => "TPE2",
-			Self::Track => "TRCK",
-			Self::Disc => "TPOS",
-			Self::Date => "TDRC",
-			Self::Genre => "TCON",
-			Self::Composer => "TCOM",
-			Self::Comment => "COMM",
+		self.ids(4)[0]
+	}
+
+	// The frames that hold the field in a tag of `version`, and a save of the
+	// field replaces them all. ID3v2.4.0-frames §4.2, Text information
+	// frames, and §4.10, Comments, name the frames of a v2.4 tag, and ID3v2.3
+	// §4.2.1, Text information frames - details, has the same names but for
+	// the date. That is a year in `TYER`, a day and a month in `TDAT`, and a
+	// time in `TIME`, and the reader also takes a `TDRC` for it. ID3v2.2.0
+	// §4.2.1 and §4.11 have the three character names, and `TRD` holds
+	// recording dates as free text beside the other three. A tag can hold
+	// many comment frames, and the comment is the first one whose
+	// description is empty.
+	fn ids(self, version: u8) -> &'static [&'static str] {
+		match (version, self) {
+			(2, Self::Title) => &["TT2"],
+			(2, Self::Artist) => &["TP1"],
+			(2, Self::Album) => &["TAL"],
+			(2, Self::AlbumArtist) => &["TP2"],
+			(2, Self::Track) => &["TRK"],
+			(2, Self::Disc) => &["TPA"],
+			(2, Self::Date) => &["TYE", "TDA", "TIM", "TRD"],
+			(2, Self::Genre) => &["TCO"],
+			(2, Self::Composer) => &["TCM"],
+			(2, Self::Comment) => &["COM"],
+			(3, Self::Date) => &["TYER", "TDAT", "TIME", "TDRC"],
+			(_, Self::Title) => &["TIT2"],
+			(_, Self::Artist) => &["TPE1"],
+			(_, Self::Album) => &["TALB"],
+			(_, Self::AlbumArtist) => &["TPE2"],
+			(_, Self::Track) => &["TRCK"],
+			(_, Self::Disc) => &["TPOS"],
+			(_, Self::Date) => &["TDRC"],
+			(_, Self::Genre) => &["TCON"],
+			(_, Self::Composer) => &["TCOM"],
+			(_, Self::Comment) => &["COMM"],
 		}
 	}
 }
@@ -175,7 +190,7 @@ impl Field {
 pub struct Value {
 	/// Several values are joined by ` / `, and a line break is a space.
 	pub text: String,
-	/// Why the field can't be edited, [`SEVERAL`] or [`LINE_BREAK`].
+	/// Why the field can't be edited: [`SEVERAL`] or [`LINE_BREAK`].
 	pub locked: Option<&'static str>,
 }
 
@@ -206,11 +221,11 @@ pub struct Tags {
 }
 
 impl Tags {
-	/// Reads the full tags of the file at `path`. An mp3 gets a trial save in
-	/// memory, and the file is read-only when the tag, or what follows it,
-	/// would not come back the same. The trial copies the whole file in
-	/// memory and writes nothing to disk. An mp3 that passes the trial is
-	/// read-only too when it is locked or its owner can't write it.
+	/// Reads the full tags of the file at `path`. An mp3 with no ID3v2 tag
+	/// shows the values of its ID3v1 tag when it has one. An mp3 is
+	/// read-only when its tags can't be read, and also when it is locked or
+	/// can't be opened for writing. The read takes the whole file into
+	/// memory and writes nothing to disk.
 	pub fn read(path: &Path) -> Self {
 		let mut tags = Self {
 			path: path.to_path_buf(),
@@ -221,15 +236,13 @@ impl Tags {
 				let version = mp3.walk.as_ref().map(|walk| walk.version);
 				tags.format = version.map_or("mp3".into(), |n| format!("mp3, ID3v2.{n}"));
 				tags.length = mp3.file.properties().duration();
-				if let Some(tag) = mp3.file.id3v2() {
-					tags.fields = Field::ALL.map(|field| value(tag, field));
-					tags.rows = rows(tag);
-				}
+				tags.fields = mp3.fields();
+				tags.rows = mp3.file.id3v2().map(rows).unwrap_or_default();
 				// The lock is looked up here and not in `Source::read`, so a
 				// save makes its own check and gives its own reason. A lock
 				// set or lifted later shows at the next read.
 				let shut = || fixed(path).then(|| UNWRITABLE.into());
-				tags.locked = mp3.locked.or_else(shut);
+				tags.locked = mp3.locked.map(String::from).or_else(shut);
 			}
 			Ok(Source::Other(file)) => {
 				tags.generic(&file);
@@ -311,11 +324,12 @@ impl fmt::Display for SaveError {
 impl std::error::Error for SaveError {}
 
 /// Saves `edits` to the mp3 at `path`. Each is a field and its new value,
-/// and an empty value clears the field. The new tag goes into a copy beside
-/// the file, and the copy replaces the file only once it reads back right,
-/// so a save that fails leaves the file as it was. An error starts with the
-/// file's name, or with the field's label when one value is refused, and its
-/// kind says which of the two it is.
+/// and an empty value clears the field. The save writes a frame for each
+/// edit and copies every other frame of the tag byte for byte. The new tag
+/// goes into a copy beside the file, and the copy replaces the file only
+/// once it reads back right, so a save that fails leaves the file as it was.
+/// An error starts with the file's name, or with the field's label when one
+/// value is refused, and its kind says which of the two it is.
 pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<(), SaveError> {
 	let refused = |err: anyhow::Error| SaveError::Field(format!("{err:#}"));
 	for (field, text) in edits {
@@ -328,36 +342,41 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<(), SaveError> {
 	// and that file is the one replaced.
 	let real = fs::canonicalize(path).unwrap_or_else(|_| path.into());
 	let path = real.as_path();
-	let (bytes, mp3) = match Source::read(path) {
+	let (bytes, mut mp3) = match Source::read(path) {
 		Ok(Source::Mp3(bytes, mp3)) => (bytes, mp3),
 		Ok(Source::Other(_)) => return Err(file(NOT_MP3)),
 		Err(reason) => return Err(file(reason)),
 	};
-	if let Some(reason) = &mp3.locked {
+	if let Some(reason) = mp3.locked {
 		return Err(file(reason));
 	}
 	if fixed(path) {
 		return Err(file(FILE_LOCKED));
 	}
-	// A file with no ID3v2 tag gains one of the writer's default version,
-	// v2.4.
-	let mut tag = mp3.file.id3v2().cloned().unwrap_or_default();
-	for (field, text) in edits {
-		if let Some(reason) = value(&tag, *field).locked {
+	let fields = mp3.fields();
+	for (field, _) in edits {
+		if let Some(reason) = fields[*field as usize].locked {
 			return Err(SaveError::Field(format!("{}: {reason}", field.label())));
 		}
-		set(&mut tag, *field, text).map_err(refused)?;
 	}
+	// A file with no ID3v2 tag gains a v2.4 one.
+	let old = mp3.walk.take().unwrap_or_else(Walk::new);
+	let (lead, end) = (old.lead, old.end);
+	let new = old.edit(edits);
+	let (new, tag) = new.map_err(|err| file(&format!("{err:#}")))?;
 	let mut tmp = path.as_os_str().to_owned();
 	tmp.push(".vibez.tmp");
 	let copy = Copy {
 		tmp: Path::new(&tmp),
-		bytes: &bytes,
-		walk: mp3.walk.as_ref(),
+		lead: &bytes[..lead],
+		rest: &bytes[end..],
+		new: &new,
 		tag: &tag,
+		writes: edits,
+		edits,
 		old: mp3.file.id3v1().and_then(|_| bytes.last_chunk()),
 	};
-	copy.replace(path, edits)
+	copy.replace(path)
 		.map_err(|err| match fs::remove_file(&tmp) {
 			// A copy that stays is as large as the file, so the error names it.
 			Err(why) if copy.tmp.symlink_metadata().is_ok() => {
@@ -392,57 +411,25 @@ fn fixed(path: &Path) -> bool {
 	!open
 }
 
-// Puts a typed value into the tag. An empty value takes the field's frame
-// out. The new frame is UTF-8, which a v2.3 save writes as UTF-16.
-fn set(tag: &mut Id3v2Tag, field: Field, text: &str) -> Result<()> {
-	if field == Field::Comment {
-		// The reader's own comment setter removes every other comment with
-		// an empty description, so the one frame is edited here.
-		let mut found = false;
-		tag.retain_mut(|frame| match frame {
-			Frame::Comment(f) if f.description.is_empty() && !found => {
-				found = true;
-				f.encoding = TextEncoding::UTF8;
-				f.content = text.to_string().into();
-				!text.is_empty()
-			}
-			_ => true,
-		});
-		if !found && !text.is_empty() {
-			// ID3v2.4.0-structure §4, ID3v2 frame overview. `XXX` is the
-			// language of a text whose language isn't known.
-			let new = CommentFrame::new(TextEncoding::UTF8, *b"XXX", "", text.to_string());
-			tag.insert(Frame::Comment(new));
-		}
-		return Ok(());
-	}
-	tag.retain(|frame| frame.id_str() != field.id());
-	if text.is_empty() {
-		return Ok(());
-	}
-	let id = FrameId::Valid(Cow::Borrowed(field.id()));
-	// The date goes in as a timestamp frame. The reader's own date setter
-	// writes a text frame, and a v2.3 save writes no date from that.
-	tag.insert(match field {
-		Field::Date => {
-			let stamp = timestamp(text).ok_or_else(|| anyhow!("{}: {DATE}", field.label()))?;
-			Frame::Timestamp(TimestampFrame::new(id, TextEncoding::UTF8, stamp))
-		}
-		_ => Frame::Text(TextInformationFrame::new(
-			id,
-			TextEncoding::UTF8,
-			text.to_string(),
-		)),
-	});
-	Ok(())
+// The names of a genre as the reader takes them from a typed text, so `17`
+// and `(17)` are both `Rock`.
+fn genre(text: &str) -> String {
+	let id = FrameId::Valid(Cow::Borrowed(Field::Genre.id()));
+	let mut tag = Id3v2Tag::default();
+	tag.insert(Frame::Text(TextInformationFrame::new(
+		id,
+		TextEncoding::UTF8,
+		text.to_string(),
+	)));
+	value(&tag, Field::Genre).text
 }
 
-// The bytes of the ID3v1 tag `old` that hold `field`. No numbered document
-// holds the layout, so it is the tag reader's, from its `id3/v1/read.rs`:
-// "TAG", a title, an artist, and an album of 30 bytes each, a year of 4, a
-// comment of 30, and a genre byte. When the comment's 29th byte is $00 and
-// its 30th is not, the 30th is a track and the comment is 28 bytes. A tag
-// whose comment runs into its 29th byte has no byte for a track.
+// The bytes of the ID3v1 tag `old` that hold `field`. ID3v2.2.0 §A.2, ID3v1
+// Implementation: "TAG", a title, an artist, and an album of 30 bytes each,
+// a year of 4, a comment of 30, and a genre byte. §A.4, Track addition -
+// ID3v1.1: when the comment's 29th byte is $00 and its 30th is not, the
+// 30th is a track and the comment is 28 bytes. A tag whose comment runs
+// into its 29th byte has no byte for a track.
 fn old_span(field: Field, old: &[u8; 128]) -> Range<usize> {
 	match field {
 		Field::Title => 3..33,
@@ -458,9 +445,8 @@ fn old_span(field: Field, old: &[u8; 128]) -> Range<usize> {
 }
 
 // The ID3v1 tag `old` with the typed values in it. Each value goes into the
-// bytes of its own field, and every other byte stays as it is. The tag
-// writer is not used for this tag, because it writes every field anew.
-fn set_old(mut old: [u8; 128], edits: &[(Field, String)], tag: &Id3v2Tag) -> [u8; 128] {
+// bytes of its own field, and every other byte stays as it is.
+fn set_old(mut old: [u8; 128], edits: &[(Field, String)]) -> [u8; 128] {
 	// The track goes in last. A comment the same save cuts short leaves it
 	// its byte, whatever the order of the edits.
 	let mut edits: Vec<_> = edits.iter().collect();
@@ -477,7 +463,7 @@ fn set_old(mut old: [u8; 128], edits: &[(Field, String)], tag: &Id3v2Tag) -> [u8
 			// The genre is its place in the reader's list of names, and $FF
 			// is a genre the list lacks.
 			Field::Genre => {
-				let name = value(tag, *field).text;
+				let name = genre(text);
 				let at = GENRES
 					.iter()
 					.position(|genre| genre.eq_ignore_ascii_case(&name));
@@ -485,8 +471,7 @@ fn set_old(mut old: [u8; 128], edits: &[(Field, String)], tag: &Id3v2Tag) -> [u8
 			}
 			// A value is cut to its field's width, so a date leaves its
 			// year, and the comment is cut to the 28 bytes it has beside a
-			// track. A character outside ISO-8859-1 becomes `?`. The tag
-			// writer does the same.
+			// track. A character outside ISO-8859-1 becomes `?`.
 			_ => {
 				let wide = if *field == Field::Comment { 28 } else { 30 };
 				let bytes = text.chars().take(wide);
@@ -555,31 +540,37 @@ fn timestamp(text: &str) -> Option<Timestamp> {
 // What one save writes, and what it checks the copy against.
 struct Copy<'a> {
 	tmp: &'a Path,
-	// The file as it is now, and the tag at its start.
-	bytes: &'a [u8],
-	walk: Option<&'a Walk>,
-	// The tag with the edits in it.
-	tag: &'a Id3v2Tag,
+	// The bytes the file holds in front of its ID3v2 tag, which are all $00,
+	// and the bytes that follow the tag: the audio and the tags behind it.
+	lead: &'a [u8],
+	rest: &'a [u8],
+	// The tag to write, with each frame the file's tag keeps and each frame
+	// a write makes, and its bytes.
+	new: &'a Walk,
+	tag: &'a [u8],
+	// Each field the new tag holds a fresh frame for, and the edits among
+	// them.
+	writes: &'a [(Field, String)],
+	edits: &'a [(Field, String)],
 	// The file's ID3v1 tag, its last 128 bytes, when it holds one.
 	old: Option<&'a [u8; 128]>,
 }
 
 impl Copy<'_> {
-	// The order is what keeps the file safe: copy the file, save the tag
-	// into the copy, put the edited fields into the copy's ID3v1 tag, read
-	// the copy back, compare the edited fields, then every frame, then the
-	// audio and the ID3v1 tag, flush the copy, and rename it over the file.
-	// The writer is only ever given the copy, and the caller removes the
-	// copy when a step fails.
-	fn replace(&self, path: &Path, edits: &[(Field, String)]) -> Result<()> {
-		// What follows the ID3v2 tag is the audio and the tags behind it.
-		// An ID3v1 tag is the last 128 bytes of that, and a file too short
-		// to hold them there is not saved.
-		let before = &self.bytes[self.walk.map_or(0, |walk| walk.end)..];
+	// The order is what keeps the file safe: copy the file, write the new tag
+	// and what follows it into the copy, with the edited fields in the copy's
+	// ID3v1 tag, read the copy back, compare every frame with the frames the
+	// file held, then the written fields, then the audio and the ID3v1 tag,
+	// flush the copy, and rename it over the file. Only the copy is ever
+	// written, and the caller removes the copy when a step fails.
+	fn replace(&self, path: &Path) -> Result<()> {
+		// An ID3v1 tag is the last 128 bytes of what follows the ID3v2 tag,
+		// and a file too short to hold them there is not saved.
 		let cut = if self.old.is_some() { 128 } else { 0 };
-		let Some(at) = before.len().checked_sub(cut) else {
+		let Some(at) = self.rest.len().checked_sub(cut) else {
 			bail!(AUDIO_NOT_SAVED);
 		};
+		let tag = self.tag;
 		// A leftover copy carries vibez's name, so it goes. It goes before
 		// the copy is made, and one that stays stops the save, so a leftover
 		// link is never written through.
@@ -590,83 +581,58 @@ impl Copy<'_> {
 		}
 		// The system makes the copy, so the copy has what the system keeps
 		// of a file beside its bytes. On macOS that is its extended
-		// attributes and its creation time, among other things.
+		// attributes and its creation time, among other things. The copy's
+		// bytes are then written anew. The tag goes to the start of the
+		// file, and the bytes that led it follow it, so none is lost.
 		fs::copy(path, self.tmp)?;
 		let mut copy = OpenOptions::new().read(true).write(true).open(self.tmp)?;
-		self.tag.save_to(&mut copy, options(self.walk))?;
-		let new = self.old.map(|old| set_old(*old, edits, self.tag));
-		if let Some(new) = new.filter(|new| Some(new) != self.old) {
-			copy.seek(SeekFrom::End(-128))?;
-			copy.write_all(&new)?;
+		copy.set_len(0)?;
+		let new = self.old.map(|old| set_old(*old, self.edits));
+		for part in [tag, self.lead, &self.rest[..at]] {
+			copy.write_all(part)?;
 		}
+		copy.write_all(new.as_ref().map_or(&[][..], |new| &new[..]))?;
 		let mut saved = Vec::new();
 		copy.rewind()?;
 		copy.read_to_end(&mut saved)?;
 
-		let parse = ParseOptions::new().read_properties(false);
-		let read = MpegFile::read_from(&mut Cursor::new(&saved), parse);
-		let read = read.map_err(|_| anyhow!(FRAME_NOT_SAVED))?;
-		let none = Id3v2Tag::default();
-		let tag = read.id3v2().unwrap_or(&none);
-		for (field, text) in edits {
+		// The copy's tag is walked from its bytes, and it holds the frames
+		// the file's tag held, each with the header and the body the first
+		// walk gave it, and the frames of the writes. A save that leaves no
+		// frame writes no tag.
+		let read = Mp3::read(&saved).ok_or_else(|| anyhow!(FRAME_NOT_SAVED))?;
+		let shape = (!tag.is_empty()).then_some(self.new);
+		ensure!(
+			read.locked.is_none() && read.walk.as_ref() == shape,
+			FRAME_NOT_SAVED
+		);
+		let fields = read.fields();
+		for (field, text) in self.writes {
 			// The genre is compared by its names, so a typed `17` may come
 			// back as `Rock`.
 			let typed = match field {
-				Field::Genre => value(self.tag, *field).text,
+				Field::Genre => genre(text),
 				_ => text.clone(),
 			};
 			let label = field.label();
 			ensure!(
-				value(tag, *field).text == typed,
+				fields[*field as usize].text == typed,
 				FIELD_NOT_SAVED.replace("<label>", label)
 			);
 		}
-		// Every frame that no edit names comes back, by the trial's own
-		// comparison of the bytes. A frame of an edited field is left out,
-		// since the field was read back above. The comment is one frame of
-		// several, so its edit lets one comment go.
-		let none = Walk::default();
-		let old = self.walk.unwrap_or(&none);
-		let new = match saved.starts_with(b"ID3") {
-			true => walk(&saved).ok_or_else(|| anyhow!(FRAME_NOT_SAVED))?,
-			false => Walk::default(),
-		};
-		// ID3v2.3 §4.2.1, Text information frames - details. A v2.3 date is
-		// its year in `TYER`, its day and month in `TDAT`, and its time in
-		// `TIME`, so an edit of the date names all three.
-		let named = |walk: &Walk, id: &str| {
-			let id = walk.newer(id);
-			edits.iter().any(|(field, _)| match (field, id) {
-				(Field::Date, "TDAT" | "TIME") => walk.version != 4,
-				_ => id == field.id(),
-			})
-		};
-		let comment = Field::Comment.id();
-		let left = |frame: &Held| named(old, &frame.id) && old.newer(&frame.id) != comment;
-		let (lost, rest) = unmatched(old, &new, &left);
-		// What the copy holds beyond those frames is one frame for each ID
-		// that an edit writes. A second one is a frame the save doubled.
-		let mut ids: Vec<_> = rest.iter().map(|frame| &frame.id).collect();
-		ids.sort();
-		ensure!(
-			lost.len() <= 1
-				&& lost.iter().all(|frame| named(old, &frame.id))
-				&& rest.iter().all(|frame| named(&new, &frame.id))
-				&& ids.windows(2).all(|pair| pair[0] != pair[1]),
-			FRAME_NOT_SAVED
-		);
 		// What follows the ID3v2 tag comes back byte for byte. In the ID3v1
 		// tag, only a byte of a field that an edit names may differ.
-		let after = &saved[new.end..];
+		let after = saved[tag.len()..].strip_prefix(self.lead);
+		let after = after.ok_or_else(|| anyhow!(AUDIO_NOT_SAVED))?;
 		let named = |byte: usize| {
-			let fields = edits.iter().map(|(field, _)| *field);
+			let fields = self.edits.iter().map(|(field, _)| *field);
 			let mut spans = fields.filter_map(|field| Some(old_span(field, self.old?)));
 			spans.any(|span| span.contains(&byte))
 		};
-		let kept = |byte: usize| after[byte] == before[byte] || named(byte - at);
+		let kept = |byte: usize| after[byte] == self.rest[byte] || named(byte - at);
 		ensure!(
-			after.len() == before.len()
-				&& after[..at] == before[..at]
+			after.len() == self.rest.len()
+				&& after[..at] == self.rest[..at]
 				&& (at..after.len()).all(kept),
 			AUDIO_NOT_SAVED
 		);
@@ -712,15 +678,35 @@ impl Source {
 // An mp3 as the tag reader gives it, with what its own bytes say.
 struct Mp3 {
 	file: MpegFile,
-	// The ID3v2 tag at the start of the file, when there is one.
+	// The file's ID3v2 tag, when it has one the model can walk.
 	walk: Option<Walk>,
 	// Why a save would not be safe.
-	locked: Option<String>,
+	locked: Option<&'static str>,
 }
 
 impl Mp3 {
 	fn read(bytes: &[u8]) -> Option<Self> {
-		let read = |options| MpegFile::read_from(&mut Cursor::new(bytes), options);
+		// A tag is read where the file starts, or behind $00 bytes. Some
+		// programs put such bytes in front of the tag.
+		let lead = bytes.iter().take_while(|byte| **byte == 0).count();
+		let tagged = bytes[lead..].starts_with(b"ID3");
+		let walk = tagged.then(|| walk(bytes, lead)).flatten();
+		// The reader gets the tag as a save would write it, so it reads a
+		// tag whose sizes or padding it would trip on. It never gets the
+		// date frames of a v2.2 tag. It takes `TRD` for a timestamp, which
+		// fails its read of the whole file, and it has no `TDA` or `TIM`.
+		// A file with a tag that is already in that form is read as it is.
+		let dated = Field::Date.ids(2);
+		let fed = |walk: &Walk| {
+			let hidden = |frame: &&Held| walk.version == 2 && dated.contains(&&frame.id[..]);
+			let frames: Vec<_> = walk.frames.iter().filter(|frame| !hidden(frame)).collect();
+			let tag = walk.tag(&frames)?;
+			let same = lead == 0 && bytes[..walk.end] == tag;
+			(!same).then(|| [&tag, &bytes[..lead], &bytes[walk.end..]].concat())
+		};
+		let view = walk.as_ref().and_then(fed);
+		let view = view.as_deref().unwrap_or(bytes);
+		let read = |options| MpegFile::read_from(&mut Cursor::new(view), options);
 		// One frame the reader can't parse fails its read of the whole file.
 		// Its relaxed mode skips such a frame, so the rest of the tag still
 		// shows, and the file can't be edited.
@@ -731,91 +717,355 @@ impl Mp3 {
 				(read(relaxed).ok()?, false)
 			}
 		};
-		// The reader also finds a tag behind leading zeros or other bytes,
-		// and a save would cut those bytes. Such a tag is not walked. It
-		// shows as the reader gives it, and the file can't be edited.
-		let walk = bytes.starts_with(b"ID3").then(|| walk(bytes)).flatten();
-		let none = Id3v2Tag::default();
-		let tag = file.id3v2().unwrap_or(&none);
 		let locked = match &walk {
-			_ if !whole => Some(UNREADABLE.into()),
-			None if bytes.starts_with(b"ID3") || file.id3v2().is_some() => Some(UNREADABLE.into()),
-			// A file with no tag gets the trial too, as a tag with no frame
-			// that ends where the file starts. The writer looks for a tag
-			// past the file's start, and it can take audio for one.
-			None => trial(bytes, &Walk::default(), tag),
+			_ if !whole => Some(UNREADABLE),
+			// The reader also finds a tag behind other bytes than $00, and
+			// the model reads no tag there. Such a tag shows as the reader
+			// gives it, and the file can't be edited.
+			None if tagged || file.id3v2().is_some() => Some(UNREADABLE),
+			None => None,
+			// ID3v2.3 §3.1, ID3v2 header: a tag with an undefined flag set
+			// might not be readable for a parser that doesn't know the flag.
+			Some(walk) if walk.flags & !walk.known() != 0 => Some(AUDIO_CHANGED),
 			// The reader takes the file's last 128 bytes for an ID3v1 tag
 			// when they start with "TAG". Here they start inside the ID3v2
 			// tag, so one of the two tags is not what it seems.
 			Some(walk) if file.id3v1().is_some() && bytes[walk.end..].len() < 128 => {
-				Some(UNREADABLE.into())
+				Some(UNREADABLE)
 			}
 			// The reader merges a second tag into the first, so the second
 			// is found here by its header.
-			Some(walk) if bytes[walk.end..].starts_with(b"ID3") => Some(TWO_TAGS.into()),
-			Some(walk) => trial(bytes, walk, tag),
+			Some(walk) if bytes[walk.end..].starts_with(b"ID3") => Some(TWO_TAGS),
+			Some(_) => None,
 		};
 		Some(Self { file, walk, locked })
 	}
+
+	// The ten fields as a screen shows them, in the order of `Field::ALL`.
+	fn fields(&self) -> [Value; 10] {
+		let Some(walk) = &self.walk else {
+			let none = Id3v2Tag::default();
+			let tag = self.file.id3v2().unwrap_or(&none);
+			return Field::ALL.map(|field| value(tag, field));
+		};
+		let none = Id3v2Tag::default();
+		let tag = self.file.id3v2().unwrap_or(&none);
+		Field::ALL.map(|field| match (walk.version, field) {
+			(2, Field::Date) => shown(&walk.date()),
+			_ => value(tag, field),
+		})
+	}
 }
 
-// The frames of an ID3v2 tag as its bytes hold them.
-#[derive(Default)]
+// An ID3v2 tag as its bytes hold it, and as a save writes it.
+#[derive(PartialEq)]
 struct Walk {
-	// The tag's major version: 2, 3, or 4.
+	// The tag's major version, 2, 3, or 4, and its revision.
 	version: u8,
-	// Where the tag ends in the file.
+	revision: u8,
+	// The flags of the tag's header.
+	flags: u8,
+	// The count of $00 bytes in front of the tag, and where the tag ends in
+	// the file.
+	lead: usize,
 	end: usize,
 	// Each frame, in the tag's order. The tag reader keeps one of a set of
 	// repeated frames and skips an empty one, and this list holds them all.
 	frames: Vec<Held>,
+	// The count of bytes between the last frame and the tag's end.
+	padding: usize,
 }
 
-impl Walk {
-	// The v2.4 name the reader gives a frame of an older tag.
-	fn newer<'a>(&self, id: &'a str) -> &'a str {
-		let newer = match self.version {
-			2 => upgrade_v2(id),
-			3 => upgrade_v3(id),
-			_ => None,
-		};
-		newer.unwrap_or(id)
-	}
-}
-
-// One frame as the tag's bytes hold it.
+// One frame as the tag's bytes hold it, which is how a save copies it.
+#[derive(PartialEq)]
 struct Held {
 	id: String,
-	// The flags that say how the body is stored. ID3v2.3 §3.3.1, Frame
-	// header flags, has compression, encryption, and a group byte.
-	// ID3v2.4.0-structure §4.1.2, Frame format flags, adds
-	// unsynchronisation and a data length indicator. The same bytes under
-	// another of these flags are another body.
-	form: u8,
+	// The frame's header, as the file holds it in every case but two. The
+	// size of a v2.4 frame is synchsafe here, though the file may hold a
+	// plain number. And a frame of a v2.4 tag that is unsynchronised as a
+	// whole has its own flag for that set.
+	head: Vec<u8>,
+	// The body as the file holds it. In a v2.2 or a v2.3 tag that is
+	// unsynchronised as a whole, it is the body without that.
 	body: Vec<u8>,
 }
 
-// Walks the ID3v2 tag at the start of `bytes` without the tag reader, which
-// drops frames as it reads. `None` is a tag this can't walk.
-fn walk(bytes: &[u8]) -> Option<Walk> {
-	// ID3v2.4.0-structure §6.2, Synchsafe integers. Seven bits to a byte,
-	// and the top bit of each byte is clear.
-	let synchsafe = |bytes: &[u8]| {
-		let safe = bytes.iter().all(|byte| *byte < 0x80);
-		safe.then(|| bytes.iter().fold(0, |n, byte| n << 7 | usize::from(*byte)))
+impl Walk {
+	// The tag a file with no ID3v2 tag gains: v2.4, with 1024 bytes of
+	// padding.
+	fn new() -> Self {
+		Self {
+			version: 4,
+			revision: 0,
+			flags: 0,
+			lead: 0,
+			end: 0,
+			frames: Vec::new(),
+			padding: 1024,
+		}
+	}
+
+	// The header flags the tag's version defines. ID3v2.2.0 §3.1, ID3v2
+	// header, has two, ID3v2.3 §3.1 has three, and ID3v2.4.0-structure §3.1
+	// has four.
+	fn known(&self) -> u8 {
+		match self.version {
+			2 => 0xc0,
+			3 => 0xe0,
+			_ => 0xf0,
+		}
+	}
+
+	// The header flags a save keeps: bit 5, the experimental indicator of
+	// ID3v2.3 §3.1, and bit 4, the footer of ID3v2.4.0-structure §3.1. A
+	// saved tag is never unsynchronised as a whole and has no extended
+	// header, so bits 7 and 6 go.
+	fn kept(&self) -> u8 {
+		self.known() & 0x30
+	}
+
+	// The date of a v2.2 tag. ID3v2.2.0 §4.2.1: `TYE` is a year of four
+	// digits, `TDA` a day and a month as DDMM, and `TIM` an hour and a
+	// minute as HHMM. A day needs a year in front of it, and a time needs a
+	// day, as in the timestamps the other fields show. The last frame of an
+	// ID counts, as with the reader.
+	fn date(&self) -> String {
+		let held = |id: &str| {
+			let frame = self.frames.iter().rev().find(|frame| frame.id == id)?;
+			text(&frame.body)
+		};
+		let digits = |text: &String| text.len() == 4 && text.bytes().all(|b| b.is_ascii_digit());
+		let ids = Field::Date.ids(2);
+		let mut date = held(ids[0]).unwrap_or_default();
+		if digits(&date)
+			&& let Some(day) = held(ids[1]).filter(digits)
+		{
+			date += &format!("-{}-{}", &day[2..], &day[..2]);
+			if let Some(time) = held(ids[2]).filter(digits) {
+				date += &format!("T{}:{}", &time[..2], &time[2..]);
+			}
+		}
+		date
+	}
+
+	// The tag's bytes with `frames` in it: the header, the frames, the
+	// padding as $00 bytes, and the footer when the tag had one. A tag with
+	// no frame is no bytes, because ID3v2.3 §3.3, ID3v2 frame overview,
+	// wants a frame at least in a tag. `None` is a tag too large for its
+	// size field. ID3v2.4.0-structure §3.4, ID3v2 footer: the footer is the
+	// header again behind "3DI".
+	fn tag(&self, frames: &[&Held]) -> Option<Vec<u8>> {
+		if frames.is_empty() {
+			return Some(Vec::new());
+		}
+		let sizes = frames
+			.iter()
+			.map(|frame| frame.head.len() + frame.body.len());
+		let size = synchsafe(sizes.sum::<usize>() + self.padding)?;
+		let flags = self.flags & self.kept();
+		let header = [&[self.version, self.revision, flags][..], &size].concat();
+		let mut tag = [b"ID3", &header[..]].concat();
+		for frame in frames {
+			tag.extend_from_slice(&frame.head);
+			tag.extend_from_slice(&frame.body);
+		}
+		tag.resize(tag.len() + self.padding, 0);
+		if self.version == 4 && flags & 0x10 != 0 {
+			tag.extend_from_slice(b"3DI");
+			tag.extend_from_slice(&header);
+		}
+		Some(tag)
+	}
+
+	// The tag a save writes: this one with a fresh frame for each of
+	// `writes`, at the start of the file. Every other frame stays as it is
+	// and where it is. The new tag's bytes come back with it.
+	fn edit(mut self, writes: &[(Field, String)]) -> Result<(Self, Vec<u8>)> {
+		let version = self.version;
+		let mut frames = std::mem::take(&mut self.frames);
+		for (field, text) in writes {
+			// A fresh frame takes the place of the field's first frame. The
+			// frame of a field that had none goes in front of the others,
+			// because the reader loses its place behind a frame such as a
+			// URL with bytes after its $00, and finds no frame behind it.
+			let old = spots(version, &frames, *field);
+			let at = old.first().copied().unwrap_or(0);
+			let ids = field.ids(version);
+			let new = match field {
+				_ if text.is_empty() => Some(Vec::new()),
+				// A comment keeps its language, and a new one has `XXX`,
+				// which ID3v2.4.0-structure §4, ID3v2 frame overview, gives a
+				// text whose language isn't known. The description is empty.
+				Field::Comment => {
+					let body = old.first().and_then(|at| plain(version, &frames[*at]));
+					let language = body.as_ref().and_then(|body| body.get(1..4));
+					let (encoding, said) = encoded(version, text);
+					let none = encoded(version, "").1;
+					let end: &[u8] = if encoding == 1 { &[0, 0] } else { &[0] };
+					let body = [&[encoding], language.unwrap_or(b"XXX"), &none, end, &said];
+					written(version, ids[0], body.concat()).map(|frame| vec![frame])
+				}
+				// ID3v2.3 §4.2.1 and ID3v2.2.0 §4.2.1 hold a year, then a day
+				// and a month, then an hour and a minute. A date those three
+				// can't hold in full, such as a year and a month, loses its
+				// end here, and the copy's check then refuses the save.
+				Field::Date if version < 4 => {
+					let stamp = timestamp(text);
+					let stamp = stamp.ok_or_else(|| anyhow!("{}: {DATE}", field.label()))?;
+					let pair = |a: Option<u8>, b: Option<u8>| Some(format!("{:02}{:02}", a?, b?));
+					let day = pair(stamp.day, stamp.month);
+					let time = day.as_ref().and(pair(stamp.hour, stamp.minute));
+					let parts = [Some(format!("{:04}", stamp.year)), day, time];
+					let parts = ids.iter().zip(parts.into_iter().flatten());
+					parts
+						.map(|(id, text)| lettered(version, id, &text))
+						.collect()
+				}
+				_ => lettered(version, ids[0], text).map(|frame| vec![frame]),
+			};
+			let new = new.ok_or_else(|| anyhow!(TOO_LARGE))?;
+			for spot in old.into_iter().rev() {
+				frames.remove(spot);
+			}
+			frames.splice(at..at, new);
+		}
+		self.frames = frames;
+		self.flags &= self.kept();
+		self.lead = 0;
+		let frames: Vec<_> = self.frames.iter().collect();
+		let tag = self.tag(&frames).ok_or_else(|| anyhow!(TOO_LARGE))?;
+		self.end = tag.len();
+		Ok((self, tag))
+	}
+}
+
+// A frame's body without the frame's own unsynchronisation. `None` is a
+// body under another format flag, which this can't read. ID3v2.3 §3.3.1
+// has compression, encryption, and a group byte in bits 7 to 5.
+// ID3v2.4.0-structure §4.1.2, Frame format flags, has those in bits 6,
+// 3, and 2, unsynchronisation in bit 1, and a data length indicator in
+// bit 0.
+fn plain(version: u8, frame: &Held) -> Option<Cow<'_, [u8]>> {
+	let form = match version {
+		2 => 0,
+		3 => frame.head[9] & 0xe0,
+		_ => frame.head[9] & 0x4f,
 	};
+	match form {
+		0 => Some(frame.body[..].into()),
+		0x02 => Some(synced(&frame.body).into()),
+		_ => None,
+	}
+}
+
+// Where the frames of `field` sit in the frames of a tag of `version`. The
+// comment is the first comment frame with an empty description. ID3v2.3
+// §4.11, Comments, allows one comment to a language and a description, and
+// the reader keeps one of a set that repeats both, so every such repeat of
+// the comment counts as the comment.
+fn spots(version: u8, frames: &[Held], field: Field) -> Vec<usize> {
+	let ids = field.ids(version);
+	let named = frames.iter().enumerate();
+	let named = named.filter(|(_, frame)| ids.contains(&&frame.id[..]));
+	if field != Field::Comment {
+		return named.map(|(at, _)| at).collect();
+	}
+	// The language of a comment whose description is empty. The body is an
+	// encoding byte, a language of three bytes, a description that a
+	// terminator ends, and the text.
+	let language = |frame: &Held| {
+		let body = plain(version, frame)?;
+		let [encoding, a, b, c, rest @ ..] = &body[..] else {
+			return None;
+		};
+		let (about, _) = split(*encoding, rest)?;
+		decode(*encoding, about, None)?
+			.is_empty()
+			.then_some([*a, *b, *c])
+	};
+	let bare = named.filter_map(|(at, frame)| Some((at, language(frame)?)));
+	let bare: Vec<_> = bare.collect();
+	let first = bare.first().map(|(_, language)| *language);
+	let same = bare.iter().filter(|(_, language)| Some(*language) == first);
+	same.map(|(at, _)| *at).collect()
+}
+
+// A fresh frame of a tag of `version`, with no flag set. ID3v2.2.0 §3.2,
+// ID3v2 frames overview: a three character ID and a three byte size.
+// ID3v2.3 §3.3, ID3v2 frame overview: a four character ID, a four byte
+// size, and two flag bytes. ID3v2.4.0-structure §4, ID3v2 frame overview,
+// makes the size synchsafe. `None` is a body too large for the size.
+fn written(version: u8, id: &str, body: Vec<u8>) -> Option<Held> {
+	let size = u32::try_from(body.len()).ok()?.to_be_bytes();
+	let head = match version {
+		2 if size[0] == 0 => [id.as_bytes(), &size[1..]].concat(),
+		2 => return None,
+		3 => [id.as_bytes(), &size, &[0, 0]].concat(),
+		_ => [id.as_bytes(), &synchsafe(body.len())?, &[0, 0]].concat(),
+	};
+	Some(Held {
+		id: id.into(),
+		head,
+		body,
+	})
+}
+
+// A fresh text frame. ID3v2.3 §4.2, Text information frames: the body is an
+// encoding byte and the text.
+fn lettered(version: u8, id: &str, text: &str) -> Option<Held> {
+	let (encoding, text) = encoded(version, text);
+	written(version, id, [&[encoding][..], &text].concat())
+}
+
+// The encoding byte for a text in a tag of `version`, and the text in that
+// encoding. ID3v2.3 §3.3, ID3v2 frame overview, has numeric strings in
+// ISO-8859-1 always, so text that is all ASCII is $00, ISO-8859-1. ID3v2.3
+// and ID3v2.2.0 §3.2 have one more encoding, $01, which is Unicode in 16
+// bit units, and ID3v2.3 wants a byte order mark in front of each such
+// string. ID3v2.4.0-structure §4 adds $03, UTF-8.
+fn encoded(version: u8, text: &str) -> (u8, Vec<u8>) {
+	match (text.is_ascii(), version) {
+		(true, _) => (0, text.into()),
+		(false, 4) => (3, text.into()),
+		(false, _) => {
+			let units = text.encode_utf16().flat_map(u16::to_le_bytes);
+			(1, [0xff, 0xfe].into_iter().chain(units).collect())
+		}
+	}
+}
+
+// ID3v2.4.0-structure §6.2, Synchsafe integers. Seven bits to a byte, and
+// the top bit of each byte is clear. `None` is a number past 28 bits.
+fn synchsafe(n: usize) -> Option<[u8; 4]> {
+	let bytes = [n >> 21, n >> 14, n >> 7, n].map(|bits| (bits & 0x7f) as u8);
+	(n < 1 << 28).then_some(bytes)
+}
+
+// ID3v2.3 §5, The unsynchronisation scheme. A $00 byte was put in after
+// each $FF byte, and this takes it out again. ID3v2.4.0-structure §6.1, The
+// unsynchronisation scheme, is the same scheme for one frame's body.
+fn synced(body: &[u8]) -> Vec<u8> {
+	let plain = body.iter().enumerate();
+	let plain = plain.filter(|(at, byte)| **byte != 0 || *at == 0 || body[at - 1] != 0xff);
+	plain.map(|(_, byte)| *byte).collect()
+}
+
+// Walks the ID3v2 tag that starts `lead` bytes into `bytes`, without the tag
+// reader, which drops frames as it reads and keeps no frame's bytes. `None`
+// is a tag this can't walk.
+fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 	let number = |bytes: &[u8]| bytes.iter().fold(0, |n, byte| n << 8 | usize::from(*byte));
 
 	// ID3v2.3 §3.1, ID3v2 header, and ID3v2.4.0-structure §3.1, ID3v2
 	// header. It is "ID3", the version in two bytes, a flags byte, and the
 	// size of what follows as a synchsafe integer. ID3v2.2.0 §3.1 has the
 	// same ten bytes.
-	let header = bytes.get(..10)?;
-	let (version, flags) = (header[3], header[5]);
+	let header = bytes.get(lead..lead + 10)?;
+	let (version, revision, flags) = (header[3], header[4], header[5]);
 	if !header.starts_with(b"ID3") || !(2..=4).contains(&version) {
 		return None;
 	}
-	let size = synchsafe(&header[6..])?;
+	let size = seven(&header[6..])?;
 	// ID3v2.4.0-structure §3.4, ID3v2 footer. Flag bit 4 says ten more bytes
 	// follow the tag.
 	let footer = if version == 4 && flags & 0x10 != 0 {
@@ -823,9 +1073,9 @@ fn walk(bytes: &[u8]) -> Option<Walk> {
 	} else {
 		0
 	};
-	let end = 10 + size + footer;
+	let end = lead + 10 + size + footer;
 	bytes.get(..end)?;
-	let body = &bytes[10..10 + size];
+	let body = &bytes[lead + 10..end - footer];
 	// ID3v2.2.0 §3.1, ID3v2 header. Flag bit 6 of a v2.2 tag says its frames
 	// are compressed, by a scheme the document never gave.
 	if version == 2 && flags & 0x40 != 0 {
@@ -836,12 +1086,10 @@ fn walk(bytes: &[u8]) -> Option<Walk> {
 	// count the bytes without it. ID3v2.4.0-structure §4, ID3v2 frame
 	// overview: a v2.4 frame's size counts the bytes as the file holds
 	// them, so a v2.4 tag is walked as it is.
-	let body: Cow<[u8]> = if version < 4 && flags & 0x80 != 0 {
-		let plain = body.iter().enumerate();
-		let plain = plain.filter(|(at, byte)| **byte != 0 || *at == 0 || body[at - 1] != 0xff);
-		plain.map(|(_, byte)| *byte).collect()
-	} else {
-		body.into()
+	let unsync = flags & 0x80 != 0;
+	let body: Cow<[u8]> = match unsync && version < 4 {
+		true => synced(body).into(),
+		false => body.into(),
 	};
 	let mut rest = &body[..];
 	// ID3v2.3 §3.2, ID3v2 extended header: its size is a plain number that
@@ -851,180 +1099,99 @@ fn walk(bytes: &[u8]) -> Option<Walk> {
 		let size = rest.get(..4)?;
 		let skip = match version {
 			3 => number(size).checked_add(4)?,
-			_ => synchsafe(size)?,
+			_ => seven(size)?,
 		};
 		rest = rest.get(skip..)?;
 	}
-	// ID3v2.3 §3.3, ID3v2 frame overview: a frame's header is a four
-	// character ID of A to Z and 0 to 9, a four byte size, and two flag
-	// bytes. ID3v2.4.0-structure §4 makes the size synchsafe. ID3v2.2.0
-	// §3.2, ID3v2 frames overview: a three character ID and a three byte
-	// size. The padding after the last frame is $00 bytes.
-	let (name, head) = if version == 2 { (3, 6) } else { (4, 10) };
-	let mut frames = Vec::new();
-	while rest.first().is_some_and(|byte| *byte != 0) {
-		let header = rest.get(..head)?;
-		let id = &header[..name];
-		if !id
-			.iter()
-			.all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-		{
-			return None;
-		}
-		let size = match version {
-			2 => number(&header[3..6]),
-			3 => number(&header[4..8]),
-			_ => synchsafe(&header[4..8])?,
-		};
-		// ID3v2.4.0-structure §3.1, ID3v2 header. Flag bit 7 of a v2.4 tag
-		// says each of its frames is unsynchronised, as a frame's own flag
-		// bit 1 does.
-		let form = match version {
-			3 => header[9] & 0xe0,
-			4 => header[9] & 0x4f | flags >> 6 & 0x02,
-			_ => 0,
-		};
-		let after = rest.get(size.checked_add(head)?..)?;
-		frames.push(Held {
-			id: String::from_utf8_lossy(id).into_owned(),
-			form,
-			body: rest[head..head + size].to_vec(),
-		});
-		rest = after;
+	// ID3v2.4.0-structure §3.1: flag bit 7 of a v2.4 tag says each of its
+	// frames is unsynchronised, as a frame's own flag does.
+	let own = unsync && version == 4;
+	// ID3v2.4.0-structure §4 has a frame's size as a synchsafe integer. Old
+	// iTunes wrote a plain number there. So where the synchsafe size leads
+	// nowhere and the plain one leads on, every size of the tag is plain.
+	let (frames, padding) = match frames(rest, version, own, version == 4) {
+		Err(Stop::Plain) => frames(rest, version, own, false),
+		other => other,
 	}
-	let padded = rest.iter().all(|byte| *byte == 0);
-	padded.then_some(Walk {
+	.ok()?;
+	Some(Walk {
 		version,
+		revision,
+		flags,
+		lead,
 		end,
 		frames,
+		padding,
 	})
 }
 
-// A v2.4 tag stays v2.4. A v2.3 tag stays v2.3, and a v2.2 tag is saved as
-// v2.3, because the writer has no v2.2.
-fn options(walk: Option<&Walk>) -> WriteOptions {
-	WriteOptions::new().use_id3v23(walk.is_some_and(|walk| walk.version != 4))
+// A synchsafe integer's value, or `None` when a byte has its top bit set.
+fn seven(bytes: &[u8]) -> Option<usize> {
+	let safe = bytes.iter().all(|byte| *byte < 0x80);
+	safe.then(|| bytes.iter().fold(0, |n, byte| n << 7 | usize::from(*byte)))
 }
 
-// Saves the tag in memory with nothing edited, in the version a real save
-// would write, and walks the result. The reason says what a save would
-// break. The writer needs the audio to tell what kind of file it has, so the
-// trial copies the whole file.
-fn trial(bytes: &[u8], walk: &Walk, tag: &Id3v2Tag) -> Option<String> {
-	let mut saved = Cursor::new(bytes.to_vec());
-	let wrote = tag.save_to(&mut saved, options(Some(walk)));
-	let saved = saved.into_inner();
-	let options = ParseOptions::new().read_properties(false);
-	let read = MpegFile::read_from(&mut Cursor::new(&saved), options);
-	// A tag with no frame is saved as no tag at all.
-	let after = match saved.starts_with(b"ID3") {
-		true => self::walk(&saved),
-		false => Some(Walk::default()),
-	};
-	let (Ok(()), Ok(_), Some(after)) = (wrote, read, after) else {
-		return Some(TRIAL_FAILED.into());
-	};
-	let (lost, added) = unmatched(walk, &after, &|_| false);
-	// The reader drops a repeated frame and an empty one, and a tag that
-	// comes back with fewer frames for it has the count's reason below. A
-	// save that splits a date hides such a frame from the count, and then
-	// the frame is named here.
-	let short = after.frames.len() < walk.frames.len();
-	let twice = |id: &str| walk.frames.iter().filter(|frame| frame.id == id).count() > 1;
-	let spare = |frame: &Held| short && (frame.body.is_empty() || twice(&frame.id));
-	let changed = lost.iter().find(|frame| !spare(frame)).or(added.first());
-	if let Some(frame) = changed {
-		return Some(FRAME_CHANGED.replace("<id>", &frame.id));
-	}
-	// What follows the tag comes back byte for byte. The writer finds the
-	// tag it replaces by a search of its own, and where it takes that tag to
-	// end somewhere else, a save moves or cuts the audio.
-	if saved[after.end..] != bytes[walk.end..] {
-		return Some(AUDIO_CHANGED.into());
-	}
-	short.then(|| FRAME_DROPPED.into())
+// Why a walk of a tag's frames stops short.
+enum Stop {
+	// The tag is one this can't walk.
+	Refused,
+	// The sizes read as synchsafe integers are plain numbers.
+	Plain,
 }
 
-// What a frame holds, as the comparison sees it.
-#[derive(PartialEq)]
-enum Content<'a> {
-	// A body as its tag stores it, with the flags that say how.
-	Bytes(u8, Cow<'a, [u8]>),
-	// The text of a text frame, whatever its encoding.
-	Text(String),
-	// The language, the description, and the text of a comment or a lyrics
-	// frame, whatever the encoding of the two strings.
-	Words([u8; 3], String, String),
-	// The names of the genre frame. A v2.3 save respells `Remix` as `(RX)`.
-	Genre(Vec<String>),
-}
-
-// What the frame named `id` holds in a tag of `version`. The reader's own
-// view of a frame is never used, because it leaves out what the reader
-// dropped as it parsed the frame.
-fn content<'a>(id: &str, frame: &'a Held, version: u8) -> Content<'a> {
-	let body = &frame.body;
-	let plain = frame.form == 0;
-	// ID3v2.3 §4.2, Text information frames. Each ID that starts with "T"
-	// is one.
-	if plain
-		&& id.starts_with('T')
-		&& let Some(text) = text(body)
-	{
-		if id != Field::Genre.id() {
-			return Content::Text(text);
+// The frames at the start of `rest`, in a tag of `version`, and the count of
+// the bytes after them, which are the tag's padding whatever they hold.
+// `own` says each frame is unsynchronised, and `safe` that a size is a
+// synchsafe integer.
+//
+// ID3v2.3 §3.3, ID3v2 frame overview: a frame's header is a four character
+// ID, a four byte size, and two flag bytes. ID3v2.2.0 §3.2, ID3v2 frames
+// overview: a three character ID and a three byte size. Both want an ID of
+// A to Z and 0 to 9, and programs write others, so any printable ASCII
+// character passes. The frames end at an ID that starts with $00, where no
+// header fits, or at a size that runs past the tag.
+fn frames(mut rest: &[u8], version: u8, own: bool, safe: bool) -> Result<(Vec<Held>, usize), Stop> {
+	let number = |bytes: &[u8]| bytes.iter().fold(0, |n, byte| n << 8 | usize::from(*byte));
+	let (name, head) = if version == 2 { (3, 6) } else { (4, 10) };
+	let printable = |id: &[u8]| id.iter().all(|byte| (0x21..=0x7e).contains(byte));
+	// Whether frames can go on at `rest`, or end there.
+	let lands = |rest: &[u8]| rest.len() < head || rest[0] == 0 || printable(&rest[..name]);
+	let mut frames = Vec::new();
+	while rest.len() >= head && rest[0] != 0 {
+		let id = &rest[..name];
+		if !printable(id) {
+			return Err(Stop::Refused);
 		}
-		let id = FrameId::Valid(Cow::Borrowed(Field::Genre.id()));
-		let mut tag = Id3v2Tag::default();
-		tag.insert(Frame::Text(TextInformationFrame::new(
-			id,
-			TextEncoding::UTF8,
-			text,
-		)));
-		let names = tag.genres().into_iter().flatten();
-		return Content::Genre(names.map(String::from).collect());
-	}
-	// ID3v2.3 §4.11, Comments, and §4.9, Unsychronised lyrics/text
-	// transcription. Both bodies are an encoding byte, a language of three
-	// bytes, a description that a terminator ends, and the text. Each string
-	// is decoded on its own, because a program may leave the mark off an
-	// empty description. A text with no mark has the description's byte
-	// order, as the reader takes it. A body with no terminator, or a string
-	// that doesn't decode, is compared by its bytes.
-	if plain
-		&& let ("COMM" | "USLT", [encoding, a, b, c, rest @ ..]) = (id, &body[..])
-		&& let Some((about, said)) = split(*encoding, rest)
-		&& let Some(said) = decode(*encoding, said, mark(about))
-		&& let Some(about) = decode(*encoding, about, None)
-	{
-		return Content::Words([*a, *b, *c], about, said);
-	}
-	// ID3v2.3 §4.3, URL link frames. Each ID that starts with "W" holds a
-	// URL, and what follows a $00 in it is to be ignored. The reader drops
-	// the $00 bytes that end a URL, so those are no part of it. Bytes behind
-	// a $00 inside the URL still are, since a save would lose them. §4.3.2,
-	// User defined URL link frame, puts an encoding byte and a terminated
-	// description in front of the URL of `WXXX`, and those keep their bytes.
-	if plain && id.starts_with('W') {
-		let url = match (id, body.split_first()) {
-			("WXXX", Some((encoding, rest))) => split(*encoding, rest).map(|(_, url)| url),
-			("WXXX", None) => None,
-			_ => Some(&body[..]),
+		let sized = &rest[name..name + if version == 2 { 3 } else { 4 }];
+		let plain = number(sized);
+		let fits = |size: usize| size <= rest.len() - head;
+		let good = |size: usize| fits(size) && lands(&rest[head + size..]);
+		let size = match seven(sized).filter(|_| safe) {
+			_ if !safe => plain,
+			Some(size) if good(size) => size,
+			_ if good(plain) => return Err(Stop::Plain),
+			Some(size) => size,
+			// A size that is no synchsafe integer, with a plain reading that
+			// fits the tag and leads to no frame.
+			None if fits(plain) => return Err(Stop::Refused),
+			None => plain,
 		};
-		if let Some(url) = url {
-			let nulls = url.iter().rev().take_while(|byte| **byte == 0).count();
-			return Content::Bytes(0, body[..body.len() - nulls].into());
+		if !fits(size) {
+			break;
 		}
+		let mut header = rest[..head].to_vec();
+		if version == 4 {
+			header[4..8].copy_from_slice(&synchsafe(size).ok_or(Stop::Refused)?);
+			header[9] |= if own { 0x02 } else { 0 };
+		}
+		frames.push(Held {
+			id: String::from_utf8_lossy(id).into_owned(),
+			head: header,
+			body: rest[head..head + size].to_vec(),
+		});
+		rest = &rest[head + size..];
 	}
-	// ID3v2.2.0 §4.15, Attached picture, gives `PIC` a three character
-	// image format where ID3v2.3 §4.15 gives `APIC` a MIME type and $00.
-	// The rest of the two bodies is the same.
-	let mime: &[u8] = match (version, id, body.get(1..4)) {
-		(2, "APIC", Some(b"PNG")) => b"image/png\0",
-		(2, "APIC", Some(b"JPG")) => b"image/jpeg\0",
-		_ => return Content::Bytes(frame.form, body.into()),
-	};
-	Content::Bytes(0, [&body[..1], mime, &body[4..]].concat().into())
+	Ok((frames, rest.len()))
 }
 
 // The text of a text frame's body, which is an encoding byte and then the
@@ -1097,72 +1264,6 @@ fn split(encoding: u8, rest: &[u8]) -> Option<(&[u8], &[u8])> {
 	Some((&rest[..at], &rest[at + wide..]))
 }
 
-// Matches each frame of `old` to a frame of `new` that holds the same, and
-// gives the frames of `old` with no match, then the frames of `new` that
-// matched none. `old` is a file's tag and `new` is what a save made of it.
-// The order of the frames may differ, and so may their status flags. A
-// frame of `old` that `left` names is left out.
-fn unmatched<'a>(
-	old: &'a Walk,
-	new: &'a Walk,
-	left: &dyn Fn(&Held) -> bool,
-) -> (Vec<&'a Held>, Vec<&'a Held>) {
-	// A v2.2 tag is saved as v2.3, so each of its frames goes by the v2.4
-	// name the reader gives it, and so does the saved frame.
-	let key = |walk: &'a Walk, frame: &'a Held| {
-		let id = match old.version {
-			2 => walk.newer(&frame.id),
-			_ => &frame.id,
-		};
-		(id, content(id, frame, walk.version))
-	};
-	let mut rest: Vec<_> = new
-		.frames
-		.iter()
-		.map(|frame| (key(new, frame), frame))
-		.collect();
-	let mut lost = Vec::new();
-	for frame in old.frames.iter().filter(|frame| !left(frame)) {
-		let key = key(old, frame);
-		match rest.iter().position(|(other, _)| *other == key) {
-			Some(at) => drop(rest.remove(at)),
-			None => lost.push(frame),
-		}
-	}
-	// ID3v2.3 §4.2.1, Text information frames - details. A v2.3 save writes
-	// a date as its year in `TYER`, its day and month as DDMM in `TDAT`,
-	// and its hour and minute as HHMM in `TIME`. The file's date frame
-	// matches those when they spell its text and nothing else. A save that
-	// writes one of the three twice has doubled a frame, and matches none.
-	const PARTS: [&str; 3] = ["TYER", "TDAT", "TIME"];
-	let part = |id: &str| {
-		let once = new.frames.iter().filter(|frame| frame.id == id).count() < 2;
-		match rest.iter().find(|(_, frame)| frame.id == id) {
-			None if once => Some(None),
-			Some(((_, Content::Text(text)), _)) if once => Some(Some(text.as_str())),
-			_ => None,
-		}
-	};
-	let spelled = || {
-		let mut date = part(PARTS[0])??.to_string();
-		if let Some(day) = part(PARTS[1])? {
-			date += &format!("-{}-{}", day.get(2..)?, day.get(..2)?);
-		}
-		if let Some(time) = part(PARTS[2])? {
-			date += &format!("T{}:{}", time.get(..2)?, time.get(2..)?);
-		}
-		Some(Content::Text(date))
-	};
-	let date = |frame: &&Held| old.newer(&frame.id) == Field::Date.id();
-	if let (3, Some(at)) = (new.version, lost.iter().position(date))
-		&& spelled().is_some_and(|date| date == key(old, lost[at]).1)
-	{
-		lost.remove(at);
-		rest.retain(|(_, frame)| !PARTS.contains(&&frame.id[..]));
-	}
-	(lost, rest.into_iter().map(|(_, frame)| frame).collect())
-}
-
 // Text as one line of a screen.
 fn line(text: &str) -> String {
 	text.replace('\0', " / ").replace(['\n', '\r'], " ")
@@ -1174,8 +1275,25 @@ fn size(picture: &Picture) -> String {
 	format!("{mime}, {} bytes", picture.data().len())
 }
 
-// One of the ten fields as the tag holds it. A field with several values or
-// a line break can't be edited, because an edit would flatten it.
+// A text as one of the ten fields shows it. A field with several values or a
+// line break can't be edited, because an edit would flatten it.
+fn shown(text: &str) -> Value {
+	// ID3v2.4.0-frames §4.2, Text information frames. A text frame's values
+	// are separated by $00.
+	let locked = if text.contains('\0') {
+		Some(SEVERAL)
+	} else if text.contains(['\n', '\r']) {
+		Some(LINE_BREAK)
+	} else {
+		None
+	};
+	Value {
+		text: line(text),
+		locked,
+	}
+}
+
+// One of the ten fields as the reader's tag holds it.
 fn value(tag: &Id3v2Tag, field: Field) -> Value {
 	let id = FrameId::Valid(Cow::Borrowed(field.id()));
 	let text: Cow<str> = match (field, tag.get(&id)) {
@@ -1191,19 +1309,7 @@ fn value(tag: &Id3v2Tag, field: Field) -> Value {
 		(_, Some(Frame::Timestamp(f))) => f.timestamp.to_string().into(),
 		_ => "".into(),
 	};
-	// ID3v2.4.0-frames §4.2, Text information frames. A text frame's values
-	// are separated by $00.
-	let locked = if text.contains('\0') {
-		Some(SEVERAL)
-	} else if text.contains(['\n', '\r']) {
-		Some(LINE_BREAK)
-	} else {
-		None
-	};
-	Value {
-		text: line(&text),
-		locked,
-	}
+	shown(&text)
 }
 
 // The comment is the first comment frame with an empty description. A tag

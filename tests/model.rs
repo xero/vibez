@@ -815,10 +815,112 @@ fn rich(version: u8) -> Vec<u8> {
 	.concat()
 }
 
-// Writes each file of C1 that can't be saved, and gives each with the reason
-// it reads with. One path has no file.
+// Writes each file that was read-only while a save put every frame through
+// the tag reader, and gives them. A save copies each frame it doesn't edit,
+// so they can all be edited.
+fn editable(dir: &Path) -> Vec<PathBuf> {
+	let title = |v: u8| text(v, "TIT2", "a title");
+	// ID3v2.4.0-frames §4.5, Event timing codes. The body is a time stamp
+	// format ($02 is milliseconds), then an event type ($03 is the start of
+	// the main part) and its time as four bytes. The reader has no form for
+	// this frame.
+	let etco = frame(4, "ETCO", b"\x02\x03\0\0\0\x10");
+	// ID3v2.4.0-structure §3.1, ID3v2 header, flag bit 7: every frame of the
+	// tag is unsynchronised. §6.1, The unsynchronisation scheme, is the
+	// scheme of ID3v2.3 §5, applied to each frame's body.
+	let body = [b"\0image/png\0\x03\0", SYNC].concat();
+	let apic = frame(4, "APIC", &unsync(&body));
+	// The repeats are ones the reader folds: two artist pages, two buying
+	// pages, two user texts of one description, two comments of one
+	// language and description, and two artists. ID3v2.3 §3.3 wants a
+	// frame to hold a byte at least, and `TIT3` holds none.
+	let repeats = [
+		title(3),
+		frame(3, "WOAR", b"http://example.com/a"),
+		frame(3, "WOAR", b"http://example.com/b"),
+		frame(3, "WCOM", b"http://example.com/buy-a"),
+		frame(3, "WCOM", b"http://example.com/buy-b"),
+		frame(3, "TXXX", b"\0note\0one"),
+		frame(3, "TXXX", b"\0note\0two"),
+		comment(3, "eng", "", "first comment"),
+		comment(3, "eng", "", "second comment"),
+		text(3, "TPE1", "artist a"),
+		text(3, "TPE1", "artist b"),
+		frame(3, "TIT3", b""),
+		text(3, "TALB", "an album"),
+	];
+	// ID3v2.3 §3.2, ID3v2 extended header. It is its size, which is 6 and
+	// leaves its own four bytes out, two flag bytes, and the size of the
+	// padding. The tag's size counts it.
+	let extended = [&[0, 0, 0, 6, 0, 0, 0, 0, 0, 0][..], &title(3)].concat();
+	let people = frame(3, "IPLS", b"\0producer\0a\0engineer");
+	let junk = frame(3, "WOAR", b"http://example.com/a\0junk");
+	let jpg = frame(3, "APIC", b"\0image/jpg\0\x03\0\xff\xd8\xff\xe0JFIF");
+	let file = |name: &str, tag: &[u8]| mp3(dir.join(name), tag, b"");
+	vec![
+		file("etco.mp3", &id3(4, 0, &[title(4), etco].concat())),
+		// ID3v2.4.0-frames §4.2.5 brought `TSOP` and `TDRC` in, and here a
+		// v2.3 tag holds them.
+		file(
+			"sort.mp3",
+			&id3(3, 0, &[title(3), text(3, "TSOP", "sort")].concat()),
+		),
+		file(
+			"month.mp3",
+			&id3(3, 0, &[title(3), text(3, "TDRC", "2005-06")].concat()),
+		),
+		// ID3v2.2.0 §4.2.1: `TDA` is a date as DDMM. The reader's table of
+		// newer names has no `TDA`.
+		file(
+			"tda.mp3",
+			&id3(
+				2,
+				0,
+				&[text(2, "TT2", "a title"), text(2, "TDA", "2506")].concat(),
+			),
+		),
+		file("unsync4.mp3", &id3(4, 0x80, &[title(4), apic].concat())),
+		file("repeats.mp3", &id3(3, 0, &repeats.concat())),
+		// The reader changes each of these frames as it reads, and only the
+		// frame's bytes show it. ID3v2.4.0-structure §4, ID3v2 frame
+		// overview, has no timestamp of the form `2005-6-7`, and the reader
+		// keeps `2005-06` of it. ID3v2.3 §4.4, Involved people list, holds
+		// its strings in pairs, and the reader drops a last string that has
+		// no partner. §4.3, URL link frames: the reader drops what follows a
+		// $00 inside a URL. §4.15, Attached picture: the reader takes the
+		// MIME type `image/jpg` for `image/jpeg`.
+		file(
+			"day.mp3",
+			&id3(4, 0, &[title(4), text(4, "TDRC", "2005-6-7")].concat()),
+		),
+		file("people.mp3", &id3(3, 0, &[title(3), people].concat())),
+		file("junk.mp3", &id3(3, 0, &[title(3), junk].concat())),
+		file("jpg.mp3", &id3(3, 0, &[title(3), jpg].concat())),
+		// ID3v2.3 §4.2.1, Text information frames - details. `TORY` is a
+		// year, and the reader drops one that is no number.
+		file(
+			"cover.mp3",
+			&id3(
+				3,
+				0,
+				&[
+					title(3),
+					text(3, "TYER", "1999-06-25"),
+					text(3, "TORY", "n/a"),
+				]
+				.concat(),
+			),
+		),
+		// A tag behind leading zeros.
+		file("zeros.mp3", &[&[0; 16][..], &id3(3, 0, &title(3))].concat()),
+		file("extended.mp3", &id3(3, 0x40, &extended)),
+	]
+}
+
+// Writes each file that can't be saved, and gives each with the reason it
+// reads with. One path has no file. It writes the files of `editable` too.
 fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
-	let lost = |id: &str| tags::FRAME_CHANGED.replace("<id>", id);
+	editable(dir);
 	let title = |v: u8| text(v, "TIT2", "a title");
 
 	// A WAV file as `tests/player.rs` builds one, with the tag in an `id3 `
@@ -851,35 +953,6 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 	// Text under an mp3's name holds no audio.
 	fs::write(dir.join("text.mp3"), "not audio\n".repeat(400)).unwrap();
 
-	// ID3v2.4.0-frames §4.5, Event timing codes. The body is a time stamp
-	// format ($02 is milliseconds), then an event type ($03 is the start of
-	// the main part) and its time as four bytes. The writer has no form for
-	// this frame.
-	let etco = frame(4, "ETCO", b"\x02\x03\0\0\0\x10");
-	// ID3v2.4.0-structure §3.1, ID3v2 header, flag bit 7: every frame of the
-	// tag is unsynchronised. §6.1, The unsynchronisation scheme, is the
-	// scheme of ID3v2.3 §5, applied to each frame's body.
-	let body = [b"\0image/png\0\x03\0", SYNC].concat();
-	let apic = frame(4, "APIC", &unsync(&body));
-	// The repeats are ones the reader folds: two artist pages, two buying
-	// pages, two user texts of one description, two comments of one
-	// language and description, and two artists. ID3v2.3 §3.3 wants a
-	// frame to hold a byte at least, and `TIT3` holds none.
-	let repeats = [
-		title(3),
-		frame(3, "WOAR", b"http://example.com/a"),
-		frame(3, "WOAR", b"http://example.com/b"),
-		frame(3, "WCOM", b"http://example.com/buy-a"),
-		frame(3, "WCOM", b"http://example.com/buy-b"),
-		frame(3, "TXXX", b"\0note\0one"),
-		frame(3, "TXXX", b"\0note\0two"),
-		comment(3, "eng", "", "first comment"),
-		comment(3, "eng", "", "second comment"),
-		text(3, "TPE1", "artist a"),
-		text(3, "TPE1", "artist b"),
-		frame(3, "TIT3", b""),
-		text(3, "TALB", "an album"),
-	];
 	// Four frames of audio, 104 bytes in all. No document among this repo's
 	// sources holds the frame header, so it is as the reader's
 	// `mpeg/header.rs` takes it: eleven set bits, MPEG-2, layer III, and no
@@ -893,18 +966,11 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 	let private = frame(3, "PRIV", &[&b"o\0TAG"[..], &[b'x'; 21]].concat());
 	let tiny = [id3(3, 0, &[title(3), private].concat()), sound].concat();
 	fs::write(dir.join("tiny.mp3"), tiny).unwrap();
-	// ID3v2.3 §3.2, ID3v2 extended header. It is its size, which is 6 and
-	// leaves its own four bytes out, two flag bytes, and the size of the
-	// padding. The tag's size counts it.
-	let extended = [&[0, 0, 0, 6, 0, 0, 0, 0, 0, 0][..], &title(3)].concat();
 	// No tag, and inside the audio the ten bytes of a v2.3 header that gives
 	// a tag 32 bytes.
 	let mut inside = fs::read(common::FIXTURE).unwrap();
 	inside[600..610].copy_from_slice(b"ID3\x03\0\0\0\0\0\x20");
 	fs::write(dir.join("inside.mp3"), inside).unwrap();
-	let people = frame(3, "IPLS", b"\0producer\0a\0engineer");
-	let junk = frame(3, "WOAR", b"http://example.com/a\0junk");
-	let jpg = frame(3, "APIC", b"\0image/jpg\0\x03\0\xff\xd8\xff\xe0JFIF");
 	let file = |name: &str, tag: &[u8]| mp3(dir.join(name), tag, b"");
 	vec![
 		(dir.join("not.wav"), tags::NOT_MP3.into()),
@@ -926,95 +992,6 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 			),
 			tags::TWO_TAGS.into(),
 		),
-		(
-			file("etco.mp3", &id3(4, 0, &[title(4), etco].concat())),
-			tags::TRIAL_FAILED.into(),
-		),
-		// ID3v2.4.0-frames §4.2.5 brought `TSOP` and `TDRC` in. A v2.3 save
-		// has no frame for the first, and its `TYER` holds a year alone.
-		(
-			file(
-				"sort.mp3",
-				&id3(3, 0, &[title(3), text(3, "TSOP", "sort")].concat()),
-			),
-			lost("TSOP"),
-		),
-		(
-			file(
-				"month.mp3",
-				&id3(3, 0, &[title(3), text(3, "TDRC", "2005-06")].concat()),
-			),
-			lost("TDRC"),
-		),
-		// ID3v2.2.0 §4.2.1: `TDA` is a date as DDMM. ID3v2.3 §4.2.1, Text
-		// information frames - details, names it `TDAT`, and the reader's
-		// table of newer names has no `TDA`.
-		(
-			file(
-				"tda.mp3",
-				&id3(
-					2,
-					0,
-					&[text(2, "TT2", "a title"), text(2, "TDA", "2506")].concat(),
-				),
-			),
-			lost("TDA"),
-		),
-		(
-			file("unsync4.mp3", &id3(4, 0x80, &[title(4), apic].concat())),
-			lost("APIC"),
-		),
-		(
-			file("repeats.mp3", &id3(3, 0, &repeats.concat())),
-			tags::FRAME_DROPPED.into(),
-		),
-		// A save changes each of these frames, and only the frame's bytes
-		// show it. ID3v2.4.0-structure §4, ID3v2 frame overview, has no
-		// timestamp of the form `2005-6-7`, and the reader keeps `2005-06` of
-		// it. ID3v2.3 §4.4, Involved people list, holds its strings in pairs,
-		// and the reader drops a last string that has no partner. §4.3, URL
-		// link frames: the reader drops what follows a $00 inside a URL.
-		// §4.15, Attached picture: the writer respells the MIME type
-		// `image/jpg` as `image/jpeg`.
-		(
-			file(
-				"day.mp3",
-				&id3(4, 0, &[title(4), text(4, "TDRC", "2005-6-7")].concat()),
-			),
-			lost("TDRC"),
-		),
-		(
-			file("people.mp3", &id3(3, 0, &[title(3), people].concat())),
-			lost("IPLS"),
-		),
-		(
-			file("junk.mp3", &id3(3, 0, &[title(3), junk].concat())),
-			lost("WOAR"),
-		),
-		(
-			file("jpg.mp3", &id3(3, 0, &[title(3), jpg].concat())),
-			lost("APIC"),
-		),
-		// ID3v2.3 §4.2.1, Text information frames - details. `TORY` is a
-		// year, and the reader drops one that is no number. The save writes
-		// this `TYER` as a year and a `TDAT`, so the tag comes back with as
-		// many frames as it had, and the count sees no frame go.
-		(
-			file(
-				"cover.mp3",
-				&id3(
-					3,
-					0,
-					&[
-						title(3),
-						text(3, "TYER", "1999-06-25"),
-						text(3, "TORY", "n/a"),
-					]
-					.concat(),
-				),
-			),
-			lost("TORY"),
-		),
 		// ID3v2.4.0-structure §4, ID3v2 frame overview, lists the forms of a
 		// timestamp, and this date is outside them. The reader's read of the
 		// whole file fails on it, and its relaxed mode leaves the frame out.
@@ -1029,29 +1006,15 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 			),
 			tags::UNREADABLE.into(),
 		),
-		// The reader finds a tag behind leading zeros, and the model walks a
-		// tag at the start of the file alone.
-		(
-			file("zeros.mp3", &[&[0; 16][..], &id3(3, 0, &title(3))].concat()),
-			tags::UNREADABLE.into(),
-		),
 		(dir.join("tiny.mp3"), tags::UNREADABLE.into()),
-		// The writer looks for the tag it replaces on its own, and for each
-		// of these it takes more of the file than the tag. ID3v2.3 §3.1,
-		// ID3v2 header, gives flag bit 4 no meaning, and the writer reads it
-		// as the footer flag of ID3v2.4.0-structure §3.1. Flag bit 6 says an
-		// extended header follows, and the writer counts that one twice. In
-		// a file with no tag it takes the first "ID3" of the audio's first
-		// kilobyte for one.
+		// ID3v2.3 §3.1, ID3v2 header, gives flag bit 4 no meaning, and a tag
+		// with such a flag set might not be readable.
 		(
 			file("bit4.mp3", &id3(3, 0x10, &title(3))),
 			tags::AUDIO_CHANGED.into(),
 		),
-		(
-			file("extended.mp3", &id3(3, 0x40, &extended)),
-			tags::AUDIO_CHANGED.into(),
-		),
-		(dir.join("inside.mp3"), tags::AUDIO_CHANGED.into()),
+		// The header inside the audio is no tag the model reads.
+		(dir.join("inside.mp3"), tags::UNREADABLE.into()),
 	]
 }
 
@@ -1127,8 +1090,8 @@ fn tag_sheet() {
 	assert!(values(&bare).iter().all(String::is_empty) && bare.rows.is_empty());
 	assert_eq!((bare.locked, &bare.format[..]), (None, "mp3"));
 
-	// A v2.3 save respells `Remix` as `(RX)` and writes UTF-8 text ($03) as
-	// UTF-16, and neither is a change.
+	// A v2.3 tag with its genre as a name and with UTF-8 text ($03), which
+	// ID3v2.3 §3.3 doesn't have, reads and can be edited.
 	let artist = frame(3, "TPE1", b"\x03an artist");
 	let remix = [text(3, "TIT2", "a title"), text(3, "TCON", "Remix"), artist].concat();
 	let read = Tags::read(&mp3(dir.join("remix.mp3"), &id3(3, 0, &remix), b""));
@@ -1219,32 +1182,66 @@ fn tag_sheet() {
 	);
 }
 
-// Walks the ID3v2 tag at the start of `bytes`, as ID3v2.3 §3.1 and §3.3 and
-// ID3v2.4.0-structure §3.1 and §4 lay it out, and gives the version, where
-// the tag ends, and each frame's ID and body. The code under test has a
-// walker of its own, and neither calls the other. A saved tag sets no flag
-// in its header or on a frame.
-fn frames(bytes: &[u8]) -> (u8, usize, Vec<(String, Vec<u8>)>) {
+// An ID3v2 tag as `laid` reads it.
+struct Laid {
+	version: u8,
+	// Where the tag ends in the file, its footer included.
+	end: usize,
+	// Each frame: its ID, the rest of its header, which is its size and in
+	// v2.3 and v2.4 its two flag bytes, and its body.
+	frames: Vec<(String, Vec<u8>, Vec<u8>)>,
+	// The bytes between the last frame and the tag's end or its footer.
+	padding: Vec<u8>,
+}
+
+// Walks the ID3v2 tag at the start of `bytes`, as ID3v2.2.0 §3.1 and §3.2,
+// ID3v2.3 §3.1 and §3.3, and ID3v2.4.0-structure §3.1 and §4 lay it out.
+// The code under test has a walker of its own, and neither calls the other.
+// The tag is in the form a save writes. Its header has neither flag bit 7,
+// for a tag that is unsynchronised as a whole, nor flag bit 6, which is the
+// compression of v2.2 and the extended header of the other two. Its size is
+// a synchsafe integer, as ID3v2.4.0-structure §6.2 has it, and so is the
+// size of each frame of a v2.4 tag. ID3v2.4.0-structure §3.4, ID3v2 footer:
+// flag bit 4 of a v2.4 tag says ten more bytes follow it.
+fn laid(bytes: &[u8]) -> Laid {
 	let number = |bytes: &[u8], bits: u32| {
+		assert!(bits == 8 || bytes.iter().all(|byte| *byte < 0x80));
 		bytes
 			.iter()
 			.fold(0, |n, byte| n << bits | usize::from(*byte))
 	};
-	assert_eq!((&bytes[..3], bytes[5]), (&b"ID3"[..], 0));
+	assert_eq!((&bytes[..3], bytes[5] & 0xc0), (&b"ID3"[..], 0));
 	let version = bytes[3];
-	let end = 10 + number(&bytes[6..10], 7);
+	let stop = 10 + number(&bytes[6..10], 7);
+	let footer = version == 4 && bytes[5] & 0x10 != 0;
+	// A v2.2 frame's header is a three character ID and a three byte size.
+	let (name, head) = if version == 2 { (3, 6) } else { (4, 10) };
 	let (mut at, mut frames) = (10, Vec::new());
-	while at + 10 <= end && bytes[at] != 0 {
-		let size = number(&bytes[at + 4..at + 8], if version == 4 { 7 } else { 8 });
-		assert_eq!(bytes[at + 8..at + 10], [0, 0]);
-		let id = String::from_utf8(bytes[at..at + 4].to_vec()).unwrap();
-		frames.push((id, bytes[at + 10..at + 10 + size].to_vec()));
-		at += 10 + size;
+	while at + head <= stop && bytes[at] != 0 {
+		let size = &bytes[at + name..at + 2 * name];
+		let size = number(size, if version == 4 { 7 } else { 8 });
+		let id = String::from_utf8(bytes[at..at + name].to_vec()).unwrap();
+		let (header, body) = bytes[at + name..at + head + size].split_at(head - name);
+		frames.push((id, header.to_vec(), body.to_vec()));
+		at += head + size;
 	}
+	Laid {
+		version,
+		end: stop + if footer { 10 } else { 0 },
+		frames,
+		padding: bytes[at..stop].to_vec(),
+	}
+}
+
+// The version of the tag at the start of `bytes`, where the tag ends, and
+// each frame's ID and body.
+fn frames(bytes: &[u8]) -> (u8, usize, Vec<(String, Vec<u8>)>) {
+	let tag = laid(bytes);
 	// ID3v2.4.0-structure §3.3, Padding. The bytes after the last frame are
 	// $00.
-	assert!(bytes[at..end].iter().all(|byte| *byte == 0));
-	(version, end, frames)
+	assert!(tag.padding.iter().all(|byte| *byte == 0));
+	let frames = tag.frames.into_iter().map(|(id, _, body)| (id, body));
+	(tag.version, tag.end, frames.collect())
 }
 
 // ID3v2.4.0-structure §4, ID3v2 frame overview. The strings of a frame's
@@ -1296,10 +1293,11 @@ fn tag_save() {
 	let dir = tmp("tag_save");
 	let audio = fs::read(common::FIXTURE).unwrap();
 	// The frames of `before` that no edit named are in `after` with the
-	// bodies they had.
-	let kept = |before: &[u8], after: &[(String, Vec<u8>)], edited: &[&[u8]]| {
-		for frame in frames(before).2 {
-			let named = edited.contains(&frame.0.as_bytes()) || edited.contains(&&frame.1[..]);
+	// flags and the bodies they had.
+	let kept = |before: &[u8], after: &[u8], edited: &[&[u8]]| {
+		let after = laid(after).frames;
+		for frame in laid(before).frames {
+			let named = edited.contains(&frame.0.as_bytes()) || edited.contains(&&frame.2[..]);
 			assert!(named || after.contains(&frame), "{}", frame.0);
 		}
 	};
@@ -1350,7 +1348,7 @@ fn tag_save() {
 	);
 	kept(
 		&before,
-		&saved,
+		&after,
 		&[b"TIT2", b"TPE1", b"TALB", b"TRCK", b"TYER"],
 	);
 	// The audio follows the tag as it was, and the ID3v1 tag holds the new
@@ -1470,14 +1468,15 @@ fn tag_save() {
 	let first = comment(4, "eng", "", "a comment");
 	kept(
 		&before,
-		&saved,
+		&after,
 		&[b"TCON", b"TCOM", b"TPOS", b"TDRC", &first[10..]],
 	);
 	// A file that had no ID3v1 tag has none.
 	assert!(after[end..] == audio);
 	assert!(clean(&dir));
 
-	// A v2.2 tag whose frames all have newer names is saved as v2.3.
+	// A v2.2 tag stays v2.2, and its frames keep the names ID3v2.2.0 §4.2.1
+	// and §4.15 give them.
 	let old = [
 		text(2, "TT2", "a title"),
 		text(2, "TP1", "an artist"),
@@ -1488,12 +1487,12 @@ fn tag_save() {
 	tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
 	let after = fs::read(&file).unwrap();
 	let (version, end, saved) = frames(&after);
-	assert_eq!(version, 3);
+	assert_eq!(version, 2);
 	assert_eq!(
-		(held(&saved, "TIT2"), held(&saved, "TPE1")),
+		(held(&saved, "TT2"), held(&saved, "TP1")),
 		(vec!["new title".to_string()], vec!["an artist".to_string()])
 	);
-	let apic = saved.iter().find(|(id, _)| id == "APIC").unwrap();
+	let apic = saved.iter().find(|(id, _)| id == "PIC").unwrap();
 	assert!(apic.1.ends_with(PICTURE));
 	assert!(after[end..] == audio);
 
@@ -1510,9 +1509,9 @@ fn tag_save() {
 	// Tags as two common programs write them can be edited, and a save
 	// keeps what they hold. ffmpeg ends each text with $00, the text of its
 	// comment too. LAME writes its comment as UTF-16 and puts no byte order
-	// mark in front of the empty description. The reader drops each $00 at
-	// the end and writes the mark, and neither is a change. The first tag's
-	// URL ends with $00 as well, and the reader drops that one too.
+	// mark in front of the empty description. The first tag's URL ends with
+	// $00 as well. A save copies each of those frames with the bytes it
+	// has.
 	let wide: Vec<u8> = "a comment"
 		.encode_utf16()
 		.flat_map(u16::to_le_bytes)
@@ -1529,7 +1528,7 @@ fn tag_save() {
 		frame(3, "COMM", &[b"\x01eng\0\0\xff\xfe", &wide[..]].concat()),
 		frame(3, "WOAR", b"http://example.com/a"),
 	];
-	for (name, tag, language) in [("ffmpeg.mp3", ffmpeg, b"und"), ("lame.mp3", lame, b"eng")] {
+	for (name, tag) in [("ffmpeg.mp3", ffmpeg), ("lame.mp3", lame)] {
 		let file = mp3(dir.join(name), &id3(3, 0, &tag.concat()), b"");
 		assert_eq!(Tags::read(&file).locked, None, "{name}");
 		tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
@@ -1538,13 +1537,9 @@ fn tag_save() {
 		assert_eq!(held(&saved, "TIT2"), ["new title"], "{name}");
 		assert_eq!(held(&saved, "TPE1"), ["an artist"], "{name}");
 		let comm = &saved.iter().find(|(id, _)| id == "COMM").unwrap().1;
-		assert_eq!(
-			(&comm[1..4], told(comm)),
-			(&language[..], vec!["".to_string(), "a comment".to_string()]),
-			"{name}"
-		);
+		assert_eq!(comm[..], tag[2][10..], "{name}");
 		let woar = &saved.iter().find(|(id, _)| id == "WOAR").unwrap().1;
-		assert_eq!(woar, b"http://example.com/a", "{name}");
+		assert_eq!(woar[..], tag[3][10..], "{name}");
 		assert!(after[end..] == audio);
 	}
 	assert!(clean(&dir));
@@ -1620,10 +1615,9 @@ fn tag_refuse() {
 		);
 	}
 
-	// The copy's own frame check refuses a save that the trial can't
-	// foresee. This file can be edited. A save of a date with a time leaves
-	// the old `TIME` in the copy and writes a second one beside it, and no
-	// tag holds that frame twice.
+	// ID3v2.3 §4.2.1, Text information frames - details. This tag has a year
+	// and a time and no day. A date with a day and a time lands on it,
+	// because the save writes the three frames of a date together.
 	let time = [
 		text(3, "TIT2", "a title"),
 		text(3, "TYER", "1999"),
@@ -1631,10 +1625,10 @@ fn tag_refuse() {
 	];
 	let time = mp3(dir.join("time.mp3"), &id3(3, 0, &time.concat()), b"");
 	assert_eq!(Tags::read(&time).locked, None);
-	refuse(
-		&time,
-		&[(Field::Date, "2001-02-03T10:20")],
-		&format!("time.mp3: {}", tags::FRAME_NOT_SAVED),
+	tags::save(&time, &edits(&[(Field::Date, "2001-02-03T10:20")])).unwrap();
+	assert_eq!(
+		Tags::read(&time).field(Field::Date).text,
+		"2001-02-03T10:20"
 	);
 
 	let title = |file: &Path| held(&frames(&fs::read(file).unwrap()).2, "TIT2");
@@ -1853,4 +1847,510 @@ fn art_picture() {
 	let frames = [apic(4, "back"), apic(0, "other")].concat();
 	let file = mp3(dir.join("back.mp3"), &id3(3, 0, &frames), b"");
 	assert_eq!(cover(&file).as_deref(), Some("back"));
+}
+
+// A frame of a v2.3 or a v2.4 tag with its two flag bytes set.
+fn flagged(version: u8, id: &str, flags: [u8; 2], body: &[u8]) -> Vec<u8> {
+	let mut frame = frame(version, id, body);
+	frame[8..10].copy_from_slice(&flags);
+	frame
+}
+
+// An ID3v1 tag. ID3v2.2.0 §A.2, ID3v1 Implementation: "TAG", a title, an
+// artist, and an album of 30 bytes each, a year of 4, a comment of 30, and a
+// genre byte. §A.4, Track addition - ID3v1.1: the comment is 28 bytes, a $00
+// follows it, and the byte after that is the track.
+fn old_tag(year: &str, track: u8, genre: u8) -> Vec<u8> {
+	let field = |text: &str, size: usize| [text.as_bytes(), &vec![0; size - text.len()]].concat();
+	let old = [
+		b"TAG",
+		&field("old title", 30)[..],
+		&field("old artist", 30),
+		&field("old album", 30),
+		&field(year, 4),
+		&field("old comment", 28),
+		&[0, track, genre],
+	]
+	.concat();
+	assert_eq!(old.len(), 128);
+	old
+}
+
+#[test]
+fn tag_copy() {
+	let dir = tmp("tag_copy");
+	// ID3v2.2.0 §4.3.1, URL link frames - details, has `WAR` for the
+	// artist's page, and §4.2.2 has `TXX` for a user's own text.
+	let old = [
+		text(2, "TT2", "a title"),
+		text(2, "TP1", "an artist"),
+		picture(2, PICTURE),
+		comment(2, "eng", "", "a comment"),
+		frame(2, "WAR", b"http://example.com/a"),
+		frame(2, "TXX", b"\0note\0one"),
+	]
+	.concat();
+	// ID3v2.3 §4.18, Popularimeter. The body is an address, $00, a rating
+	// byte, and a counter.
+	let rated = b"a@example.com\0\xc8\0\0\0\x05";
+	// ID3v2.3 §3.3.1, Frame header flags. The first byte is %abc00000, where
+	// b says to discard the frame when the file's audio changes and c says
+	// the frame is read only. The second is %ijk00000, where k says a group
+	// byte follows the header.
+	let three = [
+		rich(3),
+		frame(3, "POPM", rated),
+		flagged(3, "TBPM", [0x20, 0], b"\x00120"),
+		flagged(3, "PRIV", [0x40, 0], b"org.example\0\x01\x02"),
+		flagged(3, "TXXX", [0, 0x20], b"\x07\0group\0two"),
+	]
+	.concat();
+	// ID3v2.4.0-structure §4.1, Frame header flags. The first byte is
+	// %0abc0000 with the same three flags. The second is %0h00kmnp, where h
+	// says a group byte follows the header, n says the frame is
+	// unsynchronised, and p says a data length indicator follows the header:
+	// the size the frame would have with no flag set, as a synchsafe
+	// integer. This picture is a back cover, $04.
+	let back = [b"\0image/png\0\x04back\0", SYNC].concat();
+	let back = [&synchsafe(back.len())[..], &unsync(&back)].concat();
+	let four = [
+		rich(4),
+		frame(4, "POPM", rated),
+		flagged(4, "TBPM", [0x10, 0], b"\x00120"),
+		flagged(4, "PRIV", [0x20, 0], b"org.example\0\x01\x02"),
+		flagged(4, "TXXX", [0, 0x40], b"\x07\0group\0two"),
+		flagged(4, "APIC", [0, 0x03], &back),
+	]
+	.concat();
+	for (version, tag, title) in [(2, old, "TT2"), (3, three, "TIT2"), (4, four, "TIT2")] {
+		let file = mp3(
+			dir.join(format!("v{version}.mp3")),
+			&id3(version, 0, &tag),
+			b"",
+		);
+		let before = laid(&fs::read(&file).unwrap()).frames;
+		assert_eq!(Tags::read(&file).locked, None, "v2.{version}");
+		tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
+		let after = laid(&fs::read(&file).unwrap());
+		assert_eq!(after.version, version);
+		// Each frame but the title's has the ID, the size, the flags, and
+		// the body it had, and the frames are in the order they were in.
+		assert_eq!(after.frames.len(), before.len(), "v2.{version}");
+		for (new, old) in after.frames.iter().zip(&before) {
+			assert_eq!(new.0, old.0, "v2.{version}");
+			assert!(new.0 == title || new == old, "v2.{version} {}", old.0);
+		}
+		let read = Tags::read(&file);
+		assert_eq!(read.field(Field::Title).text, "new title");
+		assert_eq!(read.field(Field::Artist).text, "an artist");
+		assert!(clean(&dir));
+	}
+}
+
+#[test]
+fn now_editable() {
+	let dir = tmp("now_editable");
+	let audio = fs::read(common::FIXTURE).unwrap();
+	for file in editable(&dir) {
+		let name = file.file_name().unwrap().to_string_lossy().into_owned();
+		let read = Tags::read(&file);
+		assert_eq!(read.locked, None, "{name}");
+		assert_eq!(read.field(Field::Title).text, "a title", "{name}");
+		let before = fs::read(&file).unwrap();
+		tags::save(&file, &edits(&[(Field::Album, "new album")])).unwrap();
+		let after = fs::read(&file).unwrap();
+		let read = Tags::read(&file);
+		assert_eq!(read.locked, None, "{name}");
+		assert_eq!(read.field(Field::Album).text, "new album", "{name}");
+		assert_eq!(read.field(Field::Title).text, "a title", "{name}");
+		assert!(clean(&dir));
+		let saved = laid(&after);
+		assert!(after[saved.end..].ends_with(&audio), "{name}");
+		// The test's walker reads a tag in the form a save writes, and
+		// three of these tags were in another form.
+		if ["unsync4.mp3", "zeros.mp3", "extended.mp3"].contains(&&name[..]) {
+			continue;
+		}
+		// Each frame but the album's is as it was.
+		let others = |frames: Vec<(String, Vec<u8>, Vec<u8>)>| {
+			let other = frames
+				.into_iter()
+				.filter(|frame| !frame.0.starts_with("TAL"));
+			other.collect::<Vec<_>>()
+		};
+		assert!(
+			others(saved.frames) == others(laid(&before).frames),
+			"{name}"
+		);
+	}
+
+	// ID3v2.4.0-structure §4.1.2, Frame format flags. The tag said each of
+	// its frames was unsynchronised. The saved tag doesn't say so, so the
+	// picture's own flag, %00000010, does. Its body is as it was, and the
+	// picture is read from it.
+	let after = fs::read(dir.join("unsync4.mp3")).unwrap();
+	let saved = laid(&after).frames;
+	let apic = saved.iter().find(|frame| frame.0 == "APIC").unwrap();
+	let body = [b"\0image/png\0\x03\0", SYNC].concat();
+	assert_eq!((apic.1[5], &apic.2), (0x02, &unsync(&body)));
+	assert_eq!(
+		model::picture(&dir.join("unsync4.mp3")),
+		Some(SYNC.to_vec())
+	);
+
+	// The $00 bytes that led the tag follow it now, and the audio follows
+	// them.
+	let after = fs::read(dir.join("zeros.mp3")).unwrap();
+	let saved = laid(&after);
+	assert_eq!(held(&frames(&after).2, "TIT2"), ["a title"]);
+	assert!(after[saved.end..] == [&[0; 16][..], &audio].concat());
+
+	// The saved tag has no extended header, and it holds the frame that
+	// followed the one it had.
+	let after = fs::read(dir.join("extended.mp3")).unwrap();
+	let saved = frames(&after).2;
+	assert_eq!(saved.len(), 2);
+	assert_eq!(
+		(held(&saved, "TIT2"), held(&saved, "TALB")),
+		(vec!["a title".to_string()], vec!["new album".to_string()])
+	);
+}
+
+#[test]
+fn tag_version() {
+	let dir = tmp("tag_version");
+	let audio = fs::read(common::FIXTURE).unwrap();
+	// ID3v2.2.0 §4.2.1, Text information frames - details. `TYE` is a year,
+	// `TDA` a day and a month as DDMM, `TIM` an hour and a minute as HHMM,
+	// and `TRD` the recording dates as free text.
+	let dated = [
+		text(2, "TT2", "a title"),
+		text(2, "TYE", "1999"),
+		text(2, "TDA", "2506"),
+		text(2, "TIM", "1234"),
+		text(2, "TRD", "4th-7th June, 12th June"),
+	]
+	.concat();
+	let file = mp3(dir.join("v2.mp3"), &id3(2, 0, &dated), b"");
+	let before = laid(&fs::read(&file).unwrap()).frames;
+	assert_eq!(Tags::read(&file).locked, None);
+	tags::save(&file, &edits(&[(Field::Artist, "new artist")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let saved = laid(&after);
+	assert_eq!(saved.version, 2);
+	// The four date frames and the title are as they were, and the artist
+	// is in the name ID3v2.2.0 §4.2.1 gives it.
+	assert!(saved.frames[1..] == before[..]);
+	assert_eq!(held(&frames(&after).2, "TP1"), ["new artist"]);
+	assert!(after[saved.end..] == audio);
+	let read = Tags::read(&file);
+	assert_eq!(read.format, "mp3, ID3v2.2");
+	assert_eq!(read.field(Field::Date).text, "1999-06-25T12:34");
+
+	for version in [3, 4] {
+		let file = mp3(
+			dir.join(format!("v{version}.mp3")),
+			&id3(version, 0, &rich(version)),
+			b"",
+		);
+		tags::save(&file, &edits(&[(Field::Artist, "new artist")])).unwrap();
+		let (saved, _, held) = frames(&fs::read(&file).unwrap());
+		assert_eq!(saved, version);
+		assert!(held.iter().any(|(id, _)| id == "TPE1"));
+		assert_eq!(Tags::read(&file).format, format!("mp3, ID3v2.{version}"));
+	}
+
+	// A file with no ID3v2 tag gains a v2.4 one.
+	let file = mp3(dir.join("bare.mp3"), b"", b"");
+	tags::save(&file, &edits(&[(Field::Artist, "new artist")])).unwrap();
+	let (saved, _, held) = frames(&fs::read(&file).unwrap());
+	assert_eq!((saved, held.len()), (4, 1));
+	assert_eq!(Tags::read(&file).format, "mp3, ID3v2.4");
+	assert!(clean(&dir));
+}
+
+#[test]
+fn tag_shape() {
+	let dir = tmp("tag_shape");
+	let audio = fs::read(common::FIXTURE).unwrap();
+	let old = old_tag("1990", 5, 17);
+
+	// ID3v2.3 §3.1, ID3v2 header. Flag bit 7 says the tag is
+	// unsynchronised, and bit 6 that an extended header follows. §3.2,
+	// ID3v2 extended header: its size, which is 6, two flag bytes, and the
+	// size of the padding. This tag has 300 bytes of padding.
+	let held = [
+		text(3, "TIT2", "a title"),
+		text(3, "TPE1", "an artist"),
+		picture(3, SYNC),
+	]
+	.concat();
+	let extended = [0, 0, 0, 6, 0, 0, 0, 0, 1, 44];
+	let tag = [&extended[..], &held, &[0; 300]].concat();
+	let file = mp3(dir.join("v3.mp3"), &id3(3, 0xc0, &unsync(&tag)), &old);
+	assert_eq!(Tags::read(&file).locked, None);
+	tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	// `laid` checks that the tag starts the file, that its size is a
+	// synchsafe integer, and that neither flag is set.
+	let saved = laid(&after);
+	assert_eq!((saved.version, after[5]), (3, 0));
+	// The padding has the length it had, and each byte of it is $00.
+	assert_eq!(saved.padding, [0; 300]);
+	let ids: Vec<_> = saved.frames.iter().map(|frame| &frame.0[..]).collect();
+	assert_eq!(ids, ["TIT2", "TPE1", "APIC"]);
+	// The picture's body is the one the tag held under its
+	// unsynchronisation.
+	assert!(saved.frames[2].2.ends_with(SYNC));
+	// The audio and the ID3v1 tag follow, and of that tag only the title's
+	// bytes differ.
+	let (sound, tail) = after[saved.end..].split_at(audio.len());
+	assert!(sound == audio);
+	assert_eq!(tail.len(), 128);
+	assert_eq!(tail[3..12], b"new title"[..]);
+	assert!(tail[..3] == old[..3] && tail[12..] == old[12..]);
+
+	// ID3v2.4.0-structure §3.4, ID3v2 footer. Flag bit 4 says a footer
+	// follows the frames: "3DI" and then the header's last seven bytes. A
+	// tag with a footer has no padding. The private frame's size, 300, is
+	// $00 00 02 2C as a synchsafe integer.
+	let private = [&b"o\0"[..], &[0xaa; 298]].concat();
+	let held = [
+		text(4, "TIT2", "a title"),
+		frame(4, "PRIV", &private),
+		text(4, "TPE1", "an artist"),
+	]
+	.concat();
+	let head = id3(4, 0x10, &held);
+	let tag = [&head[..], b"3DI", &head[3..10]].concat();
+	let file = mp3(dir.join("footer.mp3"), &tag, b"");
+	assert_eq!(Tags::read(&file).locked, None);
+	tags::save(&file, &edits(&[(Field::Title, "a longer title")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	// `laid` checks that each frame's size is a synchsafe integer.
+	let saved = laid(&after);
+	assert_eq!((saved.version, after[5], saved.padding.len()), (4, 0x10, 0));
+	assert_eq!(saved.frames[1].1[..4], [0, 0, 2, 44]);
+	assert!(saved.frames[1].2 == private);
+	let footer = &after[saved.end - 10..saved.end];
+	assert_eq!((&footer[..3], &footer[3..]), (&b"3DI"[..], &after[3..10]));
+	assert!(after[saved.end..] == audio);
+	let read = Tags::read(&file);
+	assert_eq!(read.field(Field::Title).text, "a longer title");
+	assert_eq!(read.field(Field::Artist).text, "an artist");
+
+	// A new tag has 1024 bytes of padding.
+	let file = mp3(dir.join("bare.mp3"), b"", b"");
+	tags::save(&file, &edits(&[(Field::Title, "first")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let saved = laid(&after);
+	assert_eq!((saved.version, after[5]), (4, 0));
+	assert_eq!(saved.padding, [0; 1024]);
+	assert!(after[saved.end..] == audio);
+	assert!(clean(&dir));
+}
+
+#[test]
+fn sloppy() {
+	let dir = tmp("sloppy");
+	let audio = fs::read(common::FIXTURE).unwrap();
+	let pair = |v: u8| [text(v, "TIT2", "a title"), text(v, "TPE1", "an artist")].concat();
+	// A save of a new title, and what the file holds after it. Each other
+	// frame has the body it had, and the fields read from the saved file.
+	let save = |name: &str, tag: &[u8], lead: &[u8], bodies: &[(&str, &[u8])]| {
+		let file = mp3(dir.join(name), &[lead, tag].concat(), b"");
+		let read = Tags::read(&file);
+		assert_eq!(read.locked, None, "{name}");
+		assert_eq!(read.field(Field::Title).text, "a title", "{name}");
+		assert_eq!(read.field(Field::Artist).text, "an artist", "{name}");
+		tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
+		let after = fs::read(&file).unwrap();
+		let saved = laid(&after);
+		assert_eq!(held(&frames(&after).2, "TIT2"), ["new title"], "{name}");
+		for (id, body) in bodies {
+			let frame = saved.frames.iter().find(|frame| frame.0 == *id);
+			assert!(frame.is_some_and(|frame| frame.2 == *body), "{name} {id}");
+		}
+		assert_eq!(saved.frames.len(), bodies.len() + 1, "{name}");
+		// The tag starts the file, and the bytes that led it follow it.
+		assert!(after[saved.end..] == [lead, &audio].concat(), "{name}");
+		let read = Tags::read(&file);
+		assert_eq!(read.locked, None, "{name}");
+		assert_eq!(read.field(Field::Title).text, "new title", "{name}");
+		assert_eq!(read.field(Field::Artist).text, "an artist", "{name}");
+		assert!(clean(&dir));
+		saved
+	};
+	let artist = &text(3, "TPE1", "an artist")[10..];
+
+	// A tag behind $00 bytes.
+	save(
+		"late.mp3",
+		&id3(3, 0, &pair(3)),
+		&[0; 40],
+		&[("TPE1", artist)],
+	);
+
+	// ID3v2.4.0-structure §4, ID3v2 frame overview, has a frame's size as a
+	// synchsafe integer. Here each is a plain number, as some programs
+	// write it. The private frame's 300 is $00 00 01 2C, which is 172 as a
+	// synchsafe integer, and no frame starts 172 bytes into that body.
+	let private = [&b"o\0"[..], &[0xaa; 298]].concat();
+	let sized = [&b"PRIV"[..], &300u32.to_be_bytes(), &[0, 0], &private].concat();
+	let tag = [
+		text(4, "TIT2", "a title"),
+		sized,
+		text(4, "TPE1", "an artist"),
+	]
+	.concat();
+	let saved = save(
+		"plain.mp3",
+		&id3(4, 0, &tag),
+		b"",
+		&[("PRIV", &private), ("TPE1", artist)],
+	);
+	// The saved size is the synchsafe integer.
+	assert_eq!(saved.frames[1].1[..4], [0, 0, 2, 44]);
+
+	// ID3v2.3 §3.3, ID3v2 frame overview, makes a frame's ID of A to Z and
+	// 0 to 9. These two have a lowercase letter and a hyphen.
+	let odd = [
+		pair(3),
+		frame(3, "XSOa", b"\0sort"),
+		frame(3, "X-ab", b"\x01\x02\x03"),
+	]
+	.concat();
+	save(
+		"odd.mp3",
+		&id3(3, 0, &odd),
+		b"",
+		&[
+			("TPE1", artist),
+			("XSOa", b"\0sort"),
+			("X-ab", b"\x01\x02\x03"),
+		],
+	);
+
+	// ID3v2.3 §3.1 has the padding as $00 bytes. This padding holds other
+	// bytes behind its first $00, and the saved padding is as long and is
+	// all $00.
+	let junk = [&[0; 4][..], &b"junk".repeat(5)].concat();
+	let saved = save(
+		"junk.mp3",
+		&id3(3, 0, &[pair(3), junk].concat()),
+		b"",
+		&[("TPE1", artist)],
+	);
+	assert_eq!(saved.padding, [0; 24]);
+	// And this one starts with what reads as a frame whose size runs past
+	// the tag's end.
+	let past = b"JUNK\x7f\xff\xff\xff\0\0 and more";
+	let saved = save(
+		"past.mp3",
+		&id3(3, 0, &[&pair(3)[..], past].concat()),
+		b"",
+		&[("TPE1", artist)],
+	);
+	assert_eq!(saved.padding, vec![0; past.len()]);
+}
+
+#[test]
+fn v23_date() {
+	let dir = tmp("v23_date");
+	// ID3v2.3 §4.2.1, Text information frames - details. `TYER` is a year,
+	// `TDAT` a day and a month as DDMM, and `TIME` an hour and a minute as
+	// HHMM. This tag has a year and a time and no day.
+	let tag = [
+		text(3, "TIT2", "a title"),
+		text(3, "TYER", "1999"),
+		frame(3, "WOAR", b"http://example.com/a"),
+		text(3, "TIME", "1234"),
+		picture(3, PICTURE),
+	]
+	.concat();
+	let file = mp3(dir.join("time.mp3"), &id3(3, 0, &tag), b"");
+	let before = laid(&fs::read(&file).unwrap()).frames;
+	assert_eq!(Tags::read(&file).locked, None);
+	tags::save(&file, &edits(&[(Field::Date, "2001-02-03T10:20")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let saved = frames(&after).2;
+	for (id, text) in [("TYER", "2001"), ("TDAT", "0302"), ("TIME", "1020")] {
+		assert_eq!(held(&saved, id), [text], "{id}");
+	}
+	// The three frames of the date are the tag's only new ones, and each
+	// other frame is as it was.
+	let dated =
+		|frame: &(String, Vec<u8>, Vec<u8>)| ["TYER", "TDAT", "TIME"].contains(&&frame.0[..]);
+	let others = |frames: Vec<(String, Vec<u8>, Vec<u8>)>| {
+		let other = frames.into_iter().filter(|frame| !dated(frame));
+		other.collect::<Vec<_>>()
+	};
+	let after = laid(&after).frames;
+	assert_eq!(after.len(), before.len() + 1);
+	assert!(others(after) == others(before));
+	let read = Tags::read(&file);
+	assert_eq!(read.field(Field::Date).text, "2001-02-03T10:20");
+	assert_eq!(read.field(Field::Title).text, "a title");
+	assert!(clean(&dir));
+}
+
+#[test]
+fn v22_date() {
+	let dir = tmp("v22_date");
+	// ID3v2.2.0 §4.2.1, Text information frames - details. `TYE` is a year,
+	// `TDA` a day and a month as DDMM, `TIM` an hour and a minute as HHMM,
+	// and `TRD` the recording dates as free text. A tag that holds the
+	// first three shows the whole date.
+	let dated = [
+		text(2, "TT2", "a title"),
+		text(2, "TYE", "1999"),
+		text(2, "TDA", "2506"),
+		text(2, "TIM", "1234"),
+		text(2, "TRD", "4th-7th June, 12th June"),
+		picture(2, PICTURE),
+	]
+	.concat();
+	let file = mp3(dir.join("dated.mp3"), &id3(2, 0, &dated), b"");
+	let read = Tags::read(&file);
+	assert_eq!(read.locked, None);
+	assert_eq!(read.field(Field::Date).text, "1999-06-25T12:34");
+	// A typed date replaces the frames of the old one, `TRD` among them.
+	tags::save(&file, &edits(&[(Field::Date, "2001-02-03T10:20")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let (version, _, saved) = frames(&after);
+	assert_eq!(version, 2);
+	for (id, text) in [("TYE", "2001"), ("TDA", "0302"), ("TIM", "1020")] {
+		assert_eq!(held(&saved, id), [text], "{id}");
+	}
+	let ids: Vec<_> = saved.iter().map(|(id, _)| &id[..]).collect();
+	assert_eq!(ids, ["TT2", "TYE", "TDA", "TIM", "PIC"]);
+	assert_eq!(
+		Tags::read(&file).field(Field::Date).text,
+		"2001-02-03T10:20"
+	);
+
+	// The date lands on a tag that held none, and a shorter date writes the
+	// frames it has parts for.
+	let bare = [text(2, "TT2", "a title"), text(2, "TP1", "an artist")].concat();
+	let file = mp3(dir.join("none.mp3"), &id3(2, 0, &bare), b"");
+	tags::save(&file, &edits(&[(Field::Date, "2001-02-03T10:20")])).unwrap();
+	let saved = frames(&fs::read(&file).unwrap()).2;
+	for (id, text) in [("TYE", "2001"), ("TDA", "0302"), ("TIM", "1020")] {
+		assert_eq!(held(&saved, id), [text], "{id}");
+	}
+	let read = Tags::read(&file);
+	assert_eq!(read.field(Field::Date).text, "2001-02-03T10:20");
+	assert_eq!(read.field(Field::Artist).text, "an artist");
+	tags::save(&file, &edits(&[(Field::Date, "2002-03-04")])).unwrap();
+	let saved = frames(&fs::read(&file).unwrap()).2;
+	assert_eq!(
+		(
+			held(&saved, "TYE"),
+			held(&saved, "TDA"),
+			held(&saved, "TIM")
+		),
+		(vec!["2002".to_string()], vec!["0403".to_string()], vec![])
+	);
+	assert_eq!(Tags::read(&file).field(Field::Date).text, "2002-03-04");
+	assert!(clean(&dir));
 }
