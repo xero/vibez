@@ -21,7 +21,7 @@ use lofty::{
 	file::{AudioFile, TaggedFile, TaggedFileExt},
 	picture::{Picture, PictureType},
 	probe::Probe,
-	tag::{Accessor, Tag},
+	tag::{Accessor, Tag, TagType},
 };
 
 use playlist::Store;
@@ -58,6 +58,14 @@ fn open(path: &Path) -> Result<TaggedFile> {
 	Ok(Probe::open(path)?.guess_file_type()?.read()?)
 }
 
+// An ID3v1 text without the spaces at its end. ID3v2.2.0 §A.2, ID3v1
+// Implementation, pads a short field with $00 bytes, and the tag reader cuts
+// those. It keeps the spaces of a field that is padded with spaces instead.
+// A field of nothing but spaces is an empty one.
+fn unpadded(text: &str) -> &str {
+	text.trim_end_matches(' ')
+}
+
 impl Track {
 	/// Reads the tags and the length. A file with no title, or one whose
 	/// tags can't be read, has its file name as the title. Whether such a
@@ -76,7 +84,9 @@ impl Track {
 		};
 		track.length = file.properties().duration();
 		if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
-			let text = |s: Option<Cow<str>>| s.map(Cow::into_owned).filter(|s| !s.is_empty());
+			let old = tag.tag_type() == TagType::Id3v1;
+			let cut = |s: &str| String::from(if old { unpadded(s) } else { s });
+			let text = |s: Option<Cow<str>>| s.map(|s| cut(&s)).filter(|s| !s.is_empty());
 			track.artist = text(tag.artist());
 			track.album = text(tag.album());
 			if let Some(title) = text(tag.title()) {

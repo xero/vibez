@@ -28,7 +28,7 @@ use lofty::{
 	mpeg::MpegFile,
 	picture::Picture,
 	probe::Probe,
-	tag::{Accessor, ItemKey, items::Timestamp},
+	tag::{Accessor, ItemKey, TagType, items::Timestamp},
 };
 
 /// Why a file that is not an mp3 can't be edited. An alert has a file reason
@@ -406,7 +406,11 @@ impl Tags {
 		let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else {
 			return;
 		};
-		let text = |key| line(tag.get_string(key).unwrap_or_default());
+		let old = tag.tag_type() == TagType::Id3v1;
+		let text = |key| {
+			let text = tag.get_string(key).unwrap_or_default();
+			line(if old { super::unpadded(text) } else { text })
+		};
 		let of = |number: Option<u32>, total: Option<u32>| match (number, total) {
 			(Some(number), Some(total)) => format!("{number}/{total}"),
 			(Some(number), None) => number.to_string(),
@@ -937,18 +941,21 @@ impl Mp3 {
 
 	// The fields of a file with no ID3v2 tag, from its ID3v1 tag when it has
 	// one: the title, artist, album, year, track, and genre. The reader
-	// gives no year that isn't four digits and no track of $00.
+	// gives no year that isn't four digits and no track of $00. The three
+	// texts lose the spaces that pad them here, so the first save, which
+	// carries these values into the new tag, writes none.
 	fn old(&self) -> [Value; 10] {
 		let Some(old) = self.file.id3v1() else {
 			return Default::default();
 		};
 		let name = |genre: u8| OLD_GENRES.get(usize::from(genre)).copied();
+		let text = |text: &Option<String>| text.as_deref().map(|text| super::unpadded(text).into());
 		Field::ALL.map(|field| {
 			shown(
 				&match field {
-					Field::Title => old.title.clone(),
-					Field::Artist => old.artist.clone(),
-					Field::Album => old.album.clone(),
+					Field::Title => text(&old.title),
+					Field::Artist => text(&old.artist),
+					Field::Album => text(&old.album),
 					// The date check refuses the year 0000, so it shows as none.
 					Field::Date => old
 						.year

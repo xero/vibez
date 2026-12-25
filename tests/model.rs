@@ -2675,6 +2675,142 @@ fn v1_only() {
 	assert!(clean(&dir));
 }
 
+// An ID3v1.1 tag with its title, artist, album, and comment padded with
+// spaces. ID3v2.2.0 §A.2, ID3v1 Implementation, pads a short field with $00
+// bytes, so this is a tag outside the documents.
+fn spaced_tag(title: &str, artist: &str, album: &str) -> Vec<u8> {
+	let field = |text: &str, size: usize| format!("{text:size$}").into_bytes();
+	let old = [
+		b"TAG",
+		&field(title, 30)[..],
+		&field(artist, 30),
+		&field(album, 30),
+		b"1990",
+		&field("old comment", 28),
+		&[0, 5, 17],
+	]
+	.concat();
+	assert_eq!(old.len(), 128);
+	old
+}
+
+#[test]
+fn v1_spaces() {
+	let dir = tmp("v1_spaces");
+	let audio = fs::read(common::FIXTURE).unwrap();
+	let values = |tags: &Tags| Field::ALL.map(|field| tags.field(field).text.clone());
+
+	// A title, an artist, and an album padded with spaces show without the
+	// spaces at their end. A space at the start is part of the text.
+	let old = spaced_tag(" old title", "old artist", "old album");
+	let file = mp3(dir.join("spaced.mp3"), b"", &old);
+	let shown = [
+		" old title",
+		"old artist",
+		"old album",
+		"",
+		"5",
+		"",
+		"1990",
+		"Rock",
+		"",
+		"",
+	];
+	let read = Tags::read(&file);
+	assert_eq!(read.locked, None);
+	assert_eq!(values(&read), shown);
+
+	// The first save writes them into the v2.4 tag as they show. The edit
+	// is of a field the ID3v1 tag doesn't hold, so that tag keeps every
+	// byte, the spaces too.
+	tags::save(&file, &edits(&[(Field::Composer, "new composer")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let (version, end, saved) = frames(&after);
+	assert_eq!((version, saved.len()), (4, 7));
+	for (id, text) in [
+		("TIT2", " old title"),
+		("TPE1", "old artist"),
+		("TALB", "old album"),
+		("TRCK", "5"),
+		("TDRC", "1990"),
+		("TCON", "Rock"),
+		("TCOM", "new composer"),
+	] {
+		assert_eq!(held(&saved, id), [text], "{id}");
+	}
+	assert!(after[end..] == [&audio[..], &old].concat());
+	let mut shown = shown.map(String::from);
+	shown[Field::Composer as usize] = "new composer".into();
+	assert_eq!(values(&Tags::read(&file)), shown);
+	assert!(clean(&dir));
+
+	// A field of nothing but spaces shows empty, and the first save writes
+	// no frame for it. Its bytes in the ID3v1 tag stay spaces.
+	let old = spaced_tag("old title", "", "");
+	let file = mp3(dir.join("blank.mp3"), b"", &old);
+	let read = Tags::read(&file);
+	assert_eq!(read.locked, None);
+	assert_eq!(read.field(Field::Title).text, "old title");
+	assert_eq!(read.field(Field::Artist).text, "");
+	assert_eq!(read.field(Field::Album).text, "");
+	tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let (_, end, saved) = frames(&after);
+	assert_eq!(saved.len(), 4);
+	assert_eq!(held(&saved, "TIT2"), ["new title"]);
+	assert_eq!(held(&saved, "TPE1"), [""; 0]);
+	assert_eq!(held(&saved, "TALB"), [""; 0]);
+	let tail = &after[end + audio.len()..];
+	assert_eq!(tail[3..12], b"new title"[..]);
+	assert!(tail[12..33].iter().all(|byte| *byte == 0));
+	assert!(tail[33..93].iter().all(|byte| *byte == b' '));
+	assert!(tail[93..] == old[93..]);
+	assert!(clean(&dir));
+}
+
+#[test]
+fn v1_spaces_list() {
+	let dir = tmp("v1_spaces_list");
+
+	// The list reader gives the title, the artist, and the album of an
+	// ID3v1 tag without the spaces at their end.
+	let old = spaced_tag("old title", "old artist", "old album");
+	let track = Track::read(&mp3(dir.join("spaced.mp3"), b"", &old));
+	assert_eq!(track.title, "old title");
+	assert_eq!(track.artist.as_deref(), Some("old artist"));
+	assert_eq!(track.album.as_deref(), Some("old album"));
+
+	// A field of nothing but spaces is no value, so the file name is the
+	// title.
+	let blank = spaced_tag("", "", "");
+	let track = Track::read(&mp3(dir.join("blank.mp3"), b"", &blank));
+	assert_eq!(track.title, "blank.mp3");
+	assert_eq!((track.artist, track.album), (None, None));
+
+	// A file that is no mp3 can end in an ID3v1 tag too, and its read-only
+	// view shows that tag's comment. This one is eight frames of AAC with
+	// no sound in them. Each frame's seven byte header says it is AAC LC at
+	// 44100 Hz in two channels, 200 bytes long.
+	let frame = [&[0xff, 0xf1, 0x50, 0x80, 0x19, 0x1f, 0xfc][..], &[0; 193]].concat();
+	let file = dir.join("spaced.aac");
+	fs::write(&file, [frame.repeat(8), old].concat()).unwrap();
+	let read = Tags::read(&file);
+	assert_eq!(read.format, "aac");
+	assert_eq!(read.locked.as_deref(), Some(tags::NOT_MP3));
+	for (field, text) in [
+		(Field::Title, "old title"),
+		(Field::Artist, "old artist"),
+		(Field::Album, "old album"),
+		(Field::Comment, "old comment"),
+	] {
+		assert_eq!(read.field(field).text, text, "{field:?}");
+	}
+	let track = Track::read(&file);
+	assert_eq!(track.title, "old title");
+	assert_eq!(track.artist.as_deref(), Some("old artist"));
+	assert_eq!(track.album.as_deref(), Some("old album"));
+}
+
 #[test]
 fn long_name() {
 	let dir = tmp("long_name");
