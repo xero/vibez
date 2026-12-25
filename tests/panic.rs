@@ -110,7 +110,7 @@ fn child() {
 		}
 		// A guarded read that panics while it holds a value whose drop
 		// panics too. The second panic comes during the unwind of the
-		// first, so the guard can't catch it and the process aborts.
+		// first, so the guard can't catch it and the hook ends the process.
 		"double" => {
 			let _: Option<()> = term::guard(|| {
 				let _bomb = Bomb;
@@ -169,7 +169,7 @@ fn rehook() {
 fn double() {
 	let out = play("double");
 	let stderr = stderr(&out);
-	assert_ne!(out.status.code(), Some(0), "{stderr}");
+	assert_eq!(out.status.code(), Some(101), "{stderr}");
 	assert!(stderr.contains(DROP), "{stderr}");
 }
 

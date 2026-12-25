@@ -92,7 +92,7 @@ static PRINT: OnceLock<Hook> = OnceLock::new();
 /// leaves a marked thread's panic alone. It works the same on any thread.
 ///
 /// The guard catches one panic. A drop that panics while that one unwinds
-/// aborts the process, and the hook answers for it.
+/// ends vibez, and the hook answers for it.
 pub fn guard<T>(read: impl FnOnce() -> T + UnwindSafe) -> Option<T> {
 	// A guard inside a drop of an unwinding read starts with no panic of its
 	// own, so the second mark comes down for as long as it runs.
@@ -126,8 +126,9 @@ pub fn guard<T>(read: impl FnOnce() -> T + UnwindSafe) -> Option<T> {
 /// while the first unwinds. No guard can catch that one, because Rust aborts
 /// a thread that panics while it unwinds. The hook can't ask Rust whether
 /// the thread is unwinding, so it takes the second panic inside one guarded
-/// read for such a drop. It restores the terminal and prints the message as
-/// for any other panic, and then it aborts.
+/// read for such a drop. It ends vibez as it does for any other panic, with
+/// the restore, the message, and status 101. The exit comes before Rust's
+/// abort on purpose, so the system writes no crash report.
 ///
 /// The first call keeps the hook it replaces, Rust's own, to print the
 /// message. A later call puts vibez's hook back and drops the one on top of
@@ -135,8 +136,7 @@ pub fn guard<T>(read: impl FnOnce() -> T + UnwindSafe) -> Option<T> {
 pub fn hook() {
 	PRINT.get_or_init(panic::take_hook);
 	panic::set_hook(Box::new(|info| {
-		let guarded = GUARDED.get();
-		if guarded && !UNWINDING.replace(true) {
+		if GUARDED.get() && !UNWINDING.replace(true) {
 			return;
 		}
 		ENDING.store(true, Relaxed);
@@ -144,9 +144,6 @@ pub fn hook() {
 		leave();
 		if let Some(print) = PRINT.get() {
 			print(info);
-		}
-		if guarded {
-			process::abort();
 		}
 		process::exit(101);
 	}));
