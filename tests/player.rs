@@ -284,7 +284,7 @@ fn controls() {
 		}
 		assert_eq!(next(&events), Event::State(state));
 		assert_eq!(next(&events), Event::Position(Duration::ZERO));
-		assert!(matches!(next(&events), Event::Error(e) if e.starts_with("bad.m4a")));
+		assert!(matches!(next(&events), Event::Error(e) if e.ends_with(": bad.m4a")));
 	};
 	track(0);
 	for _ in 0..3 {
@@ -415,13 +415,46 @@ fn missing_file() {
 	wait(&events, |e| (*e == Event::Track(0)).then_some(()));
 
 	// Play skips the missing file and lands on the next track. The error
-	// comes after that track's start, and its text starts with the missing
+	// comes after that track's start, and its text ends with the missing
 	// file's name.
 	player.send(Command::Play).unwrap();
 	assert_eq!(next(&events), Event::Track(1));
 	assert_eq!(next(&events), Event::State(State::Playing));
 	assert_eq!(next(&events), Event::Position(Duration::ZERO));
-	assert!(matches!(next(&events), Event::Error(e) if e.starts_with("gone.mp3")));
+	assert!(matches!(next(&events), Event::Error(e) if e.ends_with(": gone.mp3")));
+}
+
+#[test]
+fn decode_reason_first() {
+	let dir = common::tmp("decode_reason_first");
+	// A folder is no file, the second file was never written, and the
+	// decoder refuses the third.
+	let queue = ["dir.mp3", "gone.mp3", "bad.m4a", "a.wav"].map(|name| dir.join(name));
+	fs::create_dir(&queue[0]).unwrap();
+	fs::write(&queue[2], "not audio").unwrap();
+	wav(queue[3].clone(), 300);
+	let (player, events) = silent();
+	player.send(Command::Load(queue.into())).unwrap();
+	wait(&events, |e| (*e == Event::Track(0)).then_some(()));
+
+	// Play skips all three and sends one error for each, in the queue's
+	// order. Each text is the reason and then the file's name.
+	player.send(Command::Play).unwrap();
+	assert_eq!(next(&events), Event::Track(3));
+	assert_eq!(next(&events), Event::State(State::Playing));
+	assert_eq!(next(&events), Event::Position(Duration::ZERO));
+	assert_eq!(
+		next(&events),
+		Event::Error("not a file: dir.mp3".to_owned())
+	);
+	for name in ["gone.mp3", "bad.m4a"] {
+		let Event::Error(text) = next(&events) else {
+			panic!("no error for {name}");
+		};
+		let reason = text.strip_suffix(&format!(": {name}"));
+		assert!(reason.is_some_and(|r| !r.is_empty()), "{text}");
+		assert!(!text.starts_with(name), "{text}");
+	}
 }
 
 #[test]
@@ -789,13 +822,13 @@ fn play_not_file() {
 
 	// Play skips the pipe as it skips a file it can't open, and lands on the
 	// next track. The error comes after that track's start, and its text
-	// starts with the pipe's name. A player that waited on the pipe would
+	// ends with the pipe's name. A player that waited on the pipe would
 	// send nothing, and the wait for its event would run out.
 	player.send(Command::Play).unwrap();
 	assert_eq!(next(&events), Event::Track(1));
 	assert_eq!(next(&events), Event::State(State::Playing));
 	assert_eq!(next(&events), Event::Position(Duration::ZERO));
-	assert!(matches!(next(&events), Event::Error(e) if e.starts_with("pipe.mp3")));
+	assert!(matches!(next(&events), Event::Error(e) if e.ends_with(": pipe.mp3")));
 }
 
 #[test]

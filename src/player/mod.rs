@@ -587,18 +587,18 @@ fn slow(source: Decoder<BufReader<File>>, rig: Weak<Rig>) -> impl Source + Send 
 	})
 }
 
-// An error starts with the file's name and leaves its folders out, so the
-// reason survives when the alert cuts the text. The player opens nothing but
-// a regular file. The open of a named pipe waits for a writer, and the audio
-// thread would wait with it.
+// An error ends with the file's name and leaves its folders out. The alert
+// cuts its text at the right, so a narrow pane cuts the name and keeps the
+// reason. The player opens nothing but a regular file. The open of a named
+// pipe waits for a writer, and the audio thread would wait with it.
 fn decode(path: &Path) -> Result<Decoder<BufReader<File>>, String> {
 	let name = path.file_name().unwrap_or(path.as_os_str());
 	let name = name.to_string_lossy();
 	if fs::metadata(path).is_ok_and(|meta| !meta.is_file()) {
-		return Err(format!("{name}: not a file"));
+		return Err(format!("not a file: {name}"));
 	}
-	let file = File::open(path).map_err(|e| format!("{name}: {e}"))?;
-	Decoder::try_from(file).map_err(|e| format!("{name}: {e}"))
+	let file = File::open(path).map_err(|e| format!("{e}: {name}"))?;
+	Decoder::try_from(file).map_err(|e| format!("{e}: {name}"))
 }
 
 struct Audio<F> {
