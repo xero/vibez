@@ -1008,6 +1008,14 @@ fn refused(dir: &Path) -> Vec<(PathBuf, String)> {
 			file("bit4.mp3", &id3(3, 0x10, &title(3))),
 			tags::AUDIO_CHANGED.into(),
 		),
+		// ID3v2.4.0-structure §3.4, ID3v2 footer. Flag bit 4 says a footer
+		// follows the frames, and it starts with "3DI". This tag sets the flag
+		// and has no footer, so the ten bytes after its frames are the
+		// audio's.
+		(
+			file("nofooter.mp3", &id3(4, 0x10, &title(4))),
+			tags::UNREADABLE.into(),
+		),
 	]
 }
 

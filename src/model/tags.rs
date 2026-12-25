@@ -1305,7 +1305,9 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 	}
 	let size = seven(&header[6..])?;
 	// ID3v2.4.0-structure §3.4, ID3v2 footer. Flag bit 4 says ten more bytes
-	// follow the tag.
+	// follow the tag, and they start with "3DI". With the flag set and no
+	// footer there, the ten bytes belong to the audio, so the tag isn't
+	// walked.
 	let footer = if version == 4 && flags & 0x10 != 0 {
 		10
 	} else {
@@ -1313,6 +1315,9 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 	};
 	let end = lead + 10 + size + footer;
 	bytes.get(..end)?;
+	if footer != 0 && !bytes[end - footer..].starts_with(b"3DI") {
+		return None;
+	}
 	let body = &bytes[lead + 10..end - footer];
 	// ID3v2.2.0 §3.1, ID3v2 header. Flag bit 6 of a v2.2 tag says its frames
 	// are compressed, by a scheme the document never gave.
