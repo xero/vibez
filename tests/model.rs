@@ -2255,6 +2255,61 @@ fn sloppy() {
 }
 
 #[test]
+fn frame_flags() {
+	let dir = tmp("frame_flags");
+	// ID3v2.3 §3.3.1, Frame header flags, has the status flags as
+	// %abc00000, and ID3v2.4.0-structure §4.1 has them as %0abc0000. Flag a
+	// says to discard the frame, when it is unknown, once the tag is
+	// altered. Flag c says the frame is read only.
+	for (version, alter, fixed) in [(3, 0x80, 0x20), (4, 0x40, 0x10)] {
+		let v = version;
+		let tag = [
+			text(v, "TIT2", "a title"),
+			// Two frames with IDs no document gives, and one with an ID no
+			// document allows. The first and the third are flagged.
+			flagged(v, "XABC", [alter, 0], b"\x01\x02\x03"),
+			frame(v, "XDEF", b"\x01\x02\x03"),
+			flagged(v, "X-ab", [alter, 0], b"\x01\x02\x03"),
+			// A frame the model knows is kept, whatever the flag.
+			flagged(v, "TALB", [alter, 0], b"\0an album"),
+			flagged(v, "TPE1", [fixed, 0], b"\0an artist"),
+		]
+		.concat();
+		let file = mp3(dir.join(format!("v{v}.mp3")), &id3(v, 0, &tag), b"");
+		let before = laid(&fs::read(&file).unwrap()).frames;
+		let read = Tags::read(&file);
+		assert_eq!(read.locked, None, "v2.{v}");
+		// The flagged field is locked, and no other is.
+		let locked = Field::ALL.map(|field| read.field(field).locked);
+		let mut expected = [None; 10];
+		expected[Field::Artist as usize] = Some(tags::FLAGGED);
+		assert_eq!(locked, expected, "v2.{v}");
+		assert_eq!(read.field(Field::Artist).text, "an artist");
+
+		// A save that edits the locked field is refused, and the file is as
+		// it was.
+		let bytes = fs::read(&file).unwrap();
+		let typed = [(Field::Title, "new title"), (Field::Artist, "new artist")];
+		let err = tags::save(&file, &edits(&typed)).unwrap_err();
+		assert_eq!(format!("{err:#}"), format!("artist: {}", tags::FLAGGED));
+		assert!(fs::read(&file).unwrap() == bytes && clean(&dir));
+
+		// A save of another field drops the two flagged frames that the
+		// model doesn't know. It keeps each other frame byte for byte, the
+		// read-only one too.
+		tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
+		let after = laid(&fs::read(&file).unwrap()).frames;
+		let ids: Vec<_> = after.iter().map(|frame| &frame.0[..]).collect();
+		assert_eq!(ids, ["TIT2", "XDEF", "TALB", "TPE1"], "v2.{v}");
+		assert!(after[1] == before[2] && after[2..] == before[4..], "v2.{v}");
+		let read = Tags::read(&file);
+		assert_eq!(read.field(Field::Title).text, "new title");
+		assert_eq!(read.field(Field::Album).text, "an album");
+		assert_eq!(read.field(Field::Artist).locked, Some(tags::FLAGGED));
+	}
+}
+
+#[test]
 fn v23_date() {
 	let dir = tmp("v23_date");
 	// ID3v2.3 §4.2.1, Text information frames - details. `TYER` is a year,

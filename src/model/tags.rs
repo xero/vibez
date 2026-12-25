@@ -23,7 +23,7 @@ use lofty::{
 	file::{AudioFile, FileType, TaggedFile, TaggedFileExt},
 	id3::{
 		v1::GENRES,
-		v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame},
+		v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame, upgrade_v2, upgrade_v3},
 	},
 	mpeg::MpegFile,
 	picture::Picture,
@@ -69,6 +69,8 @@ pub const COPY_LEFT: &str = "the copy <name> is still there";
 pub const SEVERAL: &str = "read-only, the field holds several values";
 /// Why a field with a line break can't be edited.
 pub const LINE_BREAK: &str = "read-only, the field holds a line break";
+/// Why a field can't be edited when its frame carries the read-only flag.
+pub const FLAGGED: &str = "read-only, the field's frame is flagged read-only";
 /// Why a typed track or disc is refused. The text follows the field's label.
 pub const NUMBER: &str = "takes a number, or a number/total";
 /// Why a typed date is refused. The text follows the field's label.
@@ -190,7 +192,8 @@ impl Field {
 pub struct Value {
 	/// Several values are joined by ` / `, and a line break is a space.
 	pub text: String,
-	/// Why the field can't be edited: [`SEVERAL`] or [`LINE_BREAK`].
+	/// Why the field can't be edited: [`SEVERAL`], [`LINE_BREAK`], or
+	/// [`FLAGGED`].
 	pub locked: Option<&'static str>,
 }
 
@@ -362,7 +365,7 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<(), SaveError> {
 	// A file with no ID3v2 tag gains a v2.4 one.
 	let old = mp3.walk.take().unwrap_or_else(Walk::new);
 	let (lead, end) = (old.lead, old.end);
-	let new = old.edit(edits);
+	let new = old.edit(edits, mp3.file.id3v2());
 	let (new, tag) = new.map_err(|err| file(&format!("{err:#}")))?;
 	let mut tmp = path.as_os_str().to_owned();
 	tmp.push(".vibez.tmp");
@@ -750,9 +753,21 @@ impl Mp3 {
 		};
 		let none = Id3v2Tag::default();
 		let tag = self.file.id3v2().unwrap_or(&none);
-		Field::ALL.map(|field| match (walk.version, field) {
-			(2, Field::Date) => shown(&walk.date()),
-			_ => value(tag, field),
+		Field::ALL.map(|field| {
+			let mut value = match (walk.version, field) {
+				(2, Field::Date) => shown(&walk.date()),
+				_ => value(tag, field),
+			};
+			// ID3v2.3 §3.3.1, Frame header flags: a frame flagged read only
+			// shouldn't change without knowing why it was flagged. So the
+			// field is locked, and a save copies the frame as it is.
+			let frames = spots(walk.version, &walk.frames, field).into_iter();
+			let mut frames = frames.map(|at| &walk.frames[at]);
+			if value.locked.is_none() && frames.any(|frame| status(walk.version, frame) & 0x20 != 0)
+			{
+				value.locked = Some(FLAGGED);
+			}
+			value
 		})
 	}
 }
@@ -803,6 +818,16 @@ impl Walk {
 			frames: Vec::new(),
 			padding: 1024,
 		}
+	}
+
+	// The v2.4 name the reader gives a frame of an older tag.
+	fn newer<'a>(&self, id: &'a str) -> &'a str {
+		let newer = match self.version {
+			2 => upgrade_v2(id),
+			3 => upgrade_v3(id),
+			_ => None,
+		};
+		newer.unwrap_or(id)
 	}
 
 	// The header flags the tag's version defines. ID3v2.2.0 §3.1, ID3v2
@@ -879,10 +904,24 @@ impl Walk {
 
 	// The tag a save writes: this one with a fresh frame for each of
 	// `writes`, at the start of the file. Every other frame stays as it is
-	// and where it is. The new tag's bytes come back with it.
-	fn edit(mut self, writes: &[(Field, String)]) -> Result<(Self, Vec<u8>)> {
+	// and where it is, but one: ID3v2.3 §3.3.1 and ID3v2.4.0-structure
+	// §4.1.1, Frame status flags, say to discard a frame that is unknown and
+	// has its tag alter preservation flag set when the tag is altered. A
+	// frame is unknown when the reader gives no frame of its ID a form of
+	// its own, which holds for an ID the reader skips too. `tag` is the
+	// reader's view of this tag. The new tag's bytes come back with it.
+	fn edit(
+		mut self,
+		writes: &[(Field, String)],
+		tag: Option<&Id3v2Tag>,
+	) -> Result<(Self, Vec<u8>)> {
 		let version = self.version;
+		let known = |id: &str| {
+			let parsed = |frame: &Frame| frame.id_str() == id && !matches!(frame, Frame::Binary(_));
+			tag.is_some_and(|tag| tag.iter().any(parsed))
+		};
 		let mut frames = std::mem::take(&mut self.frames);
+		frames.retain(|frame| status(version, frame) & 0x80 == 0 || known(self.newer(&frame.id)));
 		for (field, text) in writes {
 			// A fresh frame takes the place of the field's first frame. The
 			// frame of a field that had none goes in front of the others,
@@ -936,6 +975,20 @@ impl Walk {
 		let tag = self.tag(&frames).ok_or_else(|| anyhow!(TOO_LARGE))?;
 		self.end = tag.len();
 		Ok((self, tag))
+	}
+}
+
+// A frame's status flags in the layout of ID3v2.3 §3.3.1, Frame header
+// flags: %abc00000, where a says to discard an unknown frame when the
+// tag is altered and c says the frame is read only.
+// ID3v2.4.0-structure §4.1, Frame header flags, has the same three one
+// bit lower, %0abc0000. ID3v2.2.0 §3.2, ID3v2 frames overview, gives a
+// frame no flags.
+fn status(version: u8, frame: &Held) -> u8 {
+	match version {
+		2 => 0,
+		3 => frame.head[8],
+		_ => frame.head[8] << 1,
 	}
 }
 
