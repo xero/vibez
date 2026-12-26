@@ -243,7 +243,7 @@ pub struct Shared {
 	pub volume: f32,
 	/// The player has no sound device. Once set it stays set.
 	pub silent: bool,
-	/// The files under the `[library]` folder, when the settings name one.
+	/// The files under the `[library]` folder, when vibez has one.
 	pub library: Option<Vec<PathBuf>>,
 	/// The playlists, sorted by name.
 	pub playlists: Vec<Playlist>,

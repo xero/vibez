@@ -206,7 +206,7 @@ fn taken(paths: &[PathBuf], library: Option<&Path>, strict: bool) -> Result<Vec<
 }
 
 /// What vibez starts with: the queue, and the files under the library folder
-/// when the settings name one. `playlist` is the playlist folder and the name
+/// when vibez has one. `playlist` is the playlist folder and the name
 /// `--playlist` gave, and that playlist's entries are the queue, in the
 /// file's order. With no playlist, `queue` picks from the other two.
 ///
