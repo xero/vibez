@@ -7018,7 +7018,11 @@ fn leader_altgr() {
 #[test]
 fn caps_ctrl() {
 	use KeyCode::Char;
-	let (ctrl, shift) = (KeyModifiers::CONTROL, KeyModifiers::SHIFT);
+	let (ctrl, shift, alt) = (
+		KeyModifiers::CONTROL,
+		KeyModifiers::SHIFT,
+		KeyModifiers::ALT,
+	);
 
 	// Under caps lock, Windows reports ctrl with a letter as the capital
 	// with ctrl held and no Shift. A Windows CI machine sent ctrl+`c` as `C`
@@ -7028,12 +7032,22 @@ fn caps_ctrl() {
 	assert!(ui.app.quit());
 	assert!(leads("C-w", Char('W'), ctrl));
 	assert!(leads("C-q", Char('Q'), ctrl));
+	// Alt held with ctrl changes nothing, so a leader with both still
+	// starts, and so does a character leader from ctrl and alt.
+	assert!(leads("C-M-a", Char('A'), ctrl | alt));
+	assert!(leads("é", Char('É'), ctrl | alt));
 
 	// A capital with ctrl and Shift is another key, and it quits nothing.
 	let mut ui = Ui::new(31, 7, quiet());
 	ui.press(Char('C'), ctrl | shift);
 	assert!(!ui.app.quit());
 	assert!(!leads("C-w", Char('W'), ctrl | shift));
+	assert!(!leads("C-M-a", Char('A'), ctrl | alt | shift));
+
+	// The key as reported comes first. With `A` as the leader, ctrl, alt,
+	// and `A` is the leader typed with AltGr, and `a` has no part in it.
+	assert!(leads("A", Char('A'), ctrl | alt));
+	assert!(!leads("A", Char('a'), ctrl | alt));
 }
 
 #[test]

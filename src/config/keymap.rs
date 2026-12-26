@@ -302,18 +302,22 @@ impl Keymap {
 	/// The action of `key` in `table`. Under caps lock, Windows reports ctrl
 	/// with a letter as the capital with ctrl held and no shift, because
 	/// `get_char_for_key` in crossterm 0.29's src/event/sys/windows/parse.rs
-	/// sets the case from shift and caps lock together. No row holds that
-	/// pair, since `sent` refuses a ctrl leader that is a capital, so it is
-	/// looked up as its small letter. With alt held too the capital is one
-	/// typed with AltGr, and it stays as it is.
+	/// sets the case from shift and caps lock together, whatever else is
+	/// held. So such a capital with no row is looked up again as its small
+	/// letter. The key as reported comes first, because a capital with ctrl
+	/// and alt held can be a leader typed with AltGr.
 	pub fn get(&self, table: Lookup, key: KeyEvent) -> Option<Action> {
-		let code = match key.code {
-			KeyCode::Char(c) if key.modifiers == KeyModifiers::CONTROL => {
-				KeyCode::Char(c.to_ascii_lowercase())
+		let row = |code| self.0.get(&(table, code, key.modifiers)).cloned();
+		let caps = key.modifiers.contains(KeyModifiers::CONTROL)
+			&& !key.modifiers.contains(KeyModifiers::SHIFT);
+		let small = || match key.code {
+			KeyCode::Char(c) if caps && c.is_uppercase() => {
+				let mut small = c.to_lowercase();
+				small.next().filter(|_| small.next().is_none())
 			}
-			code => code,
+			_ => None,
 		};
-		self.0.get(&(table, code, key.modifiers)).cloned()
+		row(key.code).or_else(|| small().map(KeyCode::Char).and_then(row))
 	}
 
 	// Every row but the leader's.
