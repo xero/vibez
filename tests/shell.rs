@@ -6908,3 +6908,41 @@ fn leader_key_twice() {
 	ui.key('n');
 	assert_eq!(ui.rows()[1], row("find: mn  0 of 1"));
 }
+
+#[test]
+fn leader_dead_ctrl() {
+	let load = |spelling: &str| led("leader_dead_ctrl", spelling);
+
+	// `parse_event` in crossterm 0.29's src/event/sys/unix/parse.rs reports
+	// ctrl with a character for a small letter from `a` to `z`, a digit from
+	// `4` to `7`, and space, and for no other. So ctrl with any other
+	// character could never be pressed on macOS and Linux, and it is no
+	// leader, with alt or without. The parser can't say what a terminal
+	// sends for one, so the error names no key.
+	let dead = [
+		"C-`", "C-{", "C-~", "C-?", "C-;", "C-1", "C-9", "C-/", "^1", "C-|", "C-}", "C-3", "C-8",
+		"C-0", "C-=", "C-é", "C-M-1", "C-M-;",
+	];
+	for spelling in dead {
+		let error = load(spelling).unwrap_err();
+		let said = format!("{spelling:?} arrives as another key or as none on macOS and Linux");
+		assert!(error.contains(&said), "{spelling}: {error}");
+		// The error is the file's, so it says where the key is.
+		assert!(error.contains("settings.toml") && error.contains("line 2"));
+	}
+
+	// A ctrl key the parser reports as itself still loads. The terminal is
+	// in raw mode, so ctrl with `j` is that key and no line break.
+	for spelling in [
+		"C-a", "C-j", "C-z", "C-4", "C-7", "C-Space", "C-M-a", "C-M-5",
+	] {
+		let loaded = load(spelling);
+		assert!(loaded.is_ok(), "{spelling}: {loaded:?}");
+	}
+	// Alt alone is an Esc sent first, so the character after it arrives as
+	// itself, and ctrl on a named key arrives as an escape sequence.
+	for spelling in ["M-1", "M-;", "C-F5", "C-Home"] {
+		let loaded = load(spelling);
+		assert!(loaded.is_ok(), "{spelling}: {loaded:?}");
+	}
+}

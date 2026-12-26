@@ -115,6 +115,17 @@ impl Leader {
 		Some(format!("{ctrl}{alt}{key}"))
 	}
 
+	// Whether a press of the leader can't arrive as itself on macOS and
+	// Linux, when `sent` names no key for it. `parse_event` reports ctrl
+	// with a character for a small letter from `a` to `z`, a digit from `4`
+	// to `7`, and space, and for no other. It can't say what a terminal
+	// sends for ctrl with any other character, so no key is named.
+	fn dead(&self) -> bool {
+		let ctrl = self.mods.contains(KeyModifiers::CONTROL);
+		let reported = |c| matches!(c, 'a'..='z' | '4'..='7' | ' ');
+		ctrl && matches!(self.code, KeyCode::Char(c) if !reported(c))
+	}
+
 	// Whether a press of the leader arrives as no key on macOS and Linux.
 	// The Esc that alt sends, with `[` or `O` after it, starts an escape
 	// sequence, and `parse_event` holds it until the next key ends it.
@@ -217,8 +228,8 @@ impl FromStr for Leader {
 	/// Reads a leader as tmux spells a key. A key that is spelled wrong is
 	/// an error, and so is one that a keymap table binds or a screen takes
 	/// with no row. A ctrl or alt key that macOS and Linux report as another
-	/// key, or as none, could never be pressed there, so it is an error
-	/// that names the key it arrives as.
+	/// key, or as none, could never be pressed there, so it is an error. It
+	/// names the key it arrives as, where `sent` knows that key.
 	fn from_str(text: &str) -> Result<Self, String> {
 		let leader = spelled(text).ok_or_else(|| {
 			format!("{text:?} is no key as tmux spells one, such as \"C-w\", \"M-a\", or \"~\"")
@@ -235,6 +246,11 @@ impl FromStr for Leader {
 			};
 			return Err(format!(
 				"{text:?} arrives as {sent:?} on macOS and Linux, {fix}"
+			));
+		}
+		if leader.dead() {
+			return Err(format!(
+				"{text:?} arrives as another key or as none on macOS and Linux, where ctrl is reported with a small letter from a to z, a digit from 4 to 7, or Space only"
 			));
 		}
 		match leader.clash() {
