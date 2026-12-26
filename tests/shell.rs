@@ -1727,6 +1727,14 @@ fn relative_home() {
 	assert!(error.contains("defaulted"), "{error}");
 }
 
+/// A system error's reason as the start-up alert gives it, without the
+/// number that `io::Error` puts after it.
+fn reason(error: &std::io::Error) -> String {
+	let code = format!(" (os error {})", error.raw_os_error().unwrap());
+	let text = error.to_string();
+	text.strip_suffix(&code).unwrap().into()
+}
+
 // File modes are Unix's, and root reads past them, so this needs Unix and a
 // user who isn't root.
 #[cfg(unix)]
@@ -1760,10 +1768,14 @@ fn default_alert() {
 		..quiet()
 	};
 	let settings = config::settle(settings, Some(&dir.join("home")));
-	// The alert gives the system's reason and then the folder's whole path.
-	// The frame is wide enough to hold it all.
-	let text = format!("{denied}: {}", music.display());
+	// The alert gives the system's reason without its error number, and then
+	// the folder with the home folder written as `~`. The frame is wide
+	// enough to hold it all.
+	let text = format!("{}: ~/Music", reason(&denied));
 	let mut ui = Ui::new(text.chars().count() as u16 + 8, 9, settings);
+	// `app::run` hands the app the home folder that `config::load` settles
+	// the settings against.
+	ui.app.home = Some(dir.join("home"));
 	// `main` hands `pick` the library folder and whether it is the default,
 	// and hands what comes back to `app::run`, which makes this call to
 	// `scan` before it starts the player.
@@ -1785,6 +1797,48 @@ fn default_alert() {
 	assert!(!alerted(&ui).starts_with(&music.display().to_string()));
 	ui.wait(3000);
 	assert_eq!(alerted(&ui), "");
+}
+
+#[test]
+fn playlist_alert() {
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("playlist_alert");
+	let _ = fs::remove_dir_all(&dir);
+	let home = dir.join("home");
+	fs::create_dir_all(&home).unwrap();
+	// A file sits where the playlist folder goes, so no system can list it.
+	let lists = home.join("lists");
+	fs::write(&lists, "").unwrap();
+	let why = reason(&fs::read_dir(&lists).unwrap_err());
+	let whole = format!("{why}: {}", lists.display());
+	let settings = Settings {
+		alert: Alert {
+			duration_ms: 0,
+			..Alert::default()
+		},
+		library: config::Library {
+			playlists: Some(lists.clone()),
+			..config::Library::default()
+		},
+		..quiet()
+	};
+	// The alert of a start with `home` as the home folder. The frame is wide
+	// enough to hold the folder's whole path.
+	let alert = |home: &Path| {
+		let mut ui = Ui::new(whole.chars().count() as u16 + 8, 9, settings.clone());
+		ui.app.home = Some(home.into());
+		ui.app.scan(None, None, ui.now);
+		ui.draw();
+		alerted(&ui)
+	};
+
+	// The alert gives the system's reason without its error number, and then
+	// the folder with the home folder written as `~`.
+	let short = Path::new("~").join("lists");
+	assert_eq!(alert(&home), format!("{why}: {}", short.display()));
+	// A folder outside the home folder keeps its whole path.
+	assert_eq!(alert(&dir.join("other")), whole);
 }
 
 /// A fresh folder of one test's own, as its music folder and its playlist

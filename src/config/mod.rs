@@ -497,14 +497,21 @@ pub fn settle(mut settings: Settings, home: Option<&Path>) -> Settings {
 	settings
 }
 
+/// The home folder, when there is one. `load` settles the paths against it,
+/// and `app::run` hands it to the app, whose start-up alert writes it as `~`.
+pub fn home() -> Option<PathBuf> {
+	let dirs = etcetera::choose_base_strategy().ok()?;
+	Some(dirs.home_dir().into())
+}
+
 /// Loads the file `--config` names, or the default file when it names none.
 /// Only the default file may be missing. A leading `~` in the file `--config`
 /// names becomes the home folder, and `settle` runs on the loaded settings.
 /// Nothing else looks up the home folder for a `~` or for the default
 /// library, so `read` and `settle` never touch the real one.
 pub fn load(flag: Option<&Path>) -> Result<Settings, Error> {
-	let dirs = etcetera::choose_base_strategy().ok();
-	let home = dirs.as_ref().map(|dirs| dirs.home_dir());
+	let home = home();
+	let home = home.as_deref();
 	let settings = match flag {
 		Some(path) => read(&expand(path, home), true),
 		None => default_path().map_or_else(|| Ok(Settings::default()), |p| read(&p, false)),

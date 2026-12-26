@@ -23,7 +23,7 @@ use ratatui::DefaultTerminal;
 
 use crate::{
 	art::{self, Pixels},
-	config::{Keymap, Settings},
+	config::{self, Keymap, Settings},
 	model::{
 		self, Track,
 		playlist::{Fault, Store},
@@ -298,6 +298,28 @@ fn worded(error: &anyhow::Error) -> String {
 	}
 }
 
+// A folder's error as the start-up alert shows it. The reason loses the
+// ` (os error N)` that `io::Error` ends it with, whatever the number, and
+// `home` at the front of the folder's path shows as `~`. A home folder that
+// is not absolute counts as none, as it does at the load.
+fn short(error: &anyhow::Error, home: Option<&Path>) -> String {
+	let Some(Fault { name, why, .. }) = error.downcast_ref() else {
+		return worded(error);
+	};
+	let code = |n: &str| n.strip_suffix(')')?.parse::<i32>().ok();
+	let why: &str = match why.rsplit_once(" (os error ") {
+		Some((why, n)) if code(n).is_some() => why,
+		_ => why,
+	};
+	let home = home.filter(|home| home.is_absolute());
+	match home.and_then(|home| Path::new(name).strip_prefix(home).ok()) {
+		// Joining an empty rest would leave a separator at the end.
+		Some(rest) if rest.as_os_str().is_empty() => format!("{why}: ~"),
+		Some(rest) => format!("{why}: {}", Path::new("~").join(rest).display()),
+		None => format!("{why}: {name}"),
+	}
+}
+
 // The track of a file whose reader panicked. Its file name is the title, as
 // it is for a file the reader can't open. A reader panics only on a file it
 // opened, so the track is not marked missing.
@@ -370,6 +392,7 @@ pub fn run(
 	term::hook();
 	let (tx, rx) = mpsc::channel();
 	let mut app = App::new(settings);
+	app.home = config::home();
 	let listed = app.scan(library, fault, Instant::now());
 	// The player comes first. Opening the sound device can print, and that
 	// has to land before the terminal is taken.
@@ -430,6 +453,9 @@ pub struct App {
 	pub shared: Shared,
 	pub shell: Shell,
 	keymap: Keymap,
+	/// The home folder, which the start-up alert writes as `~`. There is
+	/// none until `run` sets it, so no test gets the real one.
+	pub home: Option<PathBuf>,
 	/// The playlist folder. There is none until `scan`, and none after it
 	/// when vibez has no home folder and no `[library] playlists` key.
 	store: Option<Store>,
@@ -457,6 +483,7 @@ impl App {
 			settings,
 			shared: Shared::default(),
 			shell: Shell::default(),
+			home: None,
 			store: None,
 			player: None,
 			worker: None,
@@ -479,9 +506,9 @@ impl App {
 		fault: Option<Fault>,
 		now: Instant,
 	) -> Vec<PathBuf> {
-		let ms = self.settings.alert.error_ms;
+		let (ms, home) = (self.settings.alert.error_ms, self.home.as_deref());
 		if let Some(fault) = fault {
-			self.shell.flash(&worded(&fault.into()), ms, now);
+			self.shell.flash(&short(&fault.into(), home), ms, now);
 		}
 		let shared = &mut self.shared;
 		shared.library = library;
@@ -496,7 +523,7 @@ impl App {
 					let read = |name| Playlist::read(store, name);
 					shared.playlists = names.into_iter().map(read).collect();
 				}
-				Err(e) => self.shell.flash(&worded(&e), ms, now),
+				Err(e) => self.shell.flash(&short(&e, home), ms, now),
 			}
 		}
 		let lists = shared.playlists.iter().flat_map(|list| &list.tracks);
