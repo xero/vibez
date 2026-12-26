@@ -122,15 +122,24 @@ impl Leader {
 		Some(format!("{ctrl}{alt}{key}"))
 	}
 
-	// Whether a press of the leader can't arrive as itself on macOS and
-	// Linux, when `sent` names no key for it. `parse_event` reports ctrl
-	// with a character for a small letter from `a` to `z`, a digit from `4`
-	// to `7`, and space, and for no other. It can't say what a terminal
-	// sends for ctrl with any other character, so no key is named.
-	fn dead(&self) -> bool {
-		let ctrl = self.mods.contains(KeyModifiers::CONTROL);
-		let reported = |c| matches!(c, 'a'..='z' | '4'..='7' | ' ');
-		ctrl && matches!(self.code, KeyCode::Char(c) if !reported(c))
+	// Why a press of the leader can't arrive as itself on macOS and Linux,
+	// when `sent` names no key for it. `parse_event` reports ctrl with a
+	// character for a small letter from `a` to `z`, a digit from `4` to `7`,
+	// and space, and for no other. It reports the tab byte as Tab with no
+	// ctrl, and `parse_csi` reports back-tab with shift alone. Neither can
+	// say what a terminal sends for the leader, so no key is named.
+	fn dead(&self) -> Option<&'static str> {
+		if !self.mods.contains(KeyModifiers::CONTROL) {
+			return None;
+		}
+		match self.code {
+			KeyCode::Char('a'..='z' | '4'..='7' | ' ') => None,
+			KeyCode::Char(_) => Some(
+				"ctrl is reported with a small letter from a to z, a digit from 4 to 7, or Space only",
+			),
+			KeyCode::Tab | KeyCode::BackTab => Some("Tab and BTab are never reported with ctrl"),
+			_ => None,
+		}
 	}
 
 	// Whether a press of the leader arrives as no key on macOS and Linux.
@@ -255,9 +264,9 @@ impl FromStr for Leader {
 				"{text:?} arrives as {sent:?} on macOS and Linux, {fix}"
 			));
 		}
-		if leader.dead() {
+		if let Some(why) = leader.dead() {
 			return Err(format!(
-				"{text:?} arrives as another key or as none on macOS and Linux, where ctrl is reported with a small letter from a to z, a digit from 4 to 7, or Space only"
+				"{text:?} arrives as another key or as none on macOS and Linux, where {why}"
 			));
 		}
 		match leader.clash() {

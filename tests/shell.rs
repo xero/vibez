@@ -6923,7 +6923,19 @@ fn leader_dead_ctrl() {
 		"C-`", "C-{", "C-~", "C-?", "C-;", "C-1", "C-9", "C-/", "^1", "C-|", "C-}", "C-3", "C-8",
 		"C-0", "C-=", "C-é", "C-M-1", "C-M-;",
 	];
-	for spelling in dead {
+	// It reports the tab byte as Tab with no ctrl, and back-tab with shift
+	// alone. So ctrl on either could never be pressed there, and it is no
+	// leader, by its name or as shift on Tab, with alt or without.
+	let tabs = [
+		"C-Tab",
+		"C-M-Tab",
+		"C-BTab",
+		"C-S-Tab",
+		"^Tab",
+		"C-M-BTab",
+		"C-M-S-Tab",
+	];
+	for spelling in dead.into_iter().chain(tabs) {
 		let error = load(spelling).unwrap_err();
 		let said = format!("{spelling:?} arrives as another key or as none on macOS and Linux");
 		assert!(error.contains(&said), "{spelling}: {error}");
@@ -6942,6 +6954,11 @@ fn leader_dead_ctrl() {
 	// Alt alone is an Esc sent first, so the character after it arrives as
 	// itself, and ctrl on a named key arrives as an escape sequence.
 	for spelling in ["M-1", "M-;", "C-F5", "C-Home"] {
+		let loaded = load(spelling);
+		assert!(loaded.is_ok(), "{spelling}: {loaded:?}");
+	}
+	// Tab and back-tab with no ctrl arrive as themselves.
+	for spelling in ["Tab", "M-Tab", "BTab", "S-Tab"] {
 		let loaded = load(spelling);
 		assert!(loaded.is_ok(), "{spelling}: {loaded:?}");
 	}
