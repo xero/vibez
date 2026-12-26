@@ -44,10 +44,17 @@ fn shifts(code: KeyCode) -> bool {
 }
 
 impl Leader {
-	// Every form a press of the leader arrives in.
+	// Every form a press of the leader arrives in. Windows reports a
+	// character typed with AltGr as one typed with ctrl and alt both held,
+	// with shift or without. So a character with no ctrl and no alt of its
+	// own arrives in those two forms too, and they count on every system.
 	fn forms(&self) -> impl Iterator<Item = (KeyCode, KeyModifiers)> {
+		let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
 		let shifted = shifts(self.code).then_some(self.mods | KeyModifiers::SHIFT);
+		let typed = matches!(self.code, KeyCode::Char(_)) && !self.mods.intersects(altgr);
+		let both = typed.then_some([altgr, altgr | KeyModifiers::SHIFT]);
 		let mods = [Some(self.mods), shifted].into_iter().flatten();
+		let mods = mods.chain(both.into_iter().flatten());
 		mods.map(|mods| (self.code, mods))
 	}
 

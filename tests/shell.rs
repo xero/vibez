@@ -6946,3 +6946,54 @@ fn leader_dead_ctrl() {
 		assert!(loaded.is_ok(), "{spelling}: {loaded:?}");
 	}
 }
+
+#[test]
+fn leader_altgr() {
+	use KeyCode::{Char, F};
+	let (plain, shift) = (KeyModifiers::NONE, KeyModifiers::SHIFT);
+	let (ctrl, alt) = (KeyModifiers::CONTROL, KeyModifiers::ALT);
+
+	// Windows reports a character typed with AltGr as one typed with ctrl
+	// and alt both held, and with Shift too when the layout needs it. So a
+	// leader that is a character with no ctrl and no alt of its own is the
+	// leader in those two reports as well, on every system.
+	assert!(leads("@", Char('@'), ctrl | alt));
+	assert!(leads("~", Char('~'), ctrl | alt | shift));
+	for (spelling, c) in [("@", '@'), ("~", '~'), ("z", 'z'), ("A", 'A')] {
+		assert!(leads(spelling, Char(c), plain), "{spelling}");
+		assert!(leads(spelling, Char(c), ctrl | alt), "{spelling}");
+		assert!(leads(spelling, Char(c), ctrl | alt | shift), "{spelling}");
+		// One of the two alone is another key.
+		assert!(!leads(spelling, Char(c), ctrl), "{spelling}");
+		assert!(!leads(spelling, Char(c), alt), "{spelling}");
+	}
+	// A leader with ctrl or alt of its own, or one that is no character,
+	// gets no such report.
+	assert!(!leads("M-@", Char('@'), ctrl | alt));
+	assert!(!leads("C-a", Char('a'), ctrl | alt));
+	assert!(!leads("F1", F(1), ctrl | alt));
+
+	// Pressed twice in a name, the leader types its character once.
+	let (_, lists) = folders("leader_altgr", &[]);
+	let settings = Settings {
+		library: config::Library {
+			path: None,
+			playlists: Some(lists),
+			defaulted: false,
+		},
+		keys: config::Keys {
+			leader: "@".parse().unwrap(),
+		},
+		..quiet()
+	};
+	let mut ui = Ui::new(31, 9, settings);
+	ui.app.scan(None, None, ui.now);
+	for _ in 0..2 {
+		ui.press(Char('@'), ctrl | alt);
+		ui.key('n');
+	}
+	ui.key('n');
+	ui.press(Char('@'), ctrl | alt);
+	ui.press(Char('@'), ctrl | alt);
+	assert_eq!(ui.rows()[1], format!("│{:29}│", "name: @▏"));
+}
