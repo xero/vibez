@@ -1269,19 +1269,21 @@ fn tap_full() {
 	send(Command::Load(vec![file]));
 	send(Command::Listen(true));
 	send(Command::Play);
-	wait(&events, frames);
+	let opening = wait(&events, frames);
 
 	// The audio thread is held for a second. The tap holds a quarter second
 	// of the track, so it fills in the first quarter of the hold. `before`
-	// is where the last event before the hold ended.
+	// is where the last event before the hold ended. That is the opening
+	// event when the audio thread stops at the lock before it sends more
+	// samples.
 	let hold = gate.lock().unwrap();
 	std::thread::sleep(Duration::from_secs(1));
-	let before = events
+	let (start, count) = events
 		.try_iter()
 		.filter_map(|event| frames(&event))
 		.last()
-		.map(|(first, count)| first + count)
-		.expect("no samples before the hold");
+		.unwrap_or(opening);
+	let before = start + count;
 	drop(hold);
 
 	// The first event after the hold is the tap's newest sound and not what
