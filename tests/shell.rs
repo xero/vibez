@@ -7018,3 +7018,66 @@ fn caps_ctrl() {
 	assert!(!ui.app.quit());
 	assert!(!leads("C-w", Char('W'), ctrl | shift));
 }
+
+#[test]
+fn held_shift_release() {
+	use KeyCode::{Char, Down};
+	use crossterm::event::KeyEventKind::{Press, Release};
+	let key = |code, mods, kind| Event::Key(KeyEvent::new_with_kind(code, mods, kind));
+	let (plain, shift, ctrl) = (
+		KeyModifiers::NONE,
+		KeyModifiers::SHIFT,
+		KeyModifiers::CONTROL,
+	);
+	let mut ui = long_list("held_shift_release");
+	assert_eq!(place(&ui), ("01".into(), Some(3)));
+
+	// A held `J` with no release is one step. The track moves a row down,
+	// and the cursor follows it.
+	let left = turn(&mut ui, [(); 3].map(|_| key(Char('J'), shift, Press)));
+	assert_eq!((place(&ui), left), (("02".into(), Some(4)), 0));
+
+	// Windows makes no event when Shift comes up. When it comes up before
+	// its key, the key's release has no Shift, and a capital's release is
+	// the small letter. That is still the key's release, so the press after
+	// it is a second tap, and each pair here is two steps. The second pair
+	// moves the window.
+	for (code, released, at) in [(Down, Down, ("02", 6)), (Char('J'), Char('j'), ("04", 6))] {
+		let waiting = [
+			key(code, shift, Press),
+			key(released, plain, Release),
+			key(code, shift, Press),
+		];
+		let left = turn(&mut ui, waiting);
+		assert_eq!((place(&ui), left), ((at.0.into(), Some(at.1)), 0));
+	}
+
+	// Ctrl let go first leaves a bare release too. The second tap of the
+	// leader ends it, so the third starts it again, and `n` steps the
+	// screen.
+	let mut ui = Ui::new(31, 7, quiet());
+	let (w, up) = (key(Char('w'), ctrl, Press), key(Char('w'), plain, Release));
+	let n = pressed(Char('n'));
+	let waiting = [w.clone(), up.clone(), w.clone(), up, w, n];
+	let left = turn(&mut ui, waiting);
+	assert_eq!(
+		(screens(&ui), left),
+		(vec!["track metadata".to_string()], 0)
+	);
+
+	// The release of another key ends no merge. `+` comes up as `=` where
+	// Shift came up first, and vibez can't know the two are one key, so a
+	// second tap of `+` behind the same frame is still dropped.
+	let mut ui = Ui::new(25, 5, quiet());
+	let (player, sent) = mpsc::channel();
+	ui.app.load(player, vec![]);
+	assert_eq!(sent.try_iter().count(), 1);
+	let waiting = [
+		key(Char('+'), shift, Press),
+		key(Char('='), plain, Release),
+		key(Char('+'), shift, Press),
+	];
+	let left = turn(&mut ui, waiting);
+	let sent: Vec<_> = sent.try_iter().collect();
+	assert_eq!((sent, left), (vec![Command::VolumeUp], 0));
+}

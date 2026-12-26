@@ -18,7 +18,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use crossterm::event::{KeyEvent, KeyEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::DefaultTerminal;
 
 use crate::{
@@ -323,6 +323,14 @@ fn short(error: &anyhow::Error, home: Option<&Path>) -> String {
 		Some(rest) if rest.as_os_str().is_empty() => format!("{why}: ~"),
 		Some(rest) => format!("{why}: {}", Path::new("~").join(rest).display()),
 		None => format!("{why}: {name}"),
+	}
+}
+
+// Whether two key codes are one key, with a letter in either case.
+fn alike(a: KeyCode, b: KeyCode) -> bool {
+	match (a, b) {
+		(KeyCode::Char(a), KeyCode::Char(b)) => a.to_lowercase().eq(b.to_lowercase()),
+		_ => a == b,
 	}
 }
 
@@ -637,10 +645,11 @@ impl App {
 	/// act once. A press of the key that was pressed last is dropped while
 	/// `merged` holds for it, whatever tags and sample events came between
 	/// the two. A release of that key ends the merge, so the press after it
-	/// acts. Rewind, Forward, and a character typed into an open input keep
-	/// every press, and the keys that edit the input merge. Once an event
-	/// quits vibez, the turn takes no more. A test calls this, because `run`
-	/// takes the real terminal.
+	/// acts, and the release counts with any modifiers and with its letter
+	/// in either case. Rewind, Forward, and a character typed into an open
+	/// input keep every press, and the keys that edit the input merge. Once
+	/// an event quits vibez, the turn takes no more. A test calls this,
+	/// because `run` takes the real terminal.
 	pub fn turn(&mut self, event: Event, events: &Receiver<Event>) -> Result<()> {
 		let (mut event, mut held, quit) = (Some(event), None, self.quit);
 		while let Some(next) = event {
@@ -656,8 +665,13 @@ impl App {
 			let same = key.is_some_and(|key| held == Some((key.code, key.modifiers)));
 			let kind = |kind| key.filter(|key| key.kind == kind);
 			// Windows sends a release when a key comes up and none while it
-			// is held, so the next press of that key is a new tap.
-			if same && kind(KeyEventKind::Release).is_some() {
+			// is held, so the next press of that key is a new tap. Shift,
+			// ctrl, and alt make no event of their own. When one of them
+			// comes up before its key, the key's release holds no such
+			// modifier, and a capital's release is the small letter. So a
+			// release counts by its key alone, with a letter in either case.
+			let up = kind(KeyEventKind::Release);
+			if up.is_some_and(|up| held.is_some_and(|(code, _)| alike(code, up.code))) {
 				held = None;
 			}
 			let press = kind(KeyEventKind::Press);
