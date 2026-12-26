@@ -671,15 +671,20 @@ impl App {
 	/// input keep every press, and the keys that edit the input merge. A
 	/// screen can read a size that only a frame writes, as the browser's
 	/// page step reads its list's height. So once an event of the turn
-	/// changes the layout, the turn keeps the next press that acts and takes
-	/// no more, and that press starts the turn after the next frame. A
-	/// terminal resize changes the layout, and so do a split, a close, a
-	/// pane's move or resize, and a step of a pane's screen. Until that
-	/// press comes, every other event still acts in this turn, and a repeat
-	/// that merges is still dropped, so a key held in resize mode is one
-	/// step to a frame and a window's drag is one frame. `kept` hands the
-	/// kept press to the caller. Once an event quits vibez, the turn takes
-	/// no more. A test calls this, because `run` takes the real terminal.
+	/// changes the layout, the turn keeps the next press that `merged` holds
+	/// for and that is no repeat. It takes no more, and that press starts
+	/// the turn after the next frame. A terminal resize changes the layout,
+	/// and so do a split, a close, a pane's move or resize, and a step of a
+	/// pane's screen. `merged` holds for every key that reads such a size.
+	/// A press it doesn't hold for acts at once, so Rewind, Forward, and a
+	/// character typed into an open input keep every press here too, and a
+	/// key that does nothing costs no frame. Until a press is kept, every
+	/// other event still acts in this turn, and a repeat that merges is
+	/// still dropped. So a key held in resize mode is one step to a frame,
+	/// and a window's drag is one frame, with a key held through it too
+	/// when that key keeps one meaning. `kept` hands the kept press to the
+	/// caller. Once an event quits vibez, the turn takes no more. A test
+	/// calls this, because `run` takes the real terminal.
 	pub fn turn(&mut self, event: Event, events: &Receiver<Event>) -> Result<()> {
 		let (mut event, quit) = (Some(event), self.quit);
 		// The press before this one: its key, its modifiers, and its action.
@@ -712,8 +717,12 @@ impl App {
 			let press = kind(KeyEventKind::Press);
 			let now = press.map(|key| (key.code, key.modifiers, self.meant(key)));
 			let same = now.is_some() && now == held;
-			if !press.is_some_and(|key| same && self.merged(key)) {
-				if stale && press.is_some() {
+			let merges = press.is_some_and(|key| self.merged(key));
+			if !(same && merges) {
+				// A press that never merges reads no size a frame writes,
+				// so it acts now. Kept, a held Forward would take a frame
+				// for each resize of a window's drag.
+				if stale && merges {
 					self.kept = Some(next);
 					break;
 				}

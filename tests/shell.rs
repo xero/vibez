@@ -7474,3 +7474,35 @@ fn slow_screen_page() {
 		assert_eq!(ui.buffer(), alone.buffer(), "{key}");
 	}
 }
+
+#[test]
+fn slow_drag_keeps() {
+	// Now playing, and the far end of the player's handle.
+	let mut ui = Ui::new(40, 20, quiet());
+	let (player, sent) = mpsc::channel();
+	ui.app.load(player, vec![]);
+	assert_eq!(sent.try_iter().count(), 1);
+	// A key held through a window's drag left eight presses waiting behind
+	// one frame, with a resize after each.
+	let drag = |key| vec![[pressed(KeyCode::Char(key)), Event::Resize]; 8].concat();
+
+	// Forward keeps every press and reads no drawn size, so no press waits
+	// for the frame a resize asks for. One turn sends all eight.
+	let frames = slow(&mut ui, drag('l'));
+	let sent: Vec<_> = sent.try_iter().collect();
+	assert_eq!((sent, frames), (vec![Command::Forward; 8], 1));
+
+	// A character held in an open find is text. That one turn types every
+	// press, as a frame after each does.
+	let mut ui = long_list("slow_drag_keeps");
+	let mut alone = long_list("slow_drag_keeps_alone");
+	ui.key('/');
+	alone.key('/');
+	let frames = slow(&mut ui, drag('a'));
+	let row = format!("│{:29}│", "find: aaaaaaaa  0 of 12");
+	assert_eq!((ui.rows()[1].clone(), frames), (row, 1));
+	for _ in 0..8 {
+		alone.key('a');
+	}
+	assert_eq!(ui.rows(), alone.rows());
+}
