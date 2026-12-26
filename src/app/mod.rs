@@ -334,6 +334,16 @@ fn alike(a: KeyCode, b: KeyCode) -> bool {
 	}
 }
 
+// Whether an action changes the panes' layout or the screen a pane shows.
+// It counts when it is refused too, as a split with no room for it is.
+fn lays(action: &Action) -> bool {
+	use Action::{Close, Move, NextScreen, PrevScreen, Resize, Split};
+	matches!(
+		action,
+		Split(_) | Close | Move(_) | Resize(_) | NextScreen | PrevScreen
+	)
+}
+
 // The track of a file whose reader panicked. Its file name is the title, as
 // it is for a file the reader can't open. A reader panics only on a file it
 // opened, so the track is not marked missing.
@@ -487,6 +497,9 @@ pub struct App {
 	/// named a track. Up to four readers can fail on one file, and the alert
 	/// shows for the first alone.
 	unread: HashSet<PathBuf>,
+	/// The key press the last turn kept for after the next frame. `kept`
+	/// takes it.
+	kept: Option<Event>,
 	quit: bool,
 }
 
@@ -504,6 +517,7 @@ impl App {
 			full: None,
 			listening: false,
 			unread: HashSet::new(),
+			kept: None,
 			quit: false,
 		}
 	}
@@ -618,16 +632,20 @@ impl App {
 			term::draw(terminal, |frame| {
 				shell::draw(&mut self.shell, &self.shared, &self.settings, frame, now)
 			})?;
-			// Sleep until the frame changes on its own. With nothing pending
-			// that is forever, so an idle vibez does no work.
-			let event = match self.shell.deadline(&self.settings, now) {
-				Some(at) => match events.recv_timeout(at.saturating_duration_since(Instant::now()))
-				{
-					Ok(event) => Some(event),
-					Err(RecvTimeoutError::Timeout) => None,
-					Err(RecvTimeoutError::Disconnected) => bail!(GONE),
-				},
-				None => Some(events.recv().context(GONE)?),
+			// A key the last turn kept waited for the frame above, so it comes
+			// before anything on the channel. With none, sleep until the frame
+			// changes on its own. With nothing pending that is forever, so an
+			// idle vibez does no work.
+			let event = match (self.kept(), self.shell.deadline(&self.settings, now)) {
+				(Some(event), _) => Some(event),
+				(None, Some(at)) => {
+					match events.recv_timeout(at.saturating_duration_since(Instant::now())) {
+						Ok(event) => Some(event),
+						Err(RecvTimeoutError::Timeout) => None,
+						Err(RecvTimeoutError::Disconnected) => bail!(GONE),
+					}
+				}
+				(None, None) => Some(events.recv().context(GONE)?),
 			};
 			if let Some(event) = event {
 				self.turn(event, events)?;
@@ -650,13 +668,25 @@ impl App {
 	/// key pressed last ends the merge, so the press after it acts, and the
 	/// release counts with any modifiers and with its letter in either case.
 	/// Rewind, Forward, and a character typed into an open input keep every
-	/// press, and the keys that edit the input merge. Once an event quits
-	/// vibez, the turn takes no more. A test calls this, because `run` takes
-	/// the real terminal.
+	/// press, and the keys that edit the input merge. A screen can read a
+	/// size that only a frame writes, as the browser's page step reads its
+	/// list's height. So once an event of the turn changes the layout, the
+	/// next press that acts is kept for the turn after the next frame, and
+	/// this turn takes no more. A terminal resize changes the layout, and so
+	/// does a split, a close, a pane's move or resize, and a step of a
+	/// pane's screen. Every other event behind one of those still acts in
+	/// this turn, and a repeat that merges is still dropped, so a key held
+	/// in resize mode is one step to a frame and a window's drag is one
+	/// frame. `kept` hands the kept press to the caller, which starts the
+	/// next turn with it. Once an event quits vibez, the turn takes no more.
+	/// A test calls this, because `run` takes the real terminal.
 	pub fn turn(&mut self, event: Event, events: &Receiver<Event>) -> Result<()> {
 		let (mut event, quit) = (Some(event), self.quit);
 		// The press before this one: its key, its modifiers, and its action.
 		let mut held = None::<(KeyCode, _, _)>;
+		// Whether an event of this turn changed the layout, so the sizes the
+		// last frame wrote are old.
+		let mut stale = false;
 		while let Some(next) = event {
 			if matches!(next, Event::Hangup) {
 				bail!(GONE);
@@ -683,6 +713,12 @@ impl App {
 			let now = press.map(|key| (key.code, key.modifiers, self.meant(key)));
 			let same = now.is_some() && now == held;
 			if !press.is_some_and(|key| same && self.merged(key)) {
+				if stale && press.is_some() {
+					self.kept = Some(next);
+					break;
+				}
+				let action = now.as_ref().and_then(|(.., action)| action.as_ref());
+				stale |= matches!(next, Event::Resize) || action.is_some_and(lays);
 				held = now.or(held);
 				self.update(next, Instant::now());
 			}
@@ -691,6 +727,13 @@ impl App {
 				.flatten();
 		}
 		Ok(())
+	}
+
+	/// Takes the press the last turn kept, when it kept one. `run` acts on it
+	/// before it waits on the channel again, so the press waits for one frame
+	/// and never for another event. A test calls this in `run`'s place.
+	pub fn kept(&mut self) -> Option<Event> {
+		self.kept.take()
 	}
 
 	// The action a press of `key` looks up to as things stand now, by the

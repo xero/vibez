@@ -7212,3 +7212,265 @@ fn slow_same_merges() {
 	let left = turn(&mut ui, vec![pressed(KeyCode::Char('j')); 8]);
 	assert_eq!((place(&ui), left), (("01".into(), Some(4)), 0));
 }
+
+/// The loop with `waiting` in the channel, where a frame that took long
+/// leaves them: a turn and its frame, again and again until nothing waits.
+/// Each turn starts with the press the last one kept, as `run` has it, and
+/// with the next waiting event when it kept none. The answer is how many
+/// frames that took.
+fn slow(ui: &mut Ui, waiting: impl IntoIterator<Item = Event>) -> usize {
+	let (tx, rx) = mpsc::channel();
+	for event in waiting {
+		tx.send(event).unwrap();
+	}
+	let mut frames = 0;
+	while let Some(event) = ui.app.kept().or_else(|| rx.try_recv().ok()) {
+		ui.app.turn(event, &rx).unwrap();
+		ui.draw();
+		frames += 1;
+	}
+	frames
+}
+
+/// The number of the track under each browser cursor in column `x`, from
+/// the top pane down.
+fn cursors(ui: &Ui, x: u16) -> Vec<String> {
+	let rows = ui.rows();
+	let text = |y: u16, from: u16, n| -> String {
+		let row = rows[usize::from(y)].chars();
+		row.skip(from.into()).take(n).collect()
+	};
+	let on = |y: &u16| text(*y, x, 1) == "┃" && ui.fg(x, *y) == Color::Cyan;
+	let ys = (0..rows.len() as u16).filter(on);
+	ys.map(|y| text(y, x + 2, 2)).collect()
+}
+
+/// `long_list` in a terminal of 13 rows, so the list shows nine tracks.
+fn tall_list(test: &str) -> Ui {
+	let mut ui = long_list(test);
+	ui.resize(31, 13);
+	ui
+}
+
+/// A press of the default leader.
+fn ctrl_w() -> Event {
+	Event::Key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL))
+}
+
+#[test]
+fn slow_split_stop() {
+	// Now playing, and the far end of the player's handle.
+	let mut ui = Ui::new(40, 20, quiet());
+	let (player, sent) = mpsc::channel();
+	ui.app.load(player, vec![]);
+	assert_eq!(sent.try_iter().count(), 1);
+
+	// The first `s` is the leader's key and splits the pane. The second is
+	// the screen's key and stops the player, so it is no repeat of the
+	// first. The split changed the layout, so the second `s` waits for the
+	// frame after it and acts then.
+	let s = pressed(KeyCode::Char('s'));
+	let frames = slow(&mut ui, [ctrl_w(), s.clone(), s]);
+	let panes = ui.app.shell.panes.panes().map(|panes| panes.len());
+	let sent: Vec<_> = sent.try_iter().collect();
+	assert_eq!((panes, sent, frames), (Some(2), vec![Command::Stop], 2));
+}
+
+#[test]
+fn slow_resize_page() {
+	// Two apps on the twelve tracks, with five of them shown. The terminal
+	// grows to 13 rows, so the next frame shows nine.
+	let mut ui = long_list("slow_resize_page");
+	let mut alone = long_list("slow_resize_page_alone");
+	assert_eq!(cursors(&ui, 1), ["01"]);
+
+	// The resize and the page key waited behind one frame. The page key
+	// waits for the frame that draws the new size, so it steps by the nine
+	// rows of that frame and not by the five of the frame before.
+	ui.term.backend_mut().resize(31, 13);
+	let frames = slow(&mut ui, [Event::Resize, pressed(KeyCode::PageDown)]);
+	assert_eq!((cursors(&ui, 1), frames), (vec!["10".to_string()], 2));
+	// With a frame between the two it lands on the same row.
+	alone.resize(31, 13);
+	alone.code(KeyCode::PageDown);
+	assert_eq!(ui.buffer(), alone.buffer());
+}
+
+#[test]
+fn slow_split_page() {
+	let mut ui = tall_list("slow_split_page");
+	let mut alone = tall_list("slow_split_page_alone");
+	let (v, enter) = (pressed(KeyCode::Char('v')), pressed(KeyCode::Enter));
+
+	// The split's new pane is on the right, and no frame has drawn it yet.
+	// Enter waits for the frame that does, so the page key behind it steps
+	// by the nine rows the pane shows and not by one.
+	let frames = slow(&mut ui, [ctrl_w(), v, enter, pressed(KeyCode::PageDown)]);
+	assert_eq!((cursors(&ui, 16), frames), (vec!["10".to_string()], 2));
+	assert_eq!(cursors(&ui, 1), ["01"]);
+	alone.leader('v');
+	alone.code(KeyCode::Enter);
+	alone.code(KeyCode::PageDown);
+	assert_eq!(ui.buffer(), alone.buffer());
+}
+
+#[test]
+fn slow_resize_fold() {
+	let mut ui = long_list("slow_resize_fold");
+	ui.term.backend_mut().resize(31, 13);
+
+	// A window's drag left four resizes waiting behind one frame, and then
+	// a page key. One turn takes all four and keeps the key, so nothing is
+	// left on the channel and the cursor has not moved.
+	let (tx, rx) = mpsc::channel();
+	for event in [(); 4].map(|_| Event::Resize) {
+		tx.send(event).unwrap();
+	}
+	tx.send(pressed(KeyCode::PageDown)).unwrap();
+	ui.app.turn(rx.recv().unwrap(), &rx).unwrap();
+	ui.draw();
+	assert!(rx.try_recv().is_err());
+	assert_eq!(cursors(&ui, 1), ["01"]);
+
+	// The kept key starts the next turn, after that one frame, and steps by
+	// the nine rows the frame drew.
+	let kept = ui.app.kept().expect("the turn kept no key");
+	assert!(matches!(&kept, Event::Key(key) if key.code == KeyCode::PageDown));
+	ui.app.turn(kept, &rx).unwrap();
+	ui.draw();
+	assert_eq!(cursors(&ui, 1), ["10"]);
+	assert!(ui.app.kept().is_none());
+}
+
+#[test]
+fn slow_layout_page() {
+	let (k, esc) = (pressed(KeyCode::Char('k')), pressed(KeyCode::Esc));
+	// Two stacked panes on the twelve tracks, with the focus on the lower
+	// one. For move mode the upper pane is first made the taller of the two.
+	let build = |test: &str, mode: char| {
+		let mut ui = long_list(test);
+		ui.resize(31, 20);
+		ui.leader('s');
+		ui.code(KeyCode::Enter);
+		if mode == 'm' {
+			ui.leader('r');
+			ui.key('j');
+			ui.key('j');
+			ui.code(KeyCode::Esc);
+		}
+		ui.leader(mode);
+		ui
+	};
+
+	// In resize mode `k` makes the focused pane a row taller, so it shows
+	// seven tracks. In move mode `k` moves it to the upper place, where it
+	// shows eight. Esc waits for the frame that draws the new layout, so the
+	// page key behind it steps by those rows. The other pane's cursor stays.
+	for (mode, at) in [('r', ["01", "08"]), ('m', ["09", "01"])] {
+		let mut ui = build(&format!("slow_layout_page_{mode}"), mode);
+		let mut alone = build(&format!("slow_layout_page_{mode}_alone"), mode);
+		let waiting = [k.clone(), esc.clone(), pressed(KeyCode::PageDown)];
+		let frames = slow(&mut ui, waiting);
+		assert_eq!(
+			(cursors(&ui, 1), frames),
+			(at.map(String::from).to_vec(), 2)
+		);
+		// With a frame after each key it lands on the same row.
+		alone.key('k');
+		alone.code(KeyCode::Esc);
+		alone.code(KeyCode::PageDown);
+		assert_eq!(ui.buffer(), alone.buffer(), "{mode}");
+	}
+}
+
+#[test]
+fn slow_layout_held() {
+	// Three stacked panes, each on a screen of its own, with the focus on
+	// the lowest one.
+	let build = |mode: char| {
+		let mut ui = Ui::new(31, 61, quiet());
+		for _ in 0..2 {
+			ui.leader('s');
+			ui.leader('n');
+		}
+		ui.leader(mode);
+		ui
+	};
+
+	// A held `k` left eight presses waiting behind one frame. Each of them
+	// changes the layout, and each but the first is a repeat that merges, so
+	// none is kept for the next frame. In resize mode they are one step of
+	// the divider, and in move mode one place up.
+	for mode in ['r', 'm'] {
+		let (mut ui, mut once) = (build(mode), build(mode));
+		let before = ui.buffer();
+		let left = turn(&mut ui, vec![pressed(KeyCode::Char('k')); 8]);
+		assert!(ui.app.kept().is_none() && left == 0, "{mode}");
+		once.key('k');
+		assert_eq!(ui.buffer(), once.buffer(), "{mode}");
+		assert_ne!(ui.buffer(), before, "{mode}");
+		// A second step lands somewhere else, so the eight were not two.
+		once.key('k');
+		assert_ne!(ui.buffer(), once.buffer(), "{mode}");
+	}
+}
+
+#[test]
+fn slow_close_page() {
+	// Two stacked panes. The upper one shows three of the twelve tracks.
+	let build = |test: &str| {
+		let mut ui = tall_list(test);
+		ui.leader('s');
+		ui
+	};
+	let (mut ui, mut alone) = (build("slow_close_page"), build("slow_close_page_alone"));
+	assert_eq!(ui.rows()[6], "├─────────────────────────────┤");
+
+	// The close leaves the upper pane the whole terminal. The page key waits
+	// for the frame that draws it there, so it steps by nine rows and not by
+	// three.
+	let x = pressed(KeyCode::Char('x'));
+	let frames = slow(&mut ui, [ctrl_w(), x, pressed(KeyCode::PageDown)]);
+	assert_eq!((cursors(&ui, 1), frames), (vec!["10".to_string()], 2));
+	alone.leader('x');
+	alone.code(KeyCode::PageDown);
+	assert_eq!(ui.buffer(), alone.buffer());
+}
+
+#[test]
+fn slow_screen_page() {
+	// A pane one step short of the browser, from either side, in two apps.
+	// Neither has drawn the browser yet.
+	let names: Vec<String> = (1..=12).map(|n| format!("{n:02}.mp3")).collect();
+	let tracks: Vec<&str> = names.iter().map(String::as_str).collect();
+	let build = |test: &str, key: char, steps: usize| {
+		let (_, lists) = folders(test, &[("long", &tracks)]);
+		let library = config::Library {
+			path: None,
+			playlists: Some(lists),
+			defaulted: false,
+		};
+		let mut ui = Ui::new(31, 13, Settings { library, ..quiet() });
+		ui.app.scan(None, None, ui.now);
+		for _ in 0..steps {
+			ui.leader(key);
+		}
+		ui
+	};
+
+	// The step puts the browser in the pane. Enter waits for the frame that
+	// draws it, so the page key behind it steps by the nine rows the pane
+	// shows and not by one.
+	for (key, steps) in [('n', 1), ('p', 2)] {
+		let mut ui = build(&format!("slow_screen_page_{key}"), key, steps);
+		let mut alone = build(&format!("slow_screen_page_{key}_alone"), key, steps);
+		let (step, enter) = (pressed(KeyCode::Char(key)), pressed(KeyCode::Enter));
+		let waiting = [ctrl_w(), step, enter, pressed(KeyCode::PageDown)];
+		let frames = slow(&mut ui, waiting);
+		assert_eq!((cursors(&ui, 1), frames), (vec!["10".to_string()], 2));
+		alone.leader(key);
+		alone.code(KeyCode::Enter);
+		alone.code(KeyCode::PageDown);
+		assert_eq!(ui.buffer(), alone.buffer(), "{key}");
+	}
+}
