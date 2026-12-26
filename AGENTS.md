@@ -186,8 +186,11 @@ it first.
   isn't. `config::load` fills that default in, and it expands a leading
   `~` to the home folder in both `[library]` paths and in the file
   `--config` names. A path expands only when its first part is exactly
-  `~`, so `~name` stays as written, and `~\` expands on Windows only. No
-  test reads the real home folder.
+  `~`, so `~name` stays as written, and `~\` expands on Windows only. A
+  default that can't be read is no library either, and vibez starts with
+  an alert that gives the reason. A written `path` has to name a folder
+  that can be read, and one that doesn't is an error when the queue
+  comes from it. No test reads the real home folder.
 - **Typed text:** a name or a find is typed in the header line of the
   playlist browser, and a tag's value is typed on its field's row on the
   tag screen. There is no fifth mode and no overlay for text.

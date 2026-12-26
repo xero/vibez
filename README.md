@@ -33,7 +33,7 @@ You need Rust 1.89 or newer. Cargo fetches everything else. On Linux you also ne
 cargo run -- PATH...
 ```
 
-Each `PATH` is a file, directory of files, or a playlist. A directory is searched through its subdirectories for audio files. With no `PATH`, vibez plays the directory that `path` under `[library]` names in the settings file, and a `~/` at the start of that path is your home folder. With no `path` key it plays `~/Music`, and when that directory doesn't exist it starts with an empty queue. vibez starts stopped on the first track.
+Each `PATH` is a file, directory of files, or a playlist. A directory is searched through its subdirectories for audio files. With no `PATH`, vibez plays the directory that `path` under `[library]` names in the settings file, and a `~/` at the start of that path is your home folder. With no `path` key it plays `~/Music`, and when that directory doesn't exist it starts with an empty queue. When vibez can't read `~/Music`, it starts with an empty queue too, and an alert gives the reason. A `path` you write yourself has to name a directory that vibez can read. When it doesn't, a vibez started with no `PATH` exits with an error. vibez starts stopped on the first track.
 
 The playback keys belong to the now-playing screen, so they work in normal mode while its pane has the focus:
 

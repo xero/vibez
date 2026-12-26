@@ -117,10 +117,11 @@ duration_ms = 1000
 # Flash the alert on the way back to normal mode too. Takes true or false.
 show_normal = false
 
-# How long an error or a refusal shows: a player error, a playlist or the
-# playlist folder that can't be read, a playlist change or a tag save that
-# fails, a key the playlist browser or the tag screen refuses, and a tag
-# value its field can't hold. Zero shows none.
+# How long an error or a refusal shows: a player error, a playlist, the
+# playlist folder, or the default library folder that can't be read, a
+# playlist change or a tag save that fails, a key the playlist browser or
+# the tag screen refuses, and a tag value its field can't hold. Zero shows
+# none.
 error_ms = 3000
 
 [animation]
@@ -150,10 +151,12 @@ interval_ms = 100
 # playlist's relative entry with no file beside the playlist is looked for
 # here too. Unset, it is Music in your home folder when that folder exists.
 # With no Music folder there, a vibez started with no path and no playlist
-# has an empty queue, and the playlist browser lists no library. A path
-# written here takes the default's place, and vibez uses it whether its
-# folder exists or not. So a written path whose folder is missing is an
-# error when vibez starts with no path and no playlist.
+# has an empty queue, and the playlist browser lists no library. A Music
+# folder that can't be read counts as none, and an alert gives the reason
+# when vibez starts. A path written here takes the default's place, and
+# vibez uses it as written. It has to name a folder that vibez can read. A
+# written path that is missing, that can't be read, or that names a file is
+# an error when vibez starts with no path and no playlist.
 # path = "~/Music"
 
 # The folder that holds the playlists, when it isn't the default one. Unset,
