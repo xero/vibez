@@ -284,7 +284,9 @@ gradient = ["#3d59a1", "#7aa2f7", "#7dcfff", "#bb9af7", "#f7768e"]
 # "q", or "Escape", is an error when it starts. Left, Right, BSpace, Enter,
 # and Escape are used with every prefix too, as in "M-Left". A ctrl or alt
 # key that macOS and Linux send as another key is an error as well, and the
-# error names that key. "C-W" arrives as "C-w", and "C-m" arrives as Enter.
-# While you type a name, a find, or a tag's value, press the leader twice to
-# type its own character.
+# error names that key where vibez knows it. "C-W" arrives as "C-w", and
+# "C-m" arrives as Enter. Ctrl with a character goes on a small letter, a
+# digit from 4 to 7, or Space, and it never goes on Tab or BTab. So "C-1"
+# and "C-Tab" are errors that name no key. While you type a name, a find, or
+# a tag's value, press the leader twice to type its own character.
 leader = "C-w"
