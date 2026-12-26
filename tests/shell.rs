@@ -1728,11 +1728,13 @@ fn relative_home() {
 }
 
 /// A system error's reason as the start-up alert gives it, without the
-/// number that `io::Error` puts after it.
+/// number that `io::Error` puts after it and without the period Windows
+/// ends its text with.
 fn reason(error: &std::io::Error) -> String {
 	let code = format!(" (os error {})", error.raw_os_error().unwrap());
 	let text = error.to_string();
-	text.strip_suffix(&code).unwrap().into()
+	let text = text.strip_suffix(&code).unwrap();
+	text.strip_suffix('.').unwrap_or(text).into()
 }
 
 // File modes are Unix's, and root reads past them, so this needs Unix and a

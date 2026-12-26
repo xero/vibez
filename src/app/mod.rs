@@ -298,19 +298,25 @@ fn worded(error: &anyhow::Error) -> String {
 	}
 }
 
-// A folder's error as the start-up alert shows it. The reason loses the
-// ` (os error N)` that `io::Error` ends it with, whatever the number, and
-// `home` at the front of the folder's path shows as `~`. A home folder that
-// is not absolute counts as none, as it does at the load.
+// The system's reason without the ` (os error N)` that `io::Error` ends it
+// with, whatever the number, and without the period Windows ends its own
+// text with. A text with no such number stays as it is.
+fn reason(why: &str) -> &str {
+	let code = |n: &str| n.strip_suffix(')')?.parse::<i32>().ok();
+	match why.rsplit_once(" (os error ") {
+		Some((why, n)) if code(n).is_some() => why.strip_suffix('.').unwrap_or(why),
+		_ => why,
+	}
+}
+
+// A folder's error as the start-up alert shows it: the short reason, and
+// then the folder with `home` at the front of its path shown as `~`. A home
+// folder that is not absolute counts as none, as it does at the load.
 fn short(error: &anyhow::Error, home: Option<&Path>) -> String {
 	let Some(Fault { name, why, .. }) = error.downcast_ref() else {
 		return worded(error);
 	};
-	let code = |n: &str| n.strip_suffix(')')?.parse::<i32>().ok();
-	let why: &str = match why.rsplit_once(" (os error ") {
-		Some((why, n)) if code(n).is_some() => why,
-		_ => why,
-	};
+	let why = reason(why);
 	let home = home.filter(|home| home.is_absolute());
 	match home.and_then(|home| Path::new(name).strip_prefix(home).ok()) {
 		// Joining an empty rest would leave a separator at the end.
@@ -1123,5 +1129,18 @@ impl App {
 			}
 			Action::Alert(text) => self.alert(&text, now),
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	// Windows ends its reason with a period and Unix doesn't. Both texts are
+	// here so each runs on every system.
+	#[test]
+	fn reason() {
+		let short = super::reason("Access is denied. (os error 5)");
+		assert_eq!(short, "Access is denied");
+		let short = super::reason("Permission denied (os error 13)");
+		assert_eq!(short, "Permission denied");
 	}
 }
