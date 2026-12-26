@@ -601,6 +601,20 @@ fn decode(path: &Path) -> Result<Decoder<BufReader<File>>, String> {
 	Decoder::try_from(file).map_err(|e| format!("{e}: {name}"))
 }
 
+/// How many sample events a wake at `now` owes when one was due at `due`,
+/// and when the next is due. A late wake owes one for each deadline it
+/// passed, and each takes its own frame's time from the tap. A wake over
+/// `TICK` late owes one, and the deadline starts again from the clock. A
+/// machine that slept would send thousands at once without that limit.
+fn catch_up(due: Instant, now: Instant) -> (u32, Instant) {
+	let late = now.saturating_duration_since(due);
+	if late > TICK {
+		return (1, now + FRAME);
+	}
+	let owed = (late.as_nanos() / FRAME.as_nanos()) as u32 + 1;
+	(owed, due + FRAME * owed)
+}
+
 struct Audio<F> {
 	/// A new one plays each start of a track and each seek. The audio
 	/// crate's seek, and its append after a stop, wait for the thread that
@@ -671,7 +685,8 @@ impl<F: Fn(Event)> Audio<F> {
 		let mut tick: Option<Instant> = None;
 		// When the next sample event is due. It has its own deadline, because
 		// `tick` counts a stall in steps of `TICK`. It runs on from the last
-		// one and not from the clock, so a late wake doesn't slow the rate.
+		// one and not from the clock, and a late wake sends every event it
+		// missed, up to the limit in `catch_up`, so the rate holds.
 		let mut frame: Option<Instant> = None;
 		loop {
 			self.gate();
@@ -685,8 +700,11 @@ impl<F: Fn(Event)> Audio<F> {
 							tick = (self.state == State::Playing).then(|| Instant::now() + TICK);
 						}
 						if let Some(due) = frame.filter(|due| *due <= now) {
-							self.frame(now);
-							frame = self.pace(frame, (due + FRAME).max(now), now);
+							let (owed, next) = catch_up(due, now);
+							for _ in 0..owed {
+								self.frame(now);
+							}
+							frame = self.pace(frame, next, now);
 						}
 						continue;
 					}
@@ -1138,5 +1156,22 @@ impl<F: Fn(Event)> Audio<F> {
 			Ok(()) => self.emit(Event::Position(self.base)),
 			Err(e) => self.emit(Event::Error(e)),
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn catch_up() {
+		let due = Instant::now();
+		// Two and a half frames late, the deadlines at `due`, one frame on,
+		// and two frames on have passed.
+		let late = due + FRAME * 5 / 2;
+		assert_eq!(super::catch_up(due, late), (3, due + FRAME * 3));
+		// Ten seconds is past the limit.
+		let slept = due + Duration::from_secs(10);
+		assert_eq!(super::catch_up(due, slept), (1, slept + FRAME));
 	}
 }
