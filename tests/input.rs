@@ -529,24 +529,27 @@ fn paste_ctrl() {
 	// letter with ctrl held. A Windows CI machine sent a pasted `a`, ETX,
 	// `b` and a pasted `a`, ETB, `b` as these keys, with `c` and `w`.
 	let ctrl = |c, kind| key(ch(c), KeyModifiers::CONTROL, kind);
+	// The keys of a paste, a millisecond apart.
+	fn sent<const N: usize>(keys: [KeyEvent; N]) -> [Line; N] {
+		let mut at = 0;
+		keys.map(|key| {
+			at += 1;
+			line(at, key)
+		})
+	}
 	let burst = |c| {
-		let keys = [
+		sent([
 			down(ch('a')),
 			up(ch('a')),
 			ctrl(c, Press),
 			ctrl(c, Release),
 			down(ch('b')),
 			up(ch('b')),
-		];
-		let mut at = 0;
-		keys.map(|key| {
-			at += 1;
-			line(at, key)
-		})
+		])
 	};
-	// Inside an open group the press is text that adds nothing, since an
-	// input drops a control character from a paste. So the paste stays
-	// whole, and the releases follow it.
+	// The press is text that adds nothing, since an input drops a control
+	// character from a paste. So the paste stays whole, and the releases
+	// follow it.
 	for c in ['c', 'w'] {
 		let (steps, _) = play(burst(c), Some(WAIT));
 		let paste = [
@@ -558,9 +561,54 @@ fn paste_ctrl() {
 		same(&steps, [&paste]);
 	}
 
-	// A lone one opens no group, so it is still its key, and no read waits.
+	// One that leads a paste opens the group, as a pasted ETX and `abc`
+	// does.
+	let lead = |c| {
+		sent([
+			ctrl(c, Press),
+			ctrl(c, Release),
+			down(ch('a')),
+			up(ch('a')),
+			down(ch('b')),
+			up(ch('b')),
+			down(ch('c')),
+			up(ch('c')),
+		])
+	};
+	// One that follows a single text press counts as the group's second, as
+	// a pasted `a` and ETX does. So that group is a paste too, of the `a`
+	// alone.
+	let trail = |c| sent([down(ch('a')), up(ch('a')), ctrl(c, Press), ctrl(c, Release)]);
+	for c in ['c', 'w'] {
+		let (steps, _) = play(lead(c), Some(WAIT));
+		let paste = [
+			Event::Paste("abc".into()),
+			Event::Key(ctrl(c, Release)),
+			Event::Key(up(ch('a'))),
+			Event::Key(up(ch('b'))),
+			Event::Key(up(ch('c'))),
+		];
+		same(&steps, [&paste]);
+		let (steps, _) = play(trail(c), Some(WAIT));
+		let paste = [
+			Event::Paste("a".into()),
+			Event::Key(up(ch('a'))),
+			Event::Key(ctrl(c, Release)),
+		];
+		same(&steps, [&paste]);
+	}
+
+	// A lone one is a group of one, so it is still its key, with the release
+	// it caught. Like a lone text key, it waits out the wait first.
 	let lone = || [line(0, ctrl('c', Press)), line(3, ctrl('c', Release))];
 	let (steps, asked) = play(lone(), Some(WAIT));
+	same(
+		&steps,
+		[&[Event::Key(ctrl('c', Press)), Event::Key(ctrl('c', Release))]],
+	);
+	assert_eq!(asked, [None, Some(WAIT), Some(WAIT)]);
+	// With the wait off it opens no group, and no read waits.
+	let (steps, asked) = play(lone(), None);
 	same(
 		&steps,
 		[
@@ -569,14 +617,6 @@ fn paste_ctrl() {
 		],
 	);
 	assert_eq!(asked, [None, None]);
-	// One that follows a single text press is short of a paste, so the
-	// group goes on as its keys.
-	let short = [line(0, down(ch('a'))), line(1, ctrl('c', Press))];
-	let (steps, _) = play(short, Some(WAIT));
-	same(
-		&steps,
-		[&[Event::Key(down(ch('a'))), Event::Key(ctrl('c', Press))]],
-	);
 
 	// What the loop makes of each. The leader and `n`, twice, reach the
 	// playlist browser, where `n` opens a name.
@@ -594,20 +634,27 @@ fn paste_ctrl() {
 		app
 	};
 	for c in ['c', 'w'] {
-		let mut app = named();
-		for event in play(burst(c), Some(WAIT)).0.into_iter().flatten() {
-			app.update(event, now);
+		let pastes = [
+			(play(burst(c), Some(WAIT)).0, "name: abn▏"),
+			(play(lead(c), Some(WAIT)).0, "name: abcn▏"),
+			(play(trail(c), Some(WAIT)).0, "name: an▏"),
+		];
+		for (steps, name) in pastes {
+			let mut app = named();
+			for event in steps.into_iter().flatten() {
+				app.update(event, now);
+			}
+			// The paste quit nothing and started no leader, so this `n` is
+			// typed after it.
+			app.update(Event::Key(down(ch('n'))), now);
+			assert!(!app.quit(), "{c} {name}");
+			let mut term = Terminal::new(TestBackend::new(31, 9)).unwrap();
+			term.draw(|frame| shell::draw(&mut app.shell, &app.shared, &app.settings, frame, now))
+				.unwrap();
+			let buf = term.backend().buffer();
+			let header: String = (0..31).map(|x| buf[(x, 1)].symbol()).collect();
+			assert!(header.contains(name), "{c}: {header}");
 		}
-		// The paste quit nothing and started no leader, so this `n` is
-		// typed after it.
-		app.update(Event::Key(down(ch('n'))), now);
-		assert!(!app.quit(), "{c}");
-		let mut term = Terminal::new(TestBackend::new(31, 9)).unwrap();
-		term.draw(|frame| shell::draw(&mut app.shell, &app.shared, &app.settings, frame, now))
-			.unwrap();
-		let buf = term.backend().buffer();
-		let header: String = (0..31).map(|x| buf[(x, 1)].symbol()).collect();
-		assert!(header.contains("name: abn▏"), "{c}: {header}");
 	}
 	// The lone ctrl+`c` still quits.
 	let mut app = named();

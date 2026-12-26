@@ -383,11 +383,12 @@ pub fn input(events: Sender<Event>) {
 /// and never a key. A smaller group goes on as its keys, as read, so a lone
 /// text key waits out the wait first.
 ///
-/// A press of a character with ctrl alone is text inside an open group, and
-/// it adds nothing to the group's text. Windows' console turns a pasted
-/// control character into that key, and an input drops a control character
-/// from a paste. So a pasted ETX or ETB quits nothing and starts no leader.
-/// Such a press opens no group, so a ctrl key struck alone never waits.
+/// A press of a character with ctrl alone is a text press too, and it adds
+/// nothing to the group's text. Windows' console turns a pasted control
+/// character into that key, and an input drops a control character from a
+/// paste. So an ETX or an ETB in a paste quits nothing and starts no leader,
+/// wherever it comes in the paste. A ctrl key struck alone is a group of one,
+/// so `ctrl-c` and a ctrl leader wait out the wait as a lone text key does.
 ///
 /// Any other key press closes the group and goes on after it. A resize goes
 /// on after the group too, and doesn't close it. A release never opens a
@@ -396,13 +397,12 @@ pub fn input(events: Sender<Event>) {
 /// merge on a release.
 ///
 /// The rule has three limits. A paste of one text press is still a key, so a
-/// `q` or a line break pasted alone acts as that key. So does a control
-/// character that is pasted alone, that leads a paste, or that follows one
-/// text press with none after it. Two text keys struck within the wait of
-/// each other read as a paste, which does nothing with no input open, and a
-/// ctrl+Enter or a ctrl+alt chord on a character is a text key there. A ctrl
-/// key on a character, struck inside such a paste, does nothing either. A
-/// pasted emoji is lost, because crossterm 0.29.0 makes no event for one.
+/// `q`, a line break, or a control character pasted alone acts as that key.
+/// Two text keys struck within the wait of each other read as a paste, which
+/// does nothing with no input open. A ctrl+Enter, a ctrl+alt chord on a
+/// character, and a ctrl key on a character are text keys there, so a ctrl
+/// key struck within the wait of another text key does nothing. A pasted
+/// emoji is lost, because crossterm 0.29.0 makes no event for one.
 ///
 /// A test calls this, because `input` reads the real terminal.
 pub fn step(
@@ -416,7 +416,8 @@ pub fn step(
 		match read(wait.filter(|_| open)) {
 			Ok(Some(Input::Key(key))) => {
 				let ch = wait.and_then(|_| typed(&key));
-				if ch.is_some() || open && (key.kind == KeyEventKind::Release || control(&key)) {
+				let press = ch.is_some() || wait.is_some() && control(&key);
+				if press || open && key.kind == KeyEventKind::Release {
 					text.extend(ch);
 					keys.push(key);
 					continue;
@@ -438,7 +439,10 @@ pub fn step(
 		}
 		break;
 	}
-	let paste = text.chars().count() >= PASTE_KEYS;
+	// A control character counts and adds no text, so the presses are
+	// counted and not the text.
+	let presses = keys.iter().filter(|key| key.kind == KeyEventKind::Press);
+	let paste = presses.count() >= PASTE_KEYS;
 	let keys = keys
 		.into_iter()
 		.filter(|key| !paste || key.kind == KeyEventKind::Release);
