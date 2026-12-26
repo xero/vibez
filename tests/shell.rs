@@ -6997,3 +6997,24 @@ fn leader_altgr() {
 	ui.press(Char('@'), ctrl | alt);
 	assert_eq!(ui.rows()[1], format!("│{:29}│", "name: @▏"));
 }
+
+#[test]
+fn caps_ctrl() {
+	use KeyCode::Char;
+	let (ctrl, shift) = (KeyModifiers::CONTROL, KeyModifiers::SHIFT);
+
+	// Under caps lock, Windows reports ctrl with a letter as the capital
+	// with ctrl held and no Shift. A Windows CI machine sent ctrl+`c` as `C`
+	// and ctrl+`w` as `W` that way. Each is still its key.
+	let mut ui = Ui::new(31, 7, quiet());
+	ui.press(Char('C'), ctrl);
+	assert!(ui.app.quit());
+	assert!(leads("C-w", Char('W'), ctrl));
+	assert!(leads("C-q", Char('Q'), ctrl));
+
+	// A capital with ctrl and Shift is another key, and it quits nothing.
+	let mut ui = Ui::new(31, 7, quiet());
+	ui.press(Char('C'), ctrl | shift);
+	assert!(!ui.app.quit());
+	assert!(!leads("C-w", Char('W'), ctrl | shift));
+}

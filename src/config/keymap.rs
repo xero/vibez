@@ -290,8 +290,21 @@ impl Keymap {
 		Self(map)
 	}
 
+	/// The action of `key` in `table`. Under caps lock, Windows reports ctrl
+	/// with a letter as the capital with ctrl held and no shift, because
+	/// `get_char_for_key` in crossterm 0.29's src/event/sys/windows/parse.rs
+	/// sets the case from shift and caps lock together. No row holds that
+	/// pair, since `sent` refuses a ctrl leader that is a capital, so it is
+	/// looked up as its small letter. With alt held too the capital is one
+	/// typed with AltGr, and it stays as it is.
 	pub fn get(&self, table: Lookup, key: KeyEvent) -> Option<Action> {
-		self.0.get(&(table, key.code, key.modifiers)).cloned()
+		let code = match key.code {
+			KeyCode::Char(c) if key.modifiers == KeyModifiers::CONTROL => {
+				KeyCode::Char(c.to_ascii_lowercase())
+			}
+			code => code,
+		};
+		self.0.get(&(table, code, key.modifiers)).cloned()
 	}
 
 	// Every row but the leader's.
