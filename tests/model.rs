@@ -609,6 +609,36 @@ fn default_unreadable() {
 	assert_eq!(error, format!("{}: {denied}", music.display()));
 }
 
+#[test]
+fn library_file() {
+	let dir = tmp("library_file");
+	let (lists, fixture) = (dir.join("lists"), PathBuf::from(common::FIXTURE));
+	let line = format!("{}\n", fixture.display());
+	fs::create_dir_all(&lists).unwrap();
+	fs::write(lists.join("mix.m3u8"), &line).unwrap();
+	// A track and a playlist file, each written as `[library] path`. A
+	// library is a folder, so neither one is queued as a PATH would be.
+	let (track, list) = (dir.join("one.mp3"), dir.join("list.m3u8"));
+	fs::copy(&fixture, &track).unwrap();
+	fs::write(&list, &line).unwrap();
+
+	for file in [&track, &list] {
+		// With no PATH and no playlist the queue would come from the
+		// library, so vibez doesn't start.
+		let error = model::pick(&[], None, Some(file), false).unwrap_err();
+		let text = format!("{}: not a folder", file.display());
+		assert_eq!(format!("{error:#}"), text);
+
+		// With either one vibez starts, and it has no library.
+		let paths = std::slice::from_ref(&fixture);
+		for (paths, playlist) in [(paths, None), (&[][..], Some((&*lists, "mix")))] {
+			let (queue, library, fault) = model::pick(paths, playlist, Some(file), false).unwrap();
+			assert_eq!((queue, library), (vec![fixture.clone()], None));
+			assert!(fault.is_none());
+		}
+	}
+}
+
 // A named pipe. The system's `mkfifo` makes it, because Rust's standard
 // library makes none.
 #[cfg(unix)]

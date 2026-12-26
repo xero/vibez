@@ -604,6 +604,66 @@ fn home_paths() {
 }
 
 #[test]
+fn written_library() {
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("written_library");
+	let _ = fs::remove_dir_all(&dir);
+	let home = dir.join("home");
+	let music = home.join("Music");
+	fs::create_dir_all(&music).unwrap();
+	// A run with no PATH and no playlist, under a settings file that writes
+	// `path`, so the queue would come from that path. It gives the exit
+	// status and both outputs.
+	let run = |path: &Path| {
+		let text = format!("[library]\npath = '{}'\n", path.display());
+		let out = vibez()
+			.env("HOME", &home)
+			.env("USERPROFILE", &home)
+			.arg("--config")
+			.arg(write(dir.join("settings.toml"), &text))
+			.output()
+			.unwrap();
+		let err = String::from_utf8(out.stderr).unwrap();
+		(out.status.code(), err, out.stdout)
+	};
+	// The run exits 1 with one line on standard error and nothing on
+	// standard output, so the terminal was never touched.
+	let refused = |path: &Path, why: &str| {
+		let line = format!("vibez: {}: {why}\n", path.display());
+		(Some(1), line, vec![])
+	};
+
+	// A library is a folder, so a `path` that names a track or a playlist
+	// file is an error, and neither is queued as a PATH would be.
+	let track = write(dir.join("one.mp3"), "");
+	let list = write(dir.join("list.m3u8"), "one.mp3\n");
+	for file in [&track, &list] {
+		assert_eq!(run(file), refused(file, "not a folder"));
+	}
+
+	// The home folder's `Music` can't be read. Left unset it would be the
+	// default library, and vibez would start with nothing queued. Written, it
+	// is an error with the system's reason. File modes are Unix's, and root
+	// reads past them, so this part needs Unix and a user who isn't root.
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		let mode = |mode| fs::set_permissions(&music, fs::Permissions::from_mode(mode)).unwrap();
+		mode(0o000);
+		let ran = fs::read_dir(&music)
+			.err()
+			.map(|denied| (run(&music), denied));
+		// The mode goes back before anything can fail, so the next run can
+		// clear the folder.
+		mode(0o755);
+		if let Some((ran, denied)) = ran {
+			assert_eq!(ran, refused(&music, &denied.to_string()));
+		}
+	}
+}
+
+#[test]
 fn relative_playlist_error() {
 	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
 		.unwrap()

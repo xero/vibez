@@ -220,7 +220,8 @@ pub type Start = (Vec<PathBuf>, Option<Vec<PathBuf>>, Option<Fault>);
 /// one can't be read, vibez has no library, a queue that would come from it
 /// is empty, and the fault comes back for the alert. A written folder that
 /// can't be read has no files, and that is fatal only when the queue comes
-/// from it.
+/// from it. A written path that names something else, such as a file, is
+/// fatal then too, and is no library otherwise.
 pub fn pick(
 	paths: &[PathBuf],
 	playlist: Option<(&Path, &str)>,
@@ -244,6 +245,10 @@ pub fn pick(
 				None
 			}
 		},
+		Some(dir) if fs::metadata(dir).is_ok_and(|kind| !kind.is_dir()) => {
+			ensure!(given.is_some(), "{}: not a folder", dir.display());
+			None
+		}
 		Some(_) if given.is_none() => Some(queue(&[], library)?),
 		Some(dir) => Some(search(dir).unwrap_or_default()),
 	};
