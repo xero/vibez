@@ -64,6 +64,16 @@ impl Fault {
 		}
 	}
 
+	// A fault of the folder `dir`.
+	pub(super) fn folder(dir: &Path, why: impl fmt::Display) -> Self {
+		let dir = dir.display().to_string();
+		Self {
+			path: dir.clone(),
+			name: dir,
+			why: why.to_string(),
+		}
+	}
+
 	// A locked playlist is named the same in both places.
 	fn locked(name: &str) -> Self {
 		Self {

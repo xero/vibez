@@ -28,8 +28,9 @@ fn run() -> anyhow::Result<()> {
 	// A path or a playlist that can't be read exits here too.
 	let dir = args.playlist.is_some().then(dir).transpose()?;
 	let playlist = dir.as_deref().zip(args.playlist.as_deref());
-	let (queue, library) = model::pick(&args.paths, playlist, library)?;
-	app::run(settings, queue, library)
+	let defaulted = settings.library.defaulted;
+	let (queue, library, fault) = model::pick(&args.paths, playlist, library, defaulted)?;
+	app::run(settings, queue, library, fault)
 }
 
 fn main() -> ExitCode {

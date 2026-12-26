@@ -353,7 +353,7 @@ fn playlist_flags() {
 	// The queue for `--playlist NAME` is the playlist's entries, in the
 	// file's order. With no playlist the paths and the library folder pick
 	// it, as before.
-	let pick = vibez::model::pick;
+	let pick = |paths, playlist, library| vibez::model::pick(paths, playlist, library, false);
 	assert_eq!(
 		pick(&[], Some((&lists, "mix")), Some(&music)).unwrap().0,
 		[&*z, &*a, &*b, &*a]

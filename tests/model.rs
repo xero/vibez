@@ -189,7 +189,8 @@ fn relative_folder() {
 	// folder's search when the queue comes from somewhere else.
 	let (rel, fixture) = (Path::new("tests/fixtures"), PathBuf::from(common::FIXTURE));
 	assert_eq!(model::search(rel).unwrap(), [&*fixture]);
-	let (queue, library) = model::pick(std::slice::from_ref(&fixture), None, Some(rel)).unwrap();
+	let (queue, library, _) =
+		model::pick(std::slice::from_ref(&fixture), None, Some(rel), false).unwrap();
 	assert_eq!(queue, [&*fixture]);
 	assert_eq!(library, Some(vec![fixture]));
 }
@@ -540,9 +541,72 @@ fn bad_paths_model() {
 	// The playlist `--playlist` names is read with the library folder too, so
 	// a relative entry with no file beside the playlist is found under it.
 	// With no library folder the entry keeps its path beside the playlist.
-	let pick = |library| model::pick(&[], Some((&lists, "mix")), library).unwrap();
+	let pick = |library| {
+		let (queue, library, _) = model::pick(&[], Some((&lists, "mix")), library, false).unwrap();
+		(queue, library)
+	};
 	assert_eq!(pick(Some(&*library)), (vec![far.clone()], Some(vec![far])));
 	assert_eq!(pick(None), (vec![lists.join("far.mp3")], None));
+}
+
+// File modes are Unix's, and root reads past them, so this needs Unix and a
+// user who isn't root.
+#[cfg(unix)]
+#[test]
+fn default_unreadable() {
+	use std::os::unix::fs::PermissionsExt;
+	use vibez::config::{self, Settings};
+	let dir = tmp("default_unreadable");
+	let (music, lists) = (dir.join("home/Music"), dir.join("lists"));
+	let fixture = PathBuf::from(common::FIXTURE);
+	for dir in [&music, &lists] {
+		fs::create_dir_all(dir).unwrap();
+	}
+	fs::write(lists.join("mix.m3u8"), format!("{}\n", fixture.display())).unwrap();
+	let mode = |mode| fs::set_permissions(&music, fs::Permissions::from_mode(mode)).unwrap();
+	mode(0o000);
+	let Err(denied) = fs::read_dir(&music) else {
+		mode(0o755);
+		return;
+	};
+
+	// No settings file names a library here, so the settling step takes the
+	// home folder's `Music` and marks it as the default. It never reads the
+	// folder.
+	let library = config::settle(Settings::default(), Some(&dir.join("home"))).library;
+	let start = |paths: &[PathBuf], playlist, defaulted| {
+		model::pick(paths, playlist, library.path.as_deref(), defaulted)
+	};
+	let paths = std::slice::from_ref(&fixture);
+	let starts = [
+		start(&[], None, library.defaulted),
+		start(paths, None, library.defaulted),
+		start(&[], Some((&lists, "mix")), library.defaulted),
+	];
+	// The same folder as a path the settings file wrote.
+	let written = start(&[], None, false);
+	// The mode goes back before anything can fail, so the next run can
+	// clear the folder.
+	mode(0o755);
+	assert_eq!(library.path.as_deref(), Some(&*music));
+	assert!(library.defaulted);
+
+	// vibez starts all three ways: with nothing, with a PATH, and with
+	// `--playlist`. The first has an empty queue. None has a library, and
+	// each hands back the system's reason and the folder for the alert.
+	let queues = [vec![], vec![fixture.clone()], vec![fixture.clone()]];
+	for (start, queue) in starts.into_iter().zip(queues) {
+		let (queued, files, fault) = start.unwrap();
+		assert_eq!((queued, files), (queue, None));
+		let fault = fault.expect("no fault for the alert");
+		assert_eq!(fault.why, denied.to_string());
+		assert_eq!(fault.name, music.display().to_string());
+	}
+
+	// A written path that can't be read is still an error that names it,
+	// when the queue comes from it.
+	let error = format!("{:#}", written.unwrap_err());
+	assert_eq!(error, format!("{}: {denied}", music.display()));
 }
 
 // A named pipe. The system's `mkfifo` makes it, because Rust's standard

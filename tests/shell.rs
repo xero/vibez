@@ -1107,6 +1107,7 @@ fn config() {
 		library: config::Library {
 			path: None,
 			playlists: None,
+			defaulted: false,
 		},
 		list: config::List { scrolloff: 3 },
 		symbols: config::Symbols {
@@ -1213,6 +1214,7 @@ interval_ms = 40
 			library: config::Library {
 				path: None,
 				playlists: None,
+				defaulted: false,
 			},
 			list: config::List { scrolloff: 3 },
 			symbols: config::Symbols {
@@ -1632,6 +1634,7 @@ fn library_home() {
 		let library = config::Library {
 			path: path.map(PathBuf::from),
 			playlists: playlists.map(PathBuf::from),
+			defaulted: false,
 		};
 		let settings = Settings {
 			library,
@@ -1685,6 +1688,66 @@ fn library_home() {
 	both(r"~\x", Some(&bare), &want);
 }
 
+// File modes are Unix's, and root reads past them, so this needs Unix and a
+// user who isn't root.
+#[cfg(unix)]
+#[test]
+fn default_alert() {
+	use std::os::unix::fs::PermissionsExt;
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("default_alert");
+	let _ = fs::remove_dir_all(&dir);
+	let music = dir.join("home/Music");
+	fs::create_dir_all(&music).unwrap();
+	let mode = |mode| fs::set_permissions(&music, fs::Permissions::from_mode(mode)).unwrap();
+	mode(0o000);
+	let Err(denied) = fs::read_dir(&music) else {
+		mode(0o755);
+		return;
+	};
+
+	// The settings name no library, so the settling step takes the home
+	// folder's `Music`, which can't be read.
+	let settings = Settings {
+		alert: Alert {
+			duration_ms: 0,
+			..Alert::default()
+		},
+		library: config::Library {
+			playlists: Some(dir.join("lists")),
+			..config::Library::default()
+		},
+		..quiet()
+	};
+	let settings = config::settle(settings, Some(&dir.join("home")));
+	// The alert gives the system's reason and then the folder's whole path.
+	// The frame is wide enough to hold it all.
+	let text = format!("{denied}: {}", music.display());
+	let mut ui = Ui::new(text.chars().count() as u16 + 8, 9, settings);
+	// `main` hands `pick` the library folder and whether it is the default,
+	// and hands what comes back to `app::run`, which makes this call to
+	// `scan` before it starts the player.
+	let library = &ui.app.settings.library;
+	let picked = vibez::model::pick(&[], None, library.path.as_deref(), library.defaulted);
+	// The mode goes back before anything can fail, so the next run can
+	// clear the folder.
+	mode(0o755);
+	let (queue, library, fault) = picked.unwrap();
+	let listed = ui.app.scan(library, fault, ui.now);
+	ui.draw();
+
+	// vibez starts with nothing queued and no library, and says why once.
+	assert_eq!(
+		(queue, listed, &ui.app.shared.library),
+		(vec![], vec![], &None)
+	);
+	assert_eq!(alerted(&ui), text);
+	assert!(!alerted(&ui).starts_with(&music.display().to_string()));
+	ui.wait(3000);
+	assert_eq!(alerted(&ui), "");
+}
+
 /// A fresh folder of one test's own, as its music folder and its playlist
 /// folder. Each playlist is written with the paths of its tracks in the
 /// music folder. The playlist folder exists only once a playlist does.
@@ -1713,8 +1776,8 @@ fn browsing(width: u16, height: u16, settings: Settings) -> (Ui, Vec<PathBuf>) {
 	let mut ui = Ui::new(width, height, settings);
 	// `main` gets the library's files from `pick` and hands them on.
 	let library = ui.app.settings.library.path.as_deref();
-	let (_, library) = vibez::model::pick(&[], None, library).unwrap();
-	let listed = ui.app.scan(library, ui.now);
+	let (_, library, _) = vibez::model::pick(&[], None, library, false).unwrap();
+	let listed = ui.app.scan(library, None, ui.now);
 	ui.leader('n');
 	ui.leader('n');
 	(ui, listed)
@@ -1758,6 +1821,7 @@ fn browser() {
 			library: config::Library {
 				path: Some(music.clone()),
 				playlists: Some(lists),
+				defaulted: false,
 			},
 			..quiet()
 		},
@@ -1899,6 +1963,7 @@ fn browser_scroll() {
 			library: config::Library {
 				path: None,
 				playlists: Some(lists),
+				defaulted: false,
 			},
 			list: config::List { scrolloff: 1 },
 			..quiet()
@@ -1984,6 +2049,7 @@ fn browser_find() {
 			library: config::Library {
 				path: None,
 				playlists: Some(lists),
+				defaulted: false,
 			},
 			..quiet()
 		},
@@ -2101,6 +2167,7 @@ fn browser_edit() {
 			library: config::Library {
 				path: Some(music.clone()),
 				playlists: Some(lists.clone()),
+				defaulted: false,
 			},
 			..quiet()
 		},
@@ -2328,6 +2395,7 @@ fn browser_faults() {
 			library: config::Library {
 				path: None,
 				playlists: Some(lists),
+				defaulted: false,
 			},
 			..quiet()
 		},
@@ -2415,11 +2483,12 @@ fn tag_refresh() {
 			library: config::Library {
 				path: None,
 				playlists: Some(lists),
+				defaulted: false,
 			},
 			..quiet()
 		},
 	);
-	assert_eq!(ui.app.scan(None, ui.now), [&*a]);
+	assert_eq!(ui.app.scan(None, None, ui.now), [&*a]);
 	// The test holds the far end of the tag worker's channel, and reads the
 	// paths `app` sent it.
 	let (worker, asked) = mpsc::channel();
@@ -2492,6 +2561,7 @@ fn browser_missing() {
 			library: config::Library {
 				path: Some(music.clone()),
 				playlists: Some(lists.clone()),
+				defaulted: false,
 			},
 			..quiet()
 		},
@@ -2677,6 +2747,7 @@ fn browser_refresh() {
 			library: config::Library {
 				path: Some(music.clone()),
 				playlists: Some(lists.clone()),
+				defaulted: false,
 			},
 			..quiet()
 		},
@@ -2871,6 +2942,7 @@ fn pick_lost_source() {
 			library: config::Library {
 				path: Some(music.clone()),
 				playlists: Some(lists.clone()),
+				defaulted: false,
 			},
 			..quiet()
 		},
@@ -2962,6 +3034,7 @@ fn playlist_reason_first() {
 			library: config::Library {
 				path: Some(music),
 				playlists: Some(lists.clone()),
+				defaulted: false,
 			},
 			..quiet()
 		},
@@ -3022,6 +3095,7 @@ fn gone_reason_first() {
 			library: config::Library {
 				path: Some(music.clone()),
 				playlists: Some(lists.clone()),
+				defaulted: false,
 			},
 			..quiet()
 		},
@@ -3059,6 +3133,7 @@ fn no_duplicate_row() {
 			library: config::Library {
 				path: None,
 				playlists: Some(lists.clone()),
+				defaulted: false,
 			},
 			..quiet()
 		},
@@ -3114,6 +3189,7 @@ fn bad_paths_shell() {
 			library: config::Library {
 				path: Some(music.clone()),
 				playlists: Some(lists.clone()),
+				defaulted: false,
 			},
 			..quiet()
 		},
@@ -3159,11 +3235,12 @@ fn tag_screen() {
 			library: config::Library {
 				path: None,
 				playlists: Some(lists),
+				defaulted: false,
 			},
 			..quiet()
 		},
 	);
-	ui.app.scan(None, ui.now);
+	ui.app.scan(None, None, ui.now);
 	ui.leader('n');
 	let row = |text: &str| format!("│{text:59}│");
 	// With no track the pane holds the screen's name.
@@ -3446,6 +3523,7 @@ fn tag_edit() {
 			library: config::Library {
 				path: None,
 				playlists: Some(lists),
+				defaulted: false,
 			},
 			symbols: config::Symbols {
 				unsaved: "+".into(),
@@ -3454,7 +3532,7 @@ fn tag_edit() {
 			..quiet()
 		},
 	);
-	ui.app.scan(None, ui.now);
+	ui.app.scan(None, None, ui.now);
 	ui.leader('n');
 	let row = |text: &str| format!("│{text:59}│");
 	let (player, _sent) = mpsc::channel();
@@ -3635,11 +3713,12 @@ fn v1_only() {
 			library: config::Library {
 				path: None,
 				playlists: Some(lists),
+				defaulted: false,
 			},
 			..quiet()
 		},
 	);
-	ui.app.scan(None, ui.now);
+	ui.app.scan(None, None, ui.now);
 	ui.leader('n');
 	let row = |text: &str| format!("│{text:59}│");
 	let (player, _sent) = mpsc::channel();
@@ -3735,11 +3814,12 @@ fn paste() {
 			library: config::Library {
 				path: None,
 				playlists: Some(lists.clone()),
+				defaulted: false,
 			},
 			..quiet()
 		},
 	);
-	ui.app.scan(None, ui.now);
+	ui.app.scan(None, None, ui.now);
 	ui.leader('n');
 	let (player, _sent) = mpsc::channel();
 	ui.app.load(player, vec![a.clone()]);
@@ -3836,6 +3916,7 @@ fn list_wrap() {
 			library: config::Library {
 				path: None,
 				playlists: Some(lists.clone()),
+				defaulted: false,
 			},
 			..quiet()
 		},
@@ -4226,6 +4307,7 @@ fn paste_separators() {
 			library: config::Library {
 				path: None,
 				playlists: Some(lists.clone()),
+				defaulted: false,
 			},
 			..quiet()
 		},
@@ -4255,6 +4337,7 @@ fn typed_control() {
 			library: config::Library {
 				path: None,
 				playlists: Some(lists.clone()),
+				defaulted: false,
 			},
 			..quiet()
 		},
@@ -6149,6 +6232,7 @@ fn long_list(test: &str) -> Ui {
 			library: config::Library {
 				path: None,
 				playlists: Some(lists),
+				defaulted: false,
 			},
 			list: config::List { scrolloff: 1 },
 			..quiet()
@@ -6637,6 +6721,7 @@ fn leader_key_twice() {
 		library: config::Library {
 			path: None,
 			playlists: Some(lists.clone()),
+			defaulted: false,
 		},
 		keys: config::Keys {
 			leader: spelling.parse().unwrap(),
@@ -6651,7 +6736,7 @@ fn leader_key_twice() {
 
 	// `~` is the leader, and two steps of the screen reach the browser.
 	let mut ui = Ui::new(31, 9, settings("~"));
-	ui.app.scan(None, ui.now);
+	ui.app.scan(None, None, ui.now);
 	for _ in 0..2 {
 		ui.key('~');
 		ui.key('n');
@@ -6716,7 +6801,7 @@ fn leader_key_twice() {
 	// ctrl-w types no character, so the default leader twice types nothing
 	// into a find. The pair ends the leader, so the `n` after it is text.
 	let mut ui = Ui::new(31, 9, settings("C-w"));
-	ui.app.scan(None, ui.now);
+	ui.app.scan(None, None, ui.now);
 	ui.leader('n');
 	ui.leader('n');
 	ui.key('/');

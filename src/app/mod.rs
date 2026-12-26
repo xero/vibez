@@ -357,14 +357,20 @@ impl Read {
 
 /// Starts the player with `queue`, stopped on its first track, and runs the
 /// TUI until the user quits. `library` is the files under the `[library]`
-/// folder, which `model::pick` found. Nothing here needs the main thread.
-pub fn run(settings: Settings, queue: Vec<PathBuf>, library: Option<Vec<PathBuf>>) -> Result<()> {
+/// folder, which `model::pick` found, and `fault` is why the default one
+/// can't be read, which `pick` gave too. Nothing here needs the main thread.
+pub fn run(
+	settings: Settings,
+	queue: Vec<PathBuf>,
+	library: Option<Vec<PathBuf>>,
+	fault: Option<Fault>,
+) -> Result<()> {
 	// The panic hook goes in before any thread starts, so it covers the
 	// player's threads and the tag worker from their first line.
 	term::hook();
 	let (tx, rx) = mpsc::channel();
 	let mut app = App::new(settings);
-	let listed = app.scan(library, Instant::now());
+	let listed = app.scan(library, fault, Instant::now());
 	// The player comes first. Opening the sound device can print, and that
 	// has to land before the terminal is taken.
 	let events = tx.clone();
@@ -463,8 +469,20 @@ impl App {
 
 	/// Puts the library's files in the shared data, reads the playlist folder
 	/// into it, and returns every path in the two once, for the tag worker.
-	/// `run` calls this before the first frame. `new` reads no file.
-	pub fn scan(&mut self, library: Option<Vec<PathBuf>>, now: Instant) -> Vec<PathBuf> {
+	/// `run` calls this before the first frame. `new` reads no file. `fault`
+	/// is why the default library folder can't be read, and the alert shows
+	/// it. The alert holds one text, so when the playlist folder can't be
+	/// read either, that folder's fault takes its place.
+	pub fn scan(
+		&mut self,
+		library: Option<Vec<PathBuf>>,
+		fault: Option<Fault>,
+		now: Instant,
+	) -> Vec<PathBuf> {
+		let ms = self.settings.alert.error_ms;
+		if let Some(fault) = fault {
+			self.shell.flash(&worded(&fault.into()), ms, now);
+		}
 		let shared = &mut self.shared;
 		shared.library = library;
 		// Every read of a playlist goes through this store, so each one looks
@@ -478,10 +496,7 @@ impl App {
 					let read = |name| Playlist::read(store, name);
 					shared.playlists = names.into_iter().map(read).collect();
 				}
-				Err(e) => {
-					let ms = self.settings.alert.error_ms;
-					self.shell.flash(&worded(&e), ms, now);
-				}
+				Err(e) => self.shell.flash(&worded(&e), ms, now),
 			}
 		}
 		let lists = shared.playlists.iter().flat_map(|list| &list.tracks);

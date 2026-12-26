@@ -150,10 +150,11 @@ pub struct Alert {
 	pub duration_ms: u32,
 	/// Flash the alert on the way back to normal mode too.
 	pub show_normal: bool,
-	/// How long an error or a refusal shows: a player error, a playlist or
-	/// the playlist folder that can't be read, a playlist change or a tag
-	/// save that fails, a key the playlist browser or the tag screen refuses,
-	/// and a tag value its field can't hold. Zero shows none.
+	/// How long an error or a refusal shows: a player error, a playlist, the
+	/// playlist folder, or the default library folder that can't be read, a
+	/// playlist change or a tag save that fails, a key the playlist browser
+	/// or the tag screen refuses, and a tag value its field can't hold. Zero
+	/// shows none.
 	pub error_ms: u32,
 }
 
@@ -194,6 +195,11 @@ pub struct Library {
 	pub path: Option<PathBuf>,
 	/// The folder that holds the playlists, when it isn't the default one.
 	pub playlists: Option<PathBuf>,
+	/// `settle` filled `path` in, so the settings file never named it. A
+	/// default that can't be read starts vibez with no library, and a
+	/// written path that can't is an error. No key sets this.
+	#[serde(skip)]
+	pub defaulted: bool,
 }
 
 impl Library {
@@ -469,8 +475,10 @@ fn expand(path: &Path, home: Option<&Path>) -> PathBuf {
 /// Settles the two `[library]` paths against `home`, the home folder. A
 /// leading `~` in either one becomes `home`. An unset `path` becomes `Music`
 /// in `home` when that is a folder, and stays unset when it isn't, so a
-/// missing `Music` folder is no error. With no `home`, or one that is not an
-/// absolute path, a `~` stays as written and `path` gets no default.
+/// missing `Music` folder is no error. A `path` filled in here is marked as
+/// the default, and nothing here checks that the folder can be read. With no
+/// `home`, or one that is not an absolute path, a `~` stays as written and
+/// `path` gets no default.
 ///
 /// `load` passes the real home folder. A test passes one of its own, so it
 /// never reads the home folder of whoever runs it.
@@ -484,6 +492,7 @@ pub fn settle(mut settings: Settings, home: Option<&Path>) -> Settings {
 		let home = home.filter(|home| home.is_absolute());
 		let music = home.map(|home| home.join("Music"));
 		library.path = music.filter(|music| music.is_dir());
+		library.defaulted = library.path.is_some();
 	}
 	settings
 }

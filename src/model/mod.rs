@@ -24,7 +24,7 @@ use lofty::{
 	tag::{Accessor, Tag, TagType},
 };
 
-use playlist::Store;
+use playlist::{Fault, Store};
 
 /// The extensions a folder search takes, compared without case. They are
 /// the names the audio crate's default decoders give their formats, less
@@ -205,27 +205,48 @@ fn taken(paths: &[PathBuf], library: Option<&Path>, strict: bool) -> Result<Vec<
 	Ok(queue)
 }
 
-/// What vibez starts with: the queue, and the files under the library folder
-/// when vibez has one. `playlist` is the playlist folder and the name
+/// What `pick` gives: the queue, the files under the library folder when
+/// vibez has one, and the fault of a default library folder that can't be
+/// read.
+pub type Start = (Vec<PathBuf>, Option<Vec<PathBuf>>, Option<Fault>);
+
+/// What vibez starts with. `playlist` is the playlist folder and the name
 /// `--playlist` gave, and that playlist's entries are the queue, in the
 /// file's order. With no playlist, `queue` picks from the other two.
 ///
 /// The library folder is searched once. When the queue is that search, the
-/// library's files are a copy of it. A library folder that can't be read has
-/// no files, and that is fatal only when the queue comes from it.
+/// library's files are a copy of it. `defaulted` says `library` is the
+/// folder `config::settle` filled in, which the user never named. When that
+/// one can't be read, vibez has no library, a queue that would come from it
+/// is empty, and the fault comes back for the alert. A written folder that
+/// can't be read has no files, and that is fatal only when the queue comes
+/// from it.
 pub fn pick(
 	paths: &[PathBuf],
 	playlist: Option<(&Path, &str)>,
 	library: Option<&Path>,
-) -> Result<(Vec<PathBuf>, Option<Vec<PathBuf>>)> {
-	let queue = match playlist {
-		Some((dir, name)) => Store::new(dir).library(library).read(name)?,
-		None => queue(paths, library)?,
+	defaulted: bool,
+) -> Result<Start> {
+	// What a playlist or the paths queue. It is read first, so a fault there
+	// ends the start before the library is searched.
+	let given = match playlist {
+		Some((dir, name)) => Some(Store::new(dir).library(library).read(name)?),
+		None if paths.is_empty() => None,
+		None => Some(queue(paths, library)?),
 	};
-	let searched = playlist.is_none() && paths.is_empty();
-	let library = library.map(|dir| match searched && dir.is_dir() {
-		true => queue.clone(),
-		false => search(dir).unwrap_or_default(),
-	});
-	Ok((queue, library))
+	let mut fault = None;
+	let files = match library {
+		None => None,
+		Some(dir) if defaulted => match search(dir) {
+			Ok(files) => Some(files),
+			Err(e) => {
+				fault = Some(Fault::folder(dir, e.root_cause()));
+				None
+			}
+		},
+		Some(_) if given.is_none() => Some(queue(&[], library)?),
+		Some(dir) => Some(search(dir).unwrap_or_default()),
+	};
+	let queue = given.unwrap_or_else(|| files.clone().unwrap_or_default());
+	Ok((queue, files, fault))
 }
