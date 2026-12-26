@@ -678,9 +678,9 @@ impl App {
 	/// pane's screen. `merged` holds for every key that reads such a size.
 	/// A press it doesn't hold for acts at once, so Rewind, Forward, and a
 	/// character typed into an open input keep every press here too, and a
-	/// key that does nothing costs no frame. Until a press is kept, every
-	/// other event still acts in this turn, and a repeat that merges is
-	/// still dropped. So a key held in resize mode is one step to a frame,
+	/// key with no action costs no frame while no input is open. Until a
+	/// press is kept, every other event still acts in this turn, and a
+	/// repeat that merges is still dropped. So a key held in resize mode is one step to a frame,
 	/// and a window's drag is one frame, with a key held through it too
 	/// when that key keeps one meaning. `kept` hands the kept press to the
 	/// caller. Once an event quits vibez, the turn takes no more. A test
