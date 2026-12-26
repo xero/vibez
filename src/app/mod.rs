@@ -642,27 +642,32 @@ impl App {
 	/// held key sends a press for each repeat. So a key never waits behind a
 	/// frame for each of them, and none of them can pile up when a frame takes
 	/// longer than the time between two of them. A held key's waiting repeats
-	/// act once. A press of the key that was pressed last is dropped while
-	/// `merged` holds for it, whatever tags and sample events came between
-	/// the two. A release of that key ends the merge, so the press after it
-	/// acts, and the release counts with any modifiers and with its letter
-	/// in either case. Rewind, Forward, and a character typed into an open
-	/// input keep every press, and the keys that edit the input merge. Once
-	/// an event quits vibez, the turn takes no more. A test calls this,
-	/// because `run` takes the real terminal.
+	/// act once. A press is dropped when its key, its modifiers, and the
+	/// action it looks up to are those of the press before it and `merged`
+	/// holds for it, whatever tags and sample events came between the two. A
+	/// press that means something else acts, so the second `s` of `ctrl-w s
+	/// s` is the screen's key and no repeat of the split. A release of the
+	/// key pressed last ends the merge, so the press after it acts, and the
+	/// release counts with any modifiers and with its letter in either case.
+	/// Rewind, Forward, and a character typed into an open input keep every
+	/// press, and the keys that edit the input merge. Once an event quits
+	/// vibez, the turn takes no more. A test calls this, because `run` takes
+	/// the real terminal.
 	pub fn turn(&mut self, event: Event, events: &Receiver<Event>) -> Result<()> {
-		let (mut event, mut held, quit) = (Some(event), None, self.quit);
+		let (mut event, quit) = (Some(event), self.quit);
+		// The press before this one: its key, its modifiers, and its action.
+		let mut held = None::<(KeyCode, _, _)>;
 		while let Some(next) = event {
 			if matches!(next, Event::Hangup) {
 				bail!(GONE);
 			}
 			// With no keyboard protocol on, a terminal marks no repeat, so a
-			// repeat is a press of the same key with the same modifiers.
+			// repeat is a press of the same key with the same modifiers that
+			// looks up to the same action.
 			let key = match next {
 				Event::Key(key) => Some(key),
 				_ => None,
 			};
-			let same = key.is_some_and(|key| held == Some((key.code, key.modifiers)));
 			let kind = |kind| key.filter(|key| key.kind == kind);
 			// Windows sends a release when a key comes up and none while it
 			// is held, so the next press of that key is a new tap. Shift,
@@ -671,12 +676,14 @@ impl App {
 			// modifier, and a capital's release is the small letter. So a
 			// release counts by its key alone, with a letter in either case.
 			let up = kind(KeyEventKind::Release);
-			if up.is_some_and(|up| held.is_some_and(|(code, _)| alike(code, up.code))) {
+			if up.is_some_and(|up| held.iter().any(|(code, ..)| alike(*code, up.code))) {
 				held = None;
 			}
 			let press = kind(KeyEventKind::Press);
+			let now = press.map(|key| (key.code, key.modifiers, self.meant(key)));
+			let same = now.is_some() && now == held;
 			if !press.is_some_and(|key| same && self.merged(key)) {
-				held = press.map(|key| (key.code, key.modifiers)).or(held);
+				held = now.or(held);
 				self.update(next, Instant::now());
 			}
 			event = (self.quit == quit)
@@ -686,30 +693,38 @@ impl App {
 		Ok(())
 	}
 
-	// Whether a waiting repeat of `key` merges into the press before it. The
-	// key is looked up as it would be now, by the rule of `Shell::lookup`,
-	// and the leader is left as it is. A key bound to an action merges.
-	// Rewind and Forward are the two that don't, because holding one moves
-	// the playhead and every press counts. A key with no row doesn't either,
-	// with one exception. In normal mode it reaches the focused screen, and
-	// while that screen takes typed text, a key that types a character is
-	// text, where two presses of one key are two characters. A key that
-	// types none there edits the text or ends it, as Backspace and Enter do,
-	// and it merges. The second press of the leader has no row in the
-	// leader's table, so it never merges. Dropping it would leave the leader
-	// waiting, and the open input would never get the key.
-	fn merged(&self, key: KeyEvent) -> bool {
+	// The action a press of `key` looks up to as things stand now, by the
+	// rule of `Shell::lookup`, with the leader left as it is.
+	fn meant(&self, key: KeyEvent) -> Option<Action> {
 		let (shell, keymap) = (&self.shell, &self.keymap);
-		let (table, view) = (shell.table(), shell.panes.focused());
-		let normal = table == Lookup::Mode(Mode::Normal);
-		let action = keymap.get(table, key).or_else(|| {
-			let view = view?;
-			(normal && !view.typing())
+		let table = shell.table();
+		keymap.get(table, key).or_else(|| {
+			let view = shell.panes.focused()?;
+			(table == Lookup::Mode(Mode::Normal) && !view.typing())
 				.then(|| keymap.get(Lookup::Screen(view.screen), key))
 				.flatten()
-		});
+		})
+	}
+
+	// Whether a waiting press of `key` merges into the press before it, once
+	// the two are the same key with the same modifiers and look up to the
+	// same action. A key bound to an action merges. Rewind and Forward are
+	// the two that don't, because holding one moves the playhead and every
+	// press counts. A key with no row doesn't either, with one exception. In
+	// normal mode it reaches the focused screen, and while that screen takes
+	// typed text, a key that types a character is text, where two presses of
+	// one key are two characters. A key that types none there edits the text
+	// or ends it, as Backspace and Enter do, and it merges. The action is
+	// part of the match because a key can change what it means from one
+	// press to the next. The leader pressed twice does. Its first press
+	// looks up to the leader, and its second has no row in the leader's
+	// table, so neither repeats the press before it and each acts. An open
+	// input then gets the key once for every two presses, however many wait.
+	fn merged(&self, key: KeyEvent) -> bool {
+		let (table, view) = (self.shell.table(), self.shell.panes.focused());
+		let normal = table == Lookup::Mode(Mode::Normal);
 		let scrub = |key| matches!(key, Playback::Rewind | Playback::Forward);
-		match action {
+		match self.meant(key) {
 			Some(action) => !matches!(action, Action::Playback(key) if scrub(key)),
 			None => normal && view.is_some_and(|view| view.typing() && !view.types(key)),
 		}

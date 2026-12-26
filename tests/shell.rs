@@ -7112,3 +7112,103 @@ fn held_shift_release() {
 	let sent: Vec<_> = sent.try_iter().collect();
 	assert_eq!((sent, left), (vec![Command::VolumeUp], 0));
 }
+
+#[test]
+fn slow_esc_back() {
+	// Focus mode over a playlist's page, in two apps. The first takes both
+	// presses of Esc in one turn, and the second takes each with its frame.
+	let mut ui = long_list("slow_esc_back");
+	let mut alone = long_list("slow_esc_back_alone");
+	ui.leader('f');
+	alone.leader('f');
+	assert_eq!(ui.app.shell.mode(), Mode::Focus);
+
+	// The first Esc leaves the mode. That makes the Esc behind it the
+	// browser's key, which goes back a page, so it is no repeat of the first
+	// and it acts.
+	let left = turn(&mut ui, vec![pressed(KeyCode::Esc); 2]);
+	assert_eq!((ui.app.shell.mode(), left), (Mode::Normal, 0));
+	assert_eq!(ui.rows()[1], format!("│{:29}│", "playlists · 1"));
+	alone.code(KeyCode::Esc);
+	alone.code(KeyCode::Esc);
+	assert_eq!(ui.rows(), alone.rows());
+}
+
+#[test]
+fn slow_leader_twice() {
+	let (_, lists) = folders("slow_leader_twice", &[("mix", &["a.mp3"])]);
+	let settings = Settings {
+		library: config::Library {
+			path: None,
+			playlists: Some(lists),
+			defaulted: false,
+		},
+		keys: config::Keys {
+			leader: "~".parse().unwrap(),
+		},
+		..quiet()
+	};
+	// `~` is the leader, two steps of the screen reach the browser, and `/`
+	// opens its find.
+	let mut ui = Ui::new(31, 9, settings);
+	ui.app.scan(None, None, ui.now);
+	for _ in 0..2 {
+		ui.key('~');
+		ui.key('n');
+	}
+	ui.key('/');
+
+	// Each pair of the leader types one `~`, however many pairs wait behind
+	// one frame. The second press of a pair has no row in the leader's
+	// table, so it is no repeat of the first, and the press after it is the
+	// leader again and no repeat of the second.
+	for (pairs, find) in [(1, "~"), (2, "~~~"), (3, "~~~~~~")] {
+		let left = turn(&mut ui, vec![pressed(KeyCode::Char('~')); 2 * pairs]);
+		let row = format!("find: {find}  0 of 1");
+		assert_eq!((ui.rows()[1].clone(), left), (format!("│{row:29}│"), 0));
+	}
+}
+
+#[test]
+fn slow_leader_step() {
+	// Now playing with the default leader, and the far end of the player's
+	// handle.
+	let mut ui = Ui::new(31, 7, quiet());
+	let (player, sent) = mpsc::channel();
+	ui.app.load(player, vec![]);
+	assert_eq!(sent.try_iter().count(), 1);
+
+	// macOS and Linux send no release between two taps. The second tap of
+	// the leader ends it, and the third starts it again, so `n` steps the
+	// screen. Had the third tap gone as a repeat of the second, `n` would
+	// be the screen's key for the next track.
+	let w = Event::Key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+	let waiting = [w.clone(), w.clone(), w, pressed(KeyCode::Char('n'))];
+	let left = turn(&mut ui, waiting);
+	assert_eq!(
+		(screens(&ui), left),
+		(vec!["track metadata".to_string()], 0)
+	);
+	assert_eq!(sent.try_iter().count(), 0);
+}
+
+#[test]
+fn slow_same_merges() {
+	// The pick page over a playlist's page, so the browser is two pages
+	// deep.
+	let mut ui = long_list("slow_same_merges");
+	ui.key('a');
+	assert_eq!(ui.rows()[1], format!("│{:29}│", "‹ add to  Esc"));
+
+	// Each Esc here goes back a page. A press that means what the one before
+	// it meant is still a held key's repeat, so the three are one step back,
+	// to the playlist's page and not to the top one.
+	let left = turn(&mut ui, vec![pressed(KeyCode::Esc); 3]);
+	assert_eq!(ui.rows()[1], format!("│{:29}│", "‹ long  Esc"));
+	assert_eq!(left, 0);
+
+	// A held `j` left eight presses waiting, and they are one row down.
+	assert_eq!(place(&ui), ("01".into(), Some(3)));
+	let left = turn(&mut ui, vec![pressed(KeyCode::Char('j')); 8]);
+	assert_eq!((place(&ui), left), (("01".into(), Some(4)), 0));
+}
