@@ -383,6 +383,12 @@ pub fn input(events: Sender<Event>) {
 /// and never a key. A smaller group goes on as its keys, as read, so a lone
 /// text key waits out the wait first.
 ///
+/// A press of a character with ctrl alone is text inside an open group, and
+/// it adds nothing to the group's text. Windows' console turns a pasted
+/// control character into that key, and an input drops a control character
+/// from a paste. So a pasted ETX or ETB quits nothing and starts no leader.
+/// Such a press opens no group, so a ctrl key struck alone never waits.
+///
 /// Any other key press closes the group and goes on after it. A resize goes
 /// on after the group too, and doesn't close it. A release never opens a
 /// group and never adds text, whatever character it carries. The releases a
@@ -390,11 +396,13 @@ pub fn input(events: Sender<Event>) {
 /// merge on a release.
 ///
 /// The rule has three limits. A paste of one text press is still a key, so a
-/// `q` or a line break pasted alone acts as that key. Two text keys struck
-/// within the wait of each other read as a paste, which does nothing with no
-/// input open, and a ctrl+Enter or a ctrl+alt chord on a character is a text
-/// key there. A pasted emoji is lost, because crossterm 0.29.0 makes no event
-/// for one.
+/// `q` or a line break pasted alone acts as that key. So does a control
+/// character that is pasted alone, that leads a paste, or that follows one
+/// text press with none after it. Two text keys struck within the wait of
+/// each other read as a paste, which does nothing with no input open, and a
+/// ctrl+Enter or a ctrl+alt chord on a character is a text key there. A ctrl
+/// key on a character, struck inside such a paste, does nothing either. A
+/// pasted emoji is lost, because crossterm 0.29.0 makes no event for one.
 ///
 /// A test calls this, because `input` reads the real terminal.
 pub fn step(
@@ -408,7 +416,7 @@ pub fn step(
 		match read(wait.filter(|_| open)) {
 			Ok(Some(Input::Key(key))) => {
 				let ch = wait.and_then(|_| typed(&key));
-				if ch.is_some() || open && key.kind == KeyEventKind::Release {
+				if ch.is_some() || open && (key.kind == KeyEventKind::Release || control(&key)) {
 					text.extend(ch);
 					keys.push(key);
 					continue;
@@ -440,6 +448,13 @@ pub fn step(
 		.chain(keys.map(Event::Key))
 		.chain(after)
 		.collect()
+}
+
+// Whether a key is a press of a character with ctrl alone, the key Windows'
+// console makes of a pasted control character.
+fn control(key: &KeyEvent) -> bool {
+	let ctrl = key.modifiers == KeyModifiers::CONTROL;
+	ctrl && key.kind == KeyEventKind::Press && matches!(key.code, KeyCode::Char(_))
 }
 
 // The character a key adds to a group, when the key is a text press.

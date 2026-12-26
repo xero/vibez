@@ -194,7 +194,7 @@ fn group_ends() {
 		down(KeyCode::Left),
 		down(KeyCode::Esc),
 		down(KeyCode::Backspace),
-		press(ch('c'), KeyModifiers::CONTROL),
+		press(KeyCode::Left, KeyModifiers::CONTROL),
 		press(ch('x'), KeyModifiers::ALT),
 	] {
 		// The key lands in the middle of four text presses, all within the
@@ -516,4 +516,103 @@ fn altgr() {
 	];
 	let (steps, _) = play(lines, Some(WAIT));
 	same(&steps, [&[Event::Paste("a\u{85}b".into())]]);
+}
+
+#[test]
+fn paste_ctrl() {
+	use KeyEventKind::{Press, Release};
+	use ratatui::{Terminal, backend::TestBackend};
+	use std::time::Instant;
+	use vibez::{app::App, config::Settings, shell};
+
+	// Windows' console turns a pasted control character into a press of its
+	// letter with ctrl held. A Windows CI machine sent a pasted `a`, ETX,
+	// `b` and a pasted `a`, ETB, `b` as these keys, with `c` and `w`.
+	let ctrl = |c, kind| key(ch(c), KeyModifiers::CONTROL, kind);
+	let burst = |c| {
+		let keys = [
+			down(ch('a')),
+			up(ch('a')),
+			ctrl(c, Press),
+			ctrl(c, Release),
+			down(ch('b')),
+			up(ch('b')),
+		];
+		let mut at = 0;
+		keys.map(|key| {
+			at += 1;
+			line(at, key)
+		})
+	};
+	// Inside an open group the press is text that adds nothing, since an
+	// input drops a control character from a paste. So the paste stays
+	// whole, and the releases follow it.
+	for c in ['c', 'w'] {
+		let (steps, _) = play(burst(c), Some(WAIT));
+		let paste = [
+			Event::Paste("ab".into()),
+			Event::Key(up(ch('a'))),
+			Event::Key(ctrl(c, Release)),
+			Event::Key(up(ch('b'))),
+		];
+		same(&steps, [&paste]);
+	}
+
+	// A lone one opens no group, so it is still its key, and no read waits.
+	let lone = || [line(0, ctrl('c', Press)), line(3, ctrl('c', Release))];
+	let (steps, asked) = play(lone(), Some(WAIT));
+	same(
+		&steps,
+		[
+			&[Event::Key(ctrl('c', Press))],
+			&[Event::Key(ctrl('c', Release))],
+		],
+	);
+	assert_eq!(asked, [None, None]);
+	// One that follows a single text press is short of a paste, so the
+	// group goes on as its keys.
+	let short = [line(0, down(ch('a'))), line(1, ctrl('c', Press))];
+	let (steps, _) = play(short, Some(WAIT));
+	same(
+		&steps,
+		[&[Event::Key(down(ch('a'))), Event::Key(ctrl('c', Press))]],
+	);
+
+	// What the loop makes of each. The leader and `n`, twice, reach the
+	// playlist browser, where `n` opens a name.
+	let now = Instant::now();
+	let named = || {
+		let mut app = App::new(Settings::default());
+		for c in ['w', 'n', 'w', 'n', 'n'] {
+			let held = if c == 'w' {
+				KeyModifiers::CONTROL
+			} else {
+				KeyModifiers::NONE
+			};
+			app.update(Event::Key(key(ch(c), held, Press)), now);
+		}
+		app
+	};
+	for c in ['c', 'w'] {
+		let mut app = named();
+		for event in play(burst(c), Some(WAIT)).0.into_iter().flatten() {
+			app.update(event, now);
+		}
+		// The paste quit nothing and started no leader, so this `n` is
+		// typed after it.
+		app.update(Event::Key(down(ch('n'))), now);
+		assert!(!app.quit(), "{c}");
+		let mut term = Terminal::new(TestBackend::new(31, 9)).unwrap();
+		term.draw(|frame| shell::draw(&mut app.shell, &app.shared, &app.settings, frame, now))
+			.unwrap();
+		let buf = term.backend().buffer();
+		let header: String = (0..31).map(|x| buf[(x, 1)].symbol()).collect();
+		assert!(header.contains("name: abn▏"), "{c}: {header}");
+	}
+	// The lone ctrl+`c` still quits.
+	let mut app = named();
+	for event in play(lone(), Some(WAIT)).0.into_iter().flatten() {
+		app.update(event, now);
+	}
+	assert!(app.quit());
 }
