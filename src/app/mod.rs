@@ -663,23 +663,23 @@ impl App {
 	/// act once. A press is dropped when its key, its modifiers, and the
 	/// action it looks up to are those of the press before it and `merged`
 	/// holds for it, whatever tags and sample events came between the two. A
-	/// press that means something else acts, so the second `s` of `ctrl-w s
-	/// s` is the screen's key and no repeat of the split. A release of the
-	/// key pressed last ends the merge, so the press after it acts, and the
-	/// release counts with any modifiers and with its letter in either case.
-	/// Rewind, Forward, and a character typed into an open input keep every
-	/// press, and the keys that edit the input merge. A screen can read a
-	/// size that only a frame writes, as the browser's page step reads its
-	/// list's height. So once an event of the turn changes the layout, the
-	/// next press that acts is kept for the turn after the next frame, and
-	/// this turn takes no more. A terminal resize changes the layout, and so
-	/// does a split, a close, a pane's move or resize, and a step of a
-	/// pane's screen. Every other event behind one of those still acts in
-	/// this turn, and a repeat that merges is still dropped, so a key held
-	/// in resize mode is one step to a frame and a window's drag is one
-	/// frame. `kept` hands the kept press to the caller, which starts the
-	/// next turn with it. Once an event quits vibez, the turn takes no more.
-	/// A test calls this, because `run` takes the real terminal.
+	/// press that means something else acts. So on now playing the second
+	/// `s` of `ctrl-w s s` is the screen's key and no repeat of the split. A
+	/// release of the key pressed last ends the merge, so the press after it
+	/// acts, and the release counts with any modifiers and with its letter
+	/// in either case. Rewind, Forward, and a character typed into an open
+	/// input keep every press, and the keys that edit the input merge. A
+	/// screen can read a size that only a frame writes, as the browser's
+	/// page step reads its list's height. So once an event of the turn
+	/// changes the layout, the turn keeps the next press that acts and takes
+	/// no more, and that press starts the turn after the next frame. A
+	/// terminal resize changes the layout, and so do a split, a close, a
+	/// pane's move or resize, and a step of a pane's screen. Until that
+	/// press comes, every other event still acts in this turn, and a repeat
+	/// that merges is still dropped, so a key held in resize mode is one
+	/// step to a frame and a window's drag is one frame. `kept` hands the
+	/// kept press to the caller. Once an event quits vibez, the turn takes
+	/// no more. A test calls this, because `run` takes the real terminal.
 	pub fn turn(&mut self, event: Event, events: &Receiver<Event>) -> Result<()> {
 		let (mut event, quit) = (Some(event), self.quit);
 		// The press before this one: its key, its modifiers, and its action.
