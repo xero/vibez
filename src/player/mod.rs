@@ -57,14 +57,18 @@ const FPS: u32 = 60;
 const FRAME: Duration = Duration::from_nanos(1_000_000_000 / FPS as u64);
 
 /// After a sample event the tap keeps back one `HELD`th of a second of sound
-/// at most, a fifteenth. A sound device pulls its whole buffer at once, and
+/// at most, a tenth. A sound device pulls its whole buffer at once, and
 /// the tap hands that out a frame's time to an event, so up to one buffer
 /// waits there. rodio 0.23.0 asks a device for the power of two nearest a
 /// twentieth of a second of frames (`stream.rs:209-216`), which is always
-/// under a fifteenth. Sound over that is late, and it goes out with the next
-/// event. No source gives this number. It is chosen here as the smallest
-/// that holds any buffer rodio asks for.
-const HELD: u32 = 15;
+/// under a fifteenth. The rest is room for bursts that come late. Where the
+/// system holds timers back, as macOS does for a process at the utility
+/// priority, the bursts come in clumps, and a tap that kept back a fifteenth
+/// ran dry between them. Sound over a tenth is late, and it goes out with
+/// the next event. No source gives this number. It is chosen here from runs
+/// at that priority on the output that stands in for a device, where a tenth
+/// left few events short.
+const HELD: u32 = 10;
 
 /// How long the sample events go on after the last sample that isn't zero,
 /// so what draws them can fall to rest.
@@ -136,7 +140,7 @@ pub enum Event {
 	/// An output pulls in bursts, so the events hand a burst out in turn,
 	/// each a sixtieth of a second of it. One holds less, or no samples,
 	/// when the output has pulled no more, and one holds more when over a
-	/// fifteenth of a second would wait. A paused track gives silence, and so
+	/// tenth of a second would wait. A paused track gives silence, and so
 	/// does a track that a `Load` cut off. A player stopped any other way
 	/// sends none. The events stop one second after the last sample that
 	/// isn't zero, and come back with the next one.
@@ -424,7 +428,7 @@ struct Tap {
 	/// How many samples it holds at most, a quarter second of them. A sound
 	/// device pulls about a twentieth of a second at a time, and the audio
 	/// thread takes a sixtieth of a second 60 times a second and leaves a
-	/// fifteenth at most.
+	/// tenth at most.
 	room: usize,
 	samples: Mutex<VecDeque<Sample>>,
 }

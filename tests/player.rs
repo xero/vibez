@@ -1287,9 +1287,9 @@ fn tap_full() {
 	// The first event after the hold is the tap's newest sound and not what
 	// it held when it filled, which is the quarter second that follows
 	// `before`. So it starts well past that, here by another quarter second.
-	// It holds all the tap does but the fifteenth of a second a take leaves
-	// behind: 11025 frames less 2940.
+	// It holds all the tap does but the tenth of a second a take leaves
+	// behind: 11025 frames less 4410.
 	let (first, count) = wait(&events, frames);
 	assert!(first > before + 22_050, "{first} follows {before}");
-	assert_eq!(count, 8_085);
+	assert_eq!(count, 6_615);
 }
