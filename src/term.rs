@@ -424,8 +424,12 @@ pub fn step(
 				}
 				after.push(Event::Key(key));
 			}
-			// A resize only wakes a draw, so its place among the keys is
-			// free, and a paste stays whole.
+			// A resize wakes a draw, and `App::turn` makes the next press
+			// that merges wait for that draw. With `PASTE_KEYS` at 2, a
+			// press read behind the resize makes the group a paste, so only
+			// a paste's text and a release pass it here. Neither waits for
+			// a draw, so its place among them is free, and a paste stays
+			// whole.
 			Ok(Some(Input::Resize(..))) => {
 				after.push(Event::Resize);
 				if open {
