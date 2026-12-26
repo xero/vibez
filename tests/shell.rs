@@ -11,7 +11,7 @@ mod common;
 use std::{
 	fs,
 	num::NonZeroU32,
-	path::Path,
+	path::{Component, Path},
 	time::{Duration, Instant},
 };
 
@@ -1686,6 +1686,45 @@ fn library_home() {
 		false => PathBuf::from(r"~\x"),
 	};
 	both(r"~\x", Some(&bare), &want);
+}
+
+#[test]
+fn relative_home() {
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("relative_home");
+	let _ = fs::remove_dir_all(&dir);
+	fs::create_dir_all(dir.join("Music")).unwrap();
+	// The same folder by a path relative to the working folder: up from
+	// there to the last folder the two paths share, and down from it. On
+	// Windows that needs both on one drive.
+	let cwd = std::env::current_dir().unwrap();
+	let same = |(a, b): &(Component, Component)| a == b;
+	let shared = cwd.components().zip(dir.components()).take_while(same);
+	let shared = shared.count();
+	let up = cwd.components().skip(shared).map(|_| Component::ParentDir);
+	let home: PathBuf = up.chain(dir.components().skip(shared)).collect();
+	// The relative path finds the `Music` folder too, so only the rule
+	// under test stands between that folder and the default.
+	assert!(
+		home.is_relative() && home.join("Music").is_dir(),
+		"{home:?}"
+	);
+
+	let settle = |home: &Path| config::settle(Settings::default(), Some(home)).library;
+	// A home folder that is not an absolute path gives no default library.
+	assert_eq!(settle(&home), config::Library::default());
+	// By its absolute path the same folder gives one, marked as the default.
+	let library = settle(&dir);
+	assert_eq!(library.path, Some(dir.join("Music")));
+	assert!(library.defaulted);
+
+	// No key sets that mark, so a settings file can't pass a written path
+	// off as the default.
+	let file = dir.join("settings.toml");
+	fs::write(&file, "[library]\ndefaulted = true\n").unwrap();
+	let error = config::read(&file, true).unwrap_err().to_string();
+	assert!(error.contains("defaulted"), "{error}");
 }
 
 // File modes are Unix's, and root reads past them, so this needs Unix and a
