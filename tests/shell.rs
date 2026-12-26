@@ -6304,7 +6304,7 @@ fn sample_backlog() {
 	let heard = |ui: &Ui| ui.app.shared.synesthesia.sound().clone();
 	assert_eq!(heard(&ui), heard(&alone));
 
-	// The key had its own frame. The next turn takes all that came after it.
+	// The key quits, so the turn ended at it. The next turn takes the rest.
 	ui.app.turn(rx.recv().unwrap(), &rx).unwrap();
 	assert!(rx.try_recv().is_err());
 	for frame in 90..100 {
