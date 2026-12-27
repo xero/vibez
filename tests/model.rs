@@ -3119,3 +3119,38 @@ fn v22_date() {
 		assert_eq!(shown.collect::<Vec<_>>(), rows, "{name}");
 	}
 }
+
+// Eight frames of AAC with no sound in them, as `v1_spaces_list` builds
+// them. Each frame's seven byte header says it is AAC LC at 44100 Hz in two
+// channels, 200 bytes long.
+fn aac() -> Vec<u8> {
+	[&[0xff, 0xf1, 0x50, 0x80, 0x19, 0x1f, 0xfc][..], &[0; 193]]
+		.concat()
+		.repeat(8)
+}
+
+#[test]
+fn trim_v2_kept() {
+	let dir = tmp("trim_v2_kept");
+	// ID3v2.3 §3.3, ID3v2 frame overview, has a string as characters in the
+	// range $20 to $FF, so a space at a text's end is part of the text. Only
+	// ID3v2.2.0 §A.2, ID3v1 Implementation, pads a field.
+	let spaced = [text(3, "TIT2", "a title  "), text(3, "TPE1", "an artist ")];
+	let tag = id3(3, 0, &spaced.concat());
+	let track = Track::read(&mp3(dir.join("spaced.mp3"), &tag, b""));
+	assert_eq!(track.title, "a title  ");
+	assert_eq!(track.artist.as_deref(), Some("an artist "));
+
+	// A file that is no mp3 keeps them too, in a list's row and in its
+	// read-only view.
+	let file = dir.join("spaced.aac");
+	fs::write(&file, [tag, aac()].concat()).unwrap();
+	let track = Track::read(&file);
+	assert_eq!(track.title, "a title  ");
+	assert_eq!(track.artist.as_deref(), Some("an artist "));
+	let read = Tags::read(&file);
+	assert_eq!(read.format, "aac");
+	assert_eq!(read.locked.as_deref(), Some(tags::NOT_MP3));
+	assert_eq!(read.field(Field::Title).text, "a title  ");
+	assert_eq!(read.field(Field::Artist).text, "an artist ");
+}
