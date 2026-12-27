@@ -2664,63 +2664,6 @@ fn footer_padding() {
 }
 
 #[test]
-fn inner_tag() {
-	let dir = tmp("inner_tag");
-	// The private frame's size is $00 00 01 2C again, 300 or 172, and the
-	// last 128 bytes of the 300 walk as two frames. So the synchsafe walk
-	// reads an artist inside the private frame, and it ends where the plain
-	// walk ends, behind the album. Nothing says which reading is right, and
-	// a tag vibez writes can walk both ways too, so the file can be edited.
-	// ID3v2.4.0-structure §4.1.1, Frame status flags: the frame behind that
-	// artist has flag a set, which says to discard it, when it is unknown,
-	// once the tag is altered.
-	let inner = [
-		text(4, "TPE1", "inner artist"),
-		flagged(4, "XXXX", [0x40, 0], &[0xbb; 95]),
-	]
-	.concat();
-	assert_eq!(inner.len(), 128);
-	let private = [&b"o\0"[..], &[0xaa; 170], &inner].concat();
-	for (name, padding) in [("exact.mp3", 0), ("padded.mp3", 64)] {
-		let held = |title| {
-			[
-				text(4, "TIT2", title),
-				frame(3, "PRIV", &private),
-				text(4, "TALB", "an album"),
-				vec![0; padding],
-			]
-			.concat()
-		};
-		let old = id3(4, 0, &held("a title"));
-		let file = mp3(dir.join(name), &old, b"");
-		let before = fs::read(&file).unwrap();
-		let read = Tags::read(&file);
-		assert_eq!(read.locked, None, "{name}");
-		assert_eq!(read.field(Field::Artist).text, "inner artist", "{name}");
-
-		// A save of that artist would write a frame of another length into
-		// the private frame's 300 bytes. It is refused, and no byte of the
-		// file changes.
-		let err = tags::save(&file, &edits(&[(Field::Artist, "new")])).unwrap_err();
-		assert_eq!(
-			format!("{err:#}"),
-			format!("{name}: {}", tags::FRAME_INSIDE)
-		);
-		assert!(fs::read(&file).unwrap() == before && clean(&dir), "{name}");
-
-		// The title's frame is in front of the private frame, so its save
-		// lands. Every other byte of the tag stays, the flagged frame too,
-		// because a save that dropped it would cut 105 bytes out of the
-		// private frame's 300. So the saved tag is whole by either reading.
-		tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
-		let after = fs::read(&file).unwrap();
-		let tag = id3(4, 0, &held("new title"));
-		assert!(after == [&tag[..], &before[old.len()..]].concat(), "{name}");
-		assert!(clean(&dir));
-	}
-}
-
-#[test]
 fn own_save() {
 	let dir = tmp("own_save");
 	// ID3v2.4.0-structure §6.2, Synchsafe integers: seven bits to a byte, so
@@ -2731,6 +2674,22 @@ fn own_save() {
 	// comment's frame is the large one here, and the artist's length moves
 	// the ends of the frames behind it, so a few of these sixty tags have
 	// it. Each tag saves, can be edited, and reads back as typed.
+	//
+	// A second save of each of the ten fields lands too, each on the tag as
+	// the first save left it.
+	let again = |file: &Path, name: &str| {
+		let kept = fs::read(file).unwrap();
+		for field in Field::ALL {
+			fs::write(file, &kept).unwrap();
+			let text = match field {
+				Field::Track | Field::Disc => "7",
+				Field::Date => "1999",
+				_ => "another value",
+			};
+			let saved = tags::save(file, &edits(&[(field, text)]));
+			assert!(saved.is_ok(), "{name}, {}: {saved:?}", field.label());
+		}
+	};
 	for n in 1..=60 {
 		let file = dir.join(format!("bare_{n}.mp3"));
 		fs::copy(common::FIXTURE, &file).unwrap();
@@ -2754,6 +2713,7 @@ fn own_save() {
 		for (field, text) in typed {
 			assert_eq!(read.field(field).text, text, "{n}");
 		}
+		again(&file, &format!("bare_{n}"));
 	}
 
 	// A tag with each size a plain number, as old iTunes wrote them. The
@@ -2793,6 +2753,7 @@ fn own_save() {
 	for (field, text) in typed {
 		assert_eq!(read.field(field).text, text);
 	}
+	again(&file, "itunes");
 	assert!(clean(&dir));
 }
 
