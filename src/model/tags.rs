@@ -56,6 +56,9 @@ pub const UNWRITABLE: &str = "read-only, the file is locked or has no write perm
 pub const FIELD_NOT_SAVED: &str = "not saved, <label> did not read back as typed";
 /// Why a save is refused when the copy lost or changed another frame.
 pub const FRAME_NOT_SAVED: &str = "not saved, the copy lost or changed a frame";
+/// Why a save is refused when the frame of a field it edits may be bytes of
+/// another frame's body. A save of the file's other fields still lands.
+pub const FRAME_INSIDE: &str = "not saved, this field's frame may sit inside another frame";
 /// Why a save is refused when the copy's audio is not the file's.
 pub const AUDIO_NOT_SAVED: &str = "not saved, the copy's audio changed";
 /// Why a save is refused when the file is locked, or when it can't be opened
@@ -1195,7 +1198,6 @@ struct Walk {
 }
 
 // One frame as the tag's bytes hold it, which is how a save copies it.
-#[derive(PartialEq)]
 struct Held {
 	id: String,
 	// The frame's header, as the file holds it in every case but two. The
@@ -1206,6 +1208,18 @@ struct Held {
 	// The body as the file holds it. In a v2.2 or a v2.3 tag that is
 	// unsynchronised as a whole, it is the body without that.
 	body: Vec<u8>,
+	// Whether the frame may be bytes of an earlier frame's body, as `nest`
+	// finds. A save never drops such a frame and never replaces it.
+	inner: bool,
+}
+
+// Two frames are the same when their bytes are. A save compares the frames
+// of its copy with the frames it wrote, and where `nest` finds a frame in
+// the copy's tag is no part of that.
+impl PartialEq for Held {
+	fn eq(&self, other: &Self) -> bool {
+		(&self.id, &self.head, &self.body) == (&other.id, &other.head, &other.body)
+	}
 }
 
 impl Walk {
@@ -1355,8 +1369,11 @@ impl Walk {
 	// §4.1.1, Frame status flags, say to discard a frame that is unknown and
 	// has its tag alter preservation flag set when the tag is altered. A
 	// frame of one of the ten fields is known whatever the reader makes of
-	// it, and so is any other frame the reader has a form for. `tag` is the
-	// reader's view of this tag. The new tag's bytes come back with it.
+	// it, and so is any other frame the reader has a form for. A frame
+	// marked `inner` may be no frame at all, and a save that discarded it
+	// would cut its bytes out of the frame around it. So it stays, and an
+	// edit of its field is refused. `tag` is the reader's view of this tag.
+	// The new tag's bytes come back with it.
 	fn edit(
 		mut self,
 		writes: &[(Field, String)],
@@ -1370,7 +1387,8 @@ impl Walk {
 		};
 		let mut frames = std::mem::take(&mut self.frames);
 		frames.retain(|frame| {
-			status(version, frame) & 0x80 == 0 || named(&frame.id) || self.parsed(frame)
+			let known = named(&frame.id) || frame.inner || self.parsed(frame);
+			status(version, frame) & 0x80 == 0 || known
 		});
 		for (field, text) in writes {
 			// A fresh frame takes the place of the field's first frame when
@@ -1380,6 +1398,11 @@ impl Walk {
 			// it. A frame left there would not read back. The date of a v2.2
 			// tag is read from the walk, which finds it anywhere.
 			let old = spots(version, &frames, *field, tag);
+			// ID3v2.4.0-structure §4, ID3v2 frame overview: a frame's size
+			// counts its body. A fresh frame in the place of one marked
+			// `inner` would change the length of the frame around it, whose
+			// size stays as it is.
+			ensure!(old.iter().all(|at| !frames[*at].inner), FRAME_INSIDE);
 			let seen = (version, *field) == (2, Field::Date)
 				|| tag.is_some_and(|tag| !value(tag, *field).text.is_empty());
 			let at = old.first().copied().filter(|_| seen).unwrap_or(0);
@@ -1529,6 +1552,7 @@ fn written(version: u8, id: &str, body: Vec<u8>) -> Option<Held> {
 		id: id.into(),
 		head,
 		body,
+		inner: false,
 	})
 }
 
@@ -1642,12 +1666,12 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 	// frame.
 	//
 	// An edit can cost one too. §4, ID3v2 frame overview, has one size for a
-	// frame, and a tag can walk whole by both readings of it. Then a plain
-	// walk without the check in `frames` holds other frames than the
-	// synchsafe walk and ends at the same byte, and the synchsafe walk may
-	// have taken the last bytes of a longer frame for frames. An edit of one
-	// would resize it inside the longer frame, whose plain size stays as it
-	// is. So that tag is not walked either.
+	// frame. When the other reading ends at the byte the synchsafe walk
+	// ends at, the tag walks whole both ways, and the synchsafe walk may
+	// have taken the last bytes of a longer frame for frames. A fresh frame
+	// in the place of one would change that frame's length, whose plain
+	// size stays as it is. A tag vibez wrote can walk both ways too, so the
+	// tag is walked, and `nest` tells `edit` which frames to leave alone.
 	let plain = frames(rest, version, own, false, false);
 	let (frames, padding) = match version {
 		4 => {
@@ -1655,9 +1679,12 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 			match (frames(rest, version, own, true, false), plain) {
 				(Some(safe), Some(plain)) if safe.0 == plain.0 => Some(safe),
 				(safe, plain) => match safe.filter(zeros) {
-					Some(safe) => match frames(rest, version, own, false, true) {
-						Some(loose) if loose.0 != safe.0 && loose.1.len() == safe.1.len() => None,
+					Some(mut safe) => match frames(rest, version, own, false, true) {
 						Some(_) if footer != 0 && !safe.1.is_empty() => None,
+						Some(loose) if loose.1.len() == safe.1.len() => {
+							nest(&mut safe.0, &loose.0);
+							Some(safe)
+						}
 						_ => Some(safe),
 					},
 					None => plain.filter(zeros),
@@ -1676,6 +1703,24 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 		frames,
 		padding: padding.len(),
 	})
+}
+
+// Marks each frame of `safe` that starts inside a frame of `loose`. The two
+// are the synchsafe walk and the plain walk of one v2.4 tag, and they end at
+// the same byte. By the plain reading no frame starts where a marked frame
+// does, and its bytes belong to the frame around them.
+fn nest(safe: &mut [Held], loose: &[Held]) {
+	let starts = |frames: &[Held]| {
+		let sizes = frames
+			.iter()
+			.map(|frame| frame.head.len() + frame.body.len());
+		let starts = sizes.scan(0, |at, size| Some(std::mem::replace(at, *at + size)));
+		starts.collect::<Vec<_>>()
+	};
+	let (whole, held) = (starts(loose), starts(safe));
+	for (frame, at) in safe.iter_mut().zip(held) {
+		frame.inner = whole.binary_search(&at).is_err();
+	}
 }
 
 // The size that the header of an ID3v2 tag gives for what follows it, and
@@ -1760,6 +1805,7 @@ fn frames(
 			id: String::from_utf8_lossy(id).into_owned(),
 			head: header,
 			body: body.to_vec(),
+			inner: false,
 		});
 		rest = &rest[head + size..];
 	}

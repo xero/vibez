@@ -2669,25 +2669,131 @@ fn inner_tag() {
 	// The private frame's size is $00 00 01 2C again, 300 or 172, and the
 	// last 128 bytes of the 300 walk as two frames. So the synchsafe walk
 	// reads an artist inside the private frame, and it ends where the plain
-	// walk ends, behind the album. A save of that artist would write a
-	// shorter frame into the private frame's 300 bytes.
+	// walk ends, behind the album. Nothing says which reading is right, and
+	// a tag vibez writes can walk both ways too, so the file can be edited.
+	// ID3v2.4.0-structure §4.1.1, Frame status flags: the frame behind that
+	// artist has flag a set, which says to discard it, when it is unknown,
+	// once the tag is altered.
 	let inner = [
 		text(4, "TPE1", "inner artist"),
-		frame(4, "XXXX", &[0xbb; 95]),
+		flagged(4, "XXXX", [0x40, 0], &[0xbb; 95]),
 	]
 	.concat();
 	assert_eq!(inner.len(), 128);
 	let private = [&b"o\0"[..], &[0xaa; 170], &inner].concat();
 	for (name, padding) in [("exact.mp3", 0), ("padded.mp3", 64)] {
-		let tag = [
-			text(4, "TIT2", "a title"),
-			frame(3, "PRIV", &private),
-			text(4, "TALB", "an album"),
-			vec![0; padding],
-		]
-		.concat();
-		unsure(&mp3(dir.join(name), &id3(4, 0, &tag), b""), Field::Artist);
+		let held = |title| {
+			[
+				text(4, "TIT2", title),
+				frame(3, "PRIV", &private),
+				text(4, "TALB", "an album"),
+				vec![0; padding],
+			]
+			.concat()
+		};
+		let old = id3(4, 0, &held("a title"));
+		let file = mp3(dir.join(name), &old, b"");
+		let before = fs::read(&file).unwrap();
+		let read = Tags::read(&file);
+		assert_eq!(read.locked, None, "{name}");
+		assert_eq!(read.field(Field::Artist).text, "inner artist", "{name}");
+
+		// A save of that artist would write a frame of another length into
+		// the private frame's 300 bytes. It is refused, and no byte of the
+		// file changes.
+		let err = tags::save(&file, &edits(&[(Field::Artist, "new")])).unwrap_err();
+		assert_eq!(
+			format!("{err:#}"),
+			format!("{name}: {}", tags::FRAME_INSIDE)
+		);
+		assert!(fs::read(&file).unwrap() == before && clean(&dir), "{name}");
+
+		// The title's frame is in front of the private frame, so its save
+		// lands. Every other byte of the tag stays, the flagged frame too,
+		// because a save that dropped it would cut 105 bytes out of the
+		// private frame's 300. So the saved tag is whole by either reading.
+		tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
+		let after = fs::read(&file).unwrap();
+		let tag = id3(4, 0, &held("new title"));
+		assert!(after == [&tag[..], &before[old.len()..]].concat(), "{name}");
+		assert!(clean(&dir));
 	}
+}
+
+#[test]
+fn own_save() {
+	let dir = tmp("own_save");
+	// ID3v2.4.0-structure §6.2, Synchsafe integers: seven bits to a byte, so
+	// a size of 128 to 255 is $00 00 01 and one more byte, and those four
+	// bytes are 128 more as a plain number. A tag with such a frame walks to
+	// the same byte by both readings of its sizes when a frame ends 128
+	// bytes behind that one. A tag vibez writes can have this shape. The
+	// comment's frame is the large one here, and the artist's length moves
+	// the ends of the frames behind it, so a few of these sixty tags have
+	// it. Each tag saves, can be edited, and reads back as typed.
+	for n in 1..=60 {
+		let file = dir.join(format!("bare_{n}.mp3"));
+		fs::copy(common::FIXTURE, &file).unwrap();
+		let (artist, comment) = ("x".repeat(n), "c".repeat(140));
+		let typed = [
+			(Field::Title, "a title"),
+			(Field::Album, "an album"),
+			(Field::AlbumArtist, "an album artist"),
+			(Field::Track, "5"),
+			(Field::Disc, "1"),
+			(Field::Date, "2004"),
+			(Field::Genre, "Rock"),
+			(Field::Composer, "a composer"),
+			(Field::Artist, &artist[..]),
+			(Field::Comment, &comment[..]),
+		];
+		let saved = tags::save(&file, &edits(&typed));
+		assert!(saved.is_ok(), "{n}: {saved:?}");
+		let read = Tags::read(&file);
+		assert_eq!(read.locked, None, "{n}");
+		for (field, text) in typed {
+			assert_eq!(read.field(field).text, text, "{n}");
+		}
+	}
+
+	// A tag with each size a plain number, as old iTunes wrote them. The
+	// comment's body is 200 bytes, $00 00 00 C8, which is no synchsafe
+	// integer, so only the plain walk reads the tag. A save writes that size
+	// as the synchsafe $00 00 01 48, and those bytes are 328 as a plain
+	// number. The frames behind the comment are 128 bytes together, so the
+	// saved tag has the shape above. `frame` builds a v2.3 frame with the
+	// plain number.
+	let behind = [
+		text(3, "TPE1", "an artist"),
+		text(3, "TALB", "an album"),
+		text(3, "TDRC", "2004"),
+		text(3, "TRCK", "5"),
+		text(3, "TCON", "Rock"),
+		text(3, "TPE2", "an album artist with a long name ok!"),
+	]
+	.concat();
+	assert_eq!(behind.len(), 128);
+	let gapless = comment(3, "eng", "iTunSMPB", &"s".repeat(187));
+	assert_eq!(gapless[4..8], [0, 0, 0, 200]);
+	let tag = [text(3, "TIT2", "a title"), gapless, behind, vec![0; 1024]].concat();
+	let file = mp3(dir.join("itunes.mp3"), &id3(4, 0, &tag), b"");
+	assert_eq!(Tags::read(&file).locked, None);
+	tags::save(&file, &edits(&[(Field::Title, "b title")])).unwrap();
+	let read = Tags::read(&file);
+	assert_eq!(read.locked, None);
+	let typed = [
+		(Field::Title, "b title"),
+		(Field::Artist, "an artist"),
+		(Field::Album, "an album"),
+		(Field::AlbumArtist, "an album artist with a long name ok!"),
+		(Field::Track, "5"),
+		(Field::Date, "2004"),
+		(Field::Genre, "Rock"),
+	];
+	for (field, text) in typed {
+		assert_eq!(read.field(field).text, text);
+	}
+	assert!(clean(&dir));
 }
 
 #[test]
