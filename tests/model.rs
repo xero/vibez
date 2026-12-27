@@ -1425,10 +1425,10 @@ fn tag_save() {
 		}
 	};
 
-	// The layout of an ID3v1 tag is the one the reader's ID3v1 code gives,
-	// since no numbered document holds it. It is the last 128 bytes: "TAG",
-	// a title, an artist, and an album of 30 bytes each, a year of 4, a
-	// comment of 30, and a genre byte, where $FF is none.
+	// ID3v2.2.0 §A.2, ID3v1 Implementation, has the layout of an ID3v1 tag.
+	// It is the last 128 bytes: "TAG", a title, an artist, and an album of
+	// 30 bytes each, a year of 4, a comment of 30, and a genre byte. No ID3
+	// document names a byte for no genre, and vibez takes $FF for it.
 	let field = |text: &str, size: usize| [text.as_bytes(), &vec![0; size - text.len()]].concat();
 	let old = [
 		b"TAG",
@@ -1481,10 +1481,10 @@ fn tag_save() {
 	assert_eq!((tail.len(), &tail[..3]), (128, &b"TAG"[..]));
 	assert_eq!(tail[3..9], b"t\xedtulo"[..]);
 	assert!(tail[9..33].iter().all(|byte| *byte == 0));
-	// The reader's ID3v1 code takes the comment's last byte for a track when
-	// a $00 is in front of it. Each other edit is in its own bytes too: the
-	// artist, the cleared album, the year, and that track. The comment and
-	// the genre byte are as they were.
+	// ID3v2.2.0 §A.4, Track addition - ID3v1.1, has the comment's last byte
+	// as a track when a $00 is in front of it. Each other edit is in its own
+	// bytes too: the artist, the cleared album, the year, and that track. The
+	// comment and the genre byte are as they were.
 	assert_eq!(tail[33..43], b"new artist"[..]);
 	assert!(tail[43..93].iter().all(|byte| *byte == 0));
 	assert_eq!((&tail[93..97], tail[126]), (&b"2001"[..], 4));
