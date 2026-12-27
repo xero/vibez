@@ -4251,6 +4251,9 @@ fn narrow_readonly_name() {
 	// Beside `read-only` the name would have one cell, and the ellipsis
 	// would take it. Line 1 holds the name alone.
 	assert_eq!(ui.rows()[1], "│a.mp3       │");
+	// One column more shows a character of the name, and `read-only` is back.
+	ui.resize(15, 16);
+	assert_eq!(ui.rows()[1], "│a…  read-only│");
 	ui.resize(20, 16);
 	assert_eq!(ui.rows()[1], "│a.mp3  read-only  │");
 }
