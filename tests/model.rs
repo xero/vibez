@@ -3574,3 +3574,92 @@ fn genre_past_125_other() {
 		assert_eq!(read.field(Field::Genre).text, name, "{byte}");
 	}
 }
+
+// One chunk of an AIFF or a WAV file: a four character ID, the size of the
+// content in four bytes, and the content, with a $00 byte behind a content
+// of odd length. `big` says the size has its high byte first. No document
+// among this repo's sources holds either file, so `aiff` and `wav` build
+// them as the tag reader's `iff/chunk.rs`, `iff/aiff/read.rs`, and
+// `iff/wav/read.rs` take them.
+fn chunk(id: &[u8; 4], big: bool, content: &[u8]) -> Vec<u8> {
+	let size = u32::try_from(content.len()).unwrap();
+	let size = if big {
+		size.to_be_bytes()
+	} else {
+		size.to_le_bytes()
+	};
+	[id, &size[..], content, &[0][..content.len() % 2]].concat()
+}
+
+// An AIFF file with no sound in it and the ID3v2 tag `tag` in an `ID3 `
+// chunk. It is "FORM", the size of what follows, "AIFF", and the chunks,
+// with each number's high byte first. `COMM` says two channels, eight
+// sample frames, and 16 bits to a sample, at a rate of 44100 Hz as an 80 bit
+// float. `SSND` is an offset and a block size of four bytes each, and the
+// samples.
+fn aiff(tag: &[u8]) -> Vec<u8> {
+	let rate = [0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0];
+	let common = [&[0, 2, 0, 0, 0, 8, 0, 16][..], &rate].concat();
+	let chunks = [
+		chunk(b"COMM", true, &common),
+		chunk(b"SSND", true, &[0; 8 + 8 * 2 * 2]),
+		chunk(b"ID3 ", true, tag),
+	]
+	.concat();
+	let size = u32::try_from(4 + chunks.len()).unwrap().to_be_bytes();
+	[&b"FORM"[..], &size, b"AIFF", &chunks].concat()
+}
+
+// A WAV file with no sound in it and the ID3v2 tag `tag` in an `id3 `
+// chunk. It is "RIFF", the size of what follows, "WAVE", and the chunks,
+// with each number's low byte first. `fmt ` says format 1, which is PCM, two
+// channels, 44100 Hz, 176400 bytes a second, four bytes to a sample frame,
+// and 16 bits to a sample. `data` is eight sample frames.
+fn wav(tag: &[u8]) -> Vec<u8> {
+	let format = [
+		&1u16.to_le_bytes()[..],
+		&2u16.to_le_bytes(),
+		&44100u32.to_le_bytes(),
+		&176_400u32.to_le_bytes(),
+		&4u16.to_le_bytes(),
+		&16u16.to_le_bytes(),
+	]
+	.concat();
+	let chunks = [
+		chunk(b"fmt ", false, &format),
+		chunk(b"data", false, &[0; 8 * 2 * 2]),
+		chunk(b"id3 ", false, tag),
+	]
+	.concat();
+	let size = u32::try_from(4 + chunks.len()).unwrap().to_le_bytes();
+	[&b"RIFF"[..], &size, b"WAVE", &chunks].concat()
+}
+
+#[test]
+fn genre_other_formats() {
+	let dir = tmp("genre_other_formats");
+	// ID3v2.3 §4.2.1, Text information frames - details: a reference is "("
+	// and a number from the list of Appendix A and ")". Appendix A, Genre
+	// List from ID3v1, has `Bebob` as genre 85, and the tag reader's own
+	// list has `Bebop` there. The read-only view of a file that is no mp3
+	// shows a reference and a bare number by Appendix A's name, as an mp3
+	// does, and a name the frame holds as text as it is.
+	for (held, shown) in [("(85)", "Bebob"), ("85", "Bebob"), ("Bebop", "Bebop")] {
+		let tag = [text(3, "TIT2", "a title"), text(3, "TCON", held)].concat();
+		let tag = id3(3, 0, &tag);
+		let files = [
+			("aac", [&tag[..], &aac()].concat()),
+			("aiff", aiff(&tag)),
+			("wav", wav(&tag)),
+		];
+		for (format, bytes) in files {
+			let file = dir.join(format!("genre.{format}"));
+			fs::write(&file, bytes).unwrap();
+			let read = Tags::read(&file);
+			assert_eq!(read.format, format);
+			assert_eq!(read.locked.as_deref(), Some(tags::NOT_MP3));
+			assert_eq!(read.field(Field::Title).text, "a title", "{format}");
+			assert_eq!(read.field(Field::Genre).text, shown, "{format}, {held}");
+		}
+	}
+}

@@ -19,12 +19,14 @@ use std::{
 use anyhow::{Result, anyhow, bail, ensure};
 use lofty::{
 	TextEncoding,
+	aac::AacFile,
 	config::{ParseOptions, ParsingMode},
 	file::{AudioFile, FileType, TaggedFile, TaggedFileExt},
 	id3::{
 		v1::GENRES,
 		v2::{CommentFrame, Frame, FrameId, Id3v2Tag, TextInformationFrame},
 	},
+	iff::{aiff::AiffFile, wav::WavFile},
 	mpeg::MpegFile,
 	picture::Picture,
 	probe::Probe,
@@ -390,8 +392,8 @@ impl Tags {
 				let shut = || fixed(path).then(|| UNWRITABLE.into());
 				tags.locked = mp3.locked.map(String::from).or_else(shut);
 			}
-			Ok(Source::Other(file)) => {
-				tags.generic(&file);
+			Ok(Source::Other(file, genre)) => {
+				tags.generic(&file, genre);
 				tags.locked = Some(NOT_MP3.into());
 			}
 			Err(reason) => tags.locked = Some(reason.into()),
@@ -405,14 +407,17 @@ impl Tags {
 	}
 
 	// A file that is not an mp3 shows what the reader's common tag type
-	// gives. That type loses data on a save, and nothing here saves it.
-	fn generic(&mut self, file: &TaggedFile) {
+	// gives. That type loses data on a save, and nothing here saves it. It
+	// holds a genre reference of an ID3v2 tag as the reader's name for it
+	// already, so `genre` is that tag's genre as `Source::read` named it.
+	fn generic(&mut self, file: &TaggedFile, genre: Option<String>) {
 		self.format = format!("{:?}", file.file_type()).to_lowercase();
 		self.length = file.properties().duration();
 		let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else {
 			return;
 		};
 		let old = tag.tag_type() == TagType::Id3v1;
+		let genre = genre.filter(|_| tag.tag_type() == TagType::Id3v2);
 		let text = |key| {
 			let text = tag.get_string(key).unwrap_or_default();
 			line(if old { super::unpadded(text) } else { text })
@@ -437,7 +442,10 @@ impl Tags {
 				// which goes on past Appendix A's end. A byte from there
 				// names no genre.
 				Field::Genre if old => named(&text(ItemKey::Genre)).unwrap_or_default().into(),
-				Field::Genre => text(ItemKey::Genre),
+				Field::Genre => match &genre {
+					Some(genre) => line(genre),
+					None => text(ItemKey::Genre),
+				},
 				Field::Composer => text(ItemKey::Composer),
 				Field::Comment => text(ItemKey::Comment),
 			},
@@ -498,7 +506,7 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<(), SaveError> {
 	let path = real.as_path();
 	let (bytes, mut mp3) = match Source::read(path) {
 		Ok(Source::Mp3(bytes, mp3)) => (bytes, mp3),
-		Ok(Source::Other(_)) => return Err(file(NOT_MP3)),
+		Ok(Source::Other(..)) => return Err(file(NOT_MP3)),
 		Err(reason) => return Err(file(reason)),
 	};
 	if let Some(reason) = mp3.locked {
@@ -879,7 +887,9 @@ impl Copy<'_> {
 enum Source {
 	// An mp3's bytes and what they hold.
 	Mp3(Vec<u8>, Box<Mp3>),
-	Other(TaggedFile),
+	// A file that is no mp3, and the first genre of its ID3v2 tag as `value`
+	// names it, when it is a kind of file whose ID3v2 tag the reader gives.
+	Other(TaggedFile, Option<String>),
 }
 
 impl Source {
@@ -897,12 +907,35 @@ impl Source {
 		}
 		let probe = Probe::open(path).map_err(|_| reason())?;
 		let probe = probe.guess_file_type().map_err(|_| reason())?;
-		if probe.file_type() != Some(FileType::Mpeg) {
-			return probe.read().map(Self::Other).map_err(|_| reason());
+		// The reader's common type holds a genre reference of an ID3v2 tag
+		// as the reader's name for it, as if the tag held that name as
+		// text. So an AAC, an AIFF, and a WAV file are read as their own
+		// types, which give the tag itself. Any other kind is read as the
+		// common type.
+		let other = match probe.file_type() {
+			Some(FileType::Mpeg) => None,
+			Some(FileType::Aac) => Some(Self::other(probe, AacFile::id3v2)),
+			Some(FileType::Aiff) => Some(Self::other(probe, AiffFile::id3v2)),
+			Some(FileType::Wav) => Some(Self::other(probe, WavFile::id3v2)),
+			_ => Some(probe.read().ok().map(|file| Self::Other(file, None))),
+		};
+		if let Some(other) = other {
+			return other.ok_or_else(reason);
 		}
 		let bytes = fs::read(path).map_err(|_| reason())?;
 		let mp3 = Mp3::read(&bytes).ok_or(UNREADABLE)?;
 		Ok(Self::Mp3(bytes, Box::new(mp3)))
+	}
+
+	// The file in `probe` read as `F`, its own type, as the probe's read
+	// would read it. `tag` gives the ID3v2 tag of an `F`.
+	fn other<F: AudioFile + Into<TaggedFile>>(
+		probe: Probe<BufReader<File>>,
+		tag: fn(&F) -> Option<&Id3v2Tag>,
+	) -> Option<Self> {
+		let file = F::read_from(&mut probe.into_inner(), ParseOptions::new()).ok()?;
+		let genre = tag(&file).and_then(|tag| genres(tag).into_iter().next());
+		Some(Self::Other(file.into(), genre))
 	}
 }
 
@@ -1840,26 +1873,31 @@ fn value(tag: &Id3v2Tag, field: Field) -> Value {
 			let shown = comments(tag).next();
 			shown.map_or("".into(), |shown| shown.content.as_ref().into())
 		}
-		// The genre shows by its names, so `(17)` shows as `Rock`. ID3v2.3
-		// §4.2.1, Text information frames - details, has a reference as a
-		// number from the list of Appendix A, and the reader names one from
-		// its own list. A name the reader gives that is no part of the
-		// frame's text is such a name, so it is changed for Appendix A's. A
-		// name the frame holds as text shows as it is.
-		(Field::Genre, Some(Frame::Text(f))) => {
-			let held = f.value.as_bytes().as_ptr_range();
-			let name = |name: &str| match held.contains(&name.as_ptr()) {
-				true => name.into(),
-				false => spec(name.into()),
-			};
-			let names = tag.genres().into_iter().flatten().map(name);
-			names.collect::<Vec<_>>().join("\0").into()
-		}
+		(Field::Genre, _) => genres(tag).join("\0").into(),
 		(_, Some(Frame::Text(f))) => f.value.as_ref().into(),
 		(_, Some(Frame::Timestamp(f))) => f.timestamp.to_string().into(),
 		_ => "".into(),
 	};
 	shown(&text)
+}
+
+// The genres of the reader's tag by their names, so `(17)` is `Rock`.
+// ID3v2.3 §4.2.1, Text information frames - details, has a reference as a
+// number from the list of Appendix A, and the reader names one from its own
+// list. A name the reader gives that is no part of the frame's text is such
+// a name, so it is changed for Appendix A's. A name the frame holds as text
+// stays as it is.
+fn genres(tag: &Id3v2Tag) -> Vec<String> {
+	let id = FrameId::Valid(Cow::Borrowed(Field::Genre.id()));
+	let Some(Frame::Text(f)) = tag.get(&id) else {
+		return Vec::new();
+	};
+	let held = f.value.as_bytes().as_ptr_range();
+	let name = |name: &str| match held.contains(&name.as_ptr()) {
+		true => name.into(),
+		false => spec(name.into()),
+	};
+	tag.genres().into_iter().flatten().map(name).collect()
 }
 
 // The comment frames with an empty description, in the reader's order. The
