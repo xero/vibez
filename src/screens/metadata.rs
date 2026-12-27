@@ -247,11 +247,17 @@ pub fn draw(state: &State, shared: &Shared, cfg: &Settings, area: Rect, buf: &mu
 		let field = Field::ALL.get(n);
 		let edit = field.and_then(|field| edited(&state.edits, *field));
 		let open = state.open.as_ref().filter(|open| Some(&open.0) == field);
-		let marker = match edit {
+		let mut marker = match edit {
 			Some(_) if !sym.unsaved.is_empty() => format!(" {}", sym.unsaved),
 			_ => String::new(),
 		};
-		let left = max.saturating_sub(labels + 2 + width(&marker));
+		let mut left = max.saturating_sub(labels + 2 + width(&marker));
+		// One typed character and the cursor need two cells. An open field
+		// that the marker leaves with fewer takes the marker's cells.
+		if open.is_some() && left < 2 {
+			marker.clear();
+			left = max.saturating_sub(labels + 2);
+		}
 		let value = match open {
 			Some((_, input)) => input.line(left, &sym.cursor),
 			None => cut(edit.unwrap_or(value), left, cfg),

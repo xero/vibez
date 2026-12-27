@@ -4195,6 +4195,31 @@ fn narrow_marker_padded() {
 }
 
 #[test]
+fn narrow_open_edited() {
+	let mut ui = narrow_tags("narrow_open_edited", quiet(), None);
+	let row = |text: &str| format!("│{text:12}│");
+	ui.code(KeyCode::Enter);
+	ui.key('y');
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[2], row("┃ title  … *"));
+	// The marker would leave the open value one cell, which holds the cursor
+	// and nothing typed. So the marker steps aside while the field is open,
+	// and comes back when it closes.
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[2], row("┃ title  ey▏"));
+	ui.key('e');
+	ui.key('x');
+	assert_eq!(ui.rows()[2], row("┃ title  ex▏"));
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[2], row("┃ title  … *"));
+	// One column more leaves the open value two cells beside the marker,
+	// room for a typed character and the cursor, so the marker stays.
+	ui.resize(15, 16);
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[2], "│┃ title  x▏ *│");
+}
+
+#[test]
 fn narrow_cut_zero() {
 	let (_, lists) = folders("narrow_cut_zero", &[("mix", &["a.mp3"])]);
 	let settings = Settings {
