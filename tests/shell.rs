@@ -4220,6 +4220,32 @@ fn narrow_open_edited() {
 }
 
 #[test]
+fn narrow_open_wide() {
+	let mut ui = narrow_tags("narrow_open_wide", quiet(), None);
+	ui.resize(15, 16);
+	ui.code(KeyCode::Enter);
+	for _ in 0..8 {
+		ui.code(KeyCode::Backspace);
+	}
+	ui.key('日');
+	ui.key('本');
+	ui.code(KeyCode::Enter);
+	// A character of two cells and the cursor need three. Beside the marker
+	// the open value has two at 15 and 16 columns, so the marker steps aside
+	// and what is typed shows. A wide character's second cell reads as a
+	// space here.
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[2], "│┃ title  本 ▏ │");
+	ui.key('語');
+	assert_eq!(ui.rows()[2], "│┃ title  語 ▏ │");
+	ui.resize(16, 16);
+	assert_eq!(ui.rows()[2], "│┃ title   語 ▏ │");
+	// At 17 columns the value has its three cells, and the marker stays.
+	ui.resize(17, 16);
+	assert_eq!(ui.rows()[2], "│┃ title   語 ▏ *│");
+}
+
+#[test]
 fn narrow_readonly_name() {
 	let mut ui = narrow_tags("narrow_readonly_name", quiet(), Some(TWO_TAGS));
 	// Beside `read-only` the name would have one cell, and the ellipsis

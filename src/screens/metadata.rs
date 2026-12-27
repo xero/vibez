@@ -71,6 +71,17 @@ fn edited(edits: &[(Field, String)], field: Field) -> Option<&str> {
 	edit.map(|(_, text)| text.as_str())
 }
 
+// The cells an open field needs for its cursor and the character before it.
+// With the cursor at the start, the next typed character gets one cell. A
+// line of no cells holds only the text after the cursor, so what it lacks is
+// the text before.
+fn needs(input: &Input, cursor: &str) -> usize {
+	let after = input.line(0, "");
+	let before = input.text().strip_suffix(after.as_str());
+	let last = before.and_then(|text| text.chars().next_back());
+	width(cursor) + last.map_or(1, |c| width(c.encode_utf8(&mut [0; 4])))
+}
+
 // The rows under line 1, each a label and a value: the ten fields in the
 // order of `Field::ALL`, the other frames, the format, and the length.
 fn rows(tags: &Tags) -> Vec<(&str, Cow<'_, str>)> {
@@ -258,9 +269,9 @@ pub fn draw(state: &State, shared: &Shared, cfg: &Settings, area: Rect, buf: &mu
 			_ => String::new(),
 		};
 		let mut left = max.saturating_sub(labels + 2 + width(&marker));
-		// One typed character and the cursor need two cells. An open field
-		// that the marker leaves with fewer takes the marker's cells.
-		if open.is_some() && left < 2 {
+		// An open field that the marker leaves too few cells to show what is
+		// typed takes the marker's cells.
+		if open.is_some_and(|(_, input)| left < needs(input, &sym.cursor)) {
 			marker.clear();
 			left = max.saturating_sub(labels + 2);
 		}
