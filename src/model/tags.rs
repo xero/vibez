@@ -1631,10 +1631,13 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 	//
 	// The synchsafe walk taken by mistake can still cost a frame its bytes.
 	// ID3v2.4.0-structure §3.3, Padding, forbids padding in a tag with a
-	// footer, and a save writes none. So where the walks differ, a tag with
-	// a footer and $00 bytes in front of it is not walked. By the plain
+	// footer, and a save writes none. So where the walks differ, the
+	// synchsafe walk of a tag with a footer doesn't count when $00 bytes
+	// follow its last frame, and the tag is not walked. By the plain
 	// reading those bytes may be the end of a frame, and a save would cut
-	// them off.
+	// them off. The plain walk stands with $00 bytes behind it. They are
+	// padding by the one reading that counts, and a save that drops them
+	// cuts no frame.
 	//
 	// An edit can cost one too. §4, ID3v2 frame overview, has one size for a
 	// frame, and a tag can walk whole by both readings of it. Then a plain
@@ -1652,11 +1655,10 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 				(safe, plain) => match safe.filter(zeros) {
 					Some(safe) => match frames(rest, version, own, false, true) {
 						Some(loose) if loose.0 != safe.0 && loose.1.len() == safe.1.len() => None,
-						_ => Some(safe),
+						_ => (footer == 0 || safe.1.is_empty()).then_some(safe),
 					},
 					None => plain.filter(zeros),
-				}
-				.filter(|walk| footer == 0 || walk.1.is_empty()),
+				},
 			}
 		}
 		_ => plain,

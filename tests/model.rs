@@ -2617,8 +2617,13 @@ fn footer_padding() {
 	// frame. `frame` builds a v2.3 frame with the plain number.
 	let private = [&b"o\0"[..], &[0xaa; 170], &[0; 128]].concat();
 	let held = |title| [text(4, "TIT2", title), frame(3, "PRIV", &private)].concat();
-	let head = id3(4, 0x10, &held("a title"));
-	let tag = [&head[..], b"3DI", &head[3..10]].concat();
+	// ID3v2.4.0-structure §3.4, ID3v2 footer: the footer is "3DI" and then
+	// the header from its version on.
+	let footered = |frames: &[u8]| {
+		let head = id3(4, 0x10, frames);
+		[&head[..], b"3DI", &head[3..10]].concat()
+	};
+	let tag = footered(&held("a title"));
 	unsure(&mp3(dir.join("footer.mp3"), &tag, b""), Field::Title);
 
 	// With no footer, a save keeps the padding, so the same frames can be
@@ -2631,6 +2636,23 @@ fn footer_padding() {
 	let after = fs::read(&file).unwrap();
 	let tag = id3(4, 0, &held("b title"));
 	assert!(after == [&tag[..], &before[tag.len()..]].concat());
+	assert!(clean(&dir));
+
+	// A footered tag that only the plain walk reads can be edited too. This
+	// private frame is $AA to its end, so nothing ends it 172 bytes in, and
+	// its 300 bytes are the frame's by the one reading that walks. The 20
+	// $00 bytes in front of the footer are padding, and a save that drops
+	// them cuts no frame. It writes the frame behind a synchsafe size.
+	let private = [&b"o\0"[..], &[0xaa; 298]].concat();
+	let plain = [text(4, "TIT2", "a title"), frame(3, "PRIV", &private)].concat();
+	let old = footered(&[&plain[..], &[0; 20]].concat());
+	let file = mp3(dir.join("plain.mp3"), &old, b"");
+	let before = fs::read(&file).unwrap();
+	assert_eq!(Tags::read(&file).locked, None);
+	tags::save(&file, &edits(&[(Field::Title, "b title")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let tag = footered(&[text(4, "TIT2", "b title"), frame(4, "PRIV", &private)].concat());
+	assert!(after == [&tag[..], &before[old.len()..]].concat());
 	assert!(clean(&dir));
 }
 
