@@ -3557,3 +3557,20 @@ fn clear_comment_repeat() {
 		assert!(clean(&dir));
 	}
 }
+
+#[test]
+fn genre_past_125_other() {
+	let dir = tmp("genre_past_125_other");
+	// ID3v2.3 Appendix A, Genre List from ID3v1, ends with Dance Hall at
+	// 125. The tag reader's list goes on to 191, and a byte past Appendix
+	// A's end names no genre. A file that is no mp3 shows none for it, as
+	// `v1_only` has an mp3 with only an ID3v1 tag show none.
+	for (byte, name) in [(125, "Dance Hall"), (126, ""), (191, ""), (255, "")] {
+		let file = dir.join(format!("genre{byte}.aac"));
+		fs::write(&file, [aac(), old_tag("1990", 5, byte)].concat()).unwrap();
+		let read = Tags::read(&file);
+		assert_eq!(read.format, "aac");
+		assert_eq!(read.field(Field::Title).text, "old title", "{byte}");
+		assert_eq!(read.field(Field::Genre).text, name, "{byte}");
+	}
+}

@@ -433,8 +433,10 @@ impl Tags {
 				Field::Date => Some(text(ItemKey::RecordingDate))
 					.filter(|date| !date.is_empty())
 					.unwrap_or_else(|| text(ItemKey::Year)),
-				// The reader names an ID3v1 tag's genre byte from its own list.
-				Field::Genre if old => spec(text(ItemKey::Genre)),
+				// The reader names an ID3v1 tag's genre byte from its own list,
+				// which goes on past Appendix A's end. A byte from there
+				// names no genre.
+				Field::Genre if old => named(&text(ItemKey::Genre)).unwrap_or_default().into(),
 				Field::Genre => text(ItemKey::Genre),
 				Field::Composer => text(ItemKey::Composer),
 				Field::Comment => text(ItemKey::Comment),
@@ -616,11 +618,17 @@ fn denied(err: io::Error) -> anyhow::Error {
 // The name ID3v2.3 Appendix A, Genre List from ID3v1, gives the genre that
 // the reader's list calls `name`. The two lists spell some of the 126
 // differently. The reader's list goes on past Appendix A's end, and a name
-// from there stays as it is, since Appendix A has none for it.
+// from there has none in Appendix A, which is `None`.
+fn named(name: &str) -> Option<&'static str> {
+	let at = GENRES.iter().position(|genre| *genre == name)?;
+	OLD_GENRES.get(at).copied()
+}
+
+// A genre the reader named for a number in an ID3v2 tag, by Appendix A's
+// name. A name from past Appendix A's end stays as it is, since Appendix A
+// has none for it.
 fn spec(name: String) -> String {
-	let at = GENRES.iter().position(|genre| *genre == name);
-	let old = at.and_then(|at| OLD_GENRES.get(at));
-	old.map_or(name, |old| (*old).into())
+	named(&name).map_or(name, Into::into)
 }
 
 // The names of a genre as the reader takes them from a typed text, so `17`
