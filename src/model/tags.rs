@@ -59,6 +59,11 @@ pub const AUDIO_NOT_SAVED: &str = "not saved, the copy's audio changed";
 /// Why a save is refused when the file is locked, or when it can't be opened
 /// for writing. The save makes no copy of such a file.
 pub const FILE_LOCKED: &str = "not saved, the file is locked or read-only";
+/// Why a save is refused when its copy can't be opened for writing. The copy
+/// has the file's permission bits and the user for its owner, so the owner's
+/// bits decide. A file that opens for writing through its group's bits or
+/// everyone's passes the check behind [`FILE_LOCKED`] and is refused here.
+pub const COPY_DENIED: &str = "not saved, the file's owner has no write permission";
 /// Why a save is refused when the tag would be larger than its size field
 /// can say.
 pub const TOO_LARGE: &str = "not saved, the tag is too large";
@@ -590,6 +595,17 @@ fn fixed(path: &Path) -> bool {
 	!open
 }
 
+// Why the open of a save's copy for writing failed. The system's "permission
+// denied" says nothing of the owner's bits that cause it there, so that one
+// failure gets the save's own reason. Any other stays the system's error,
+// which `save` words.
+fn denied(err: io::Error) -> anyhow::Error {
+	match err.kind() {
+		io::ErrorKind::PermissionDenied => anyhow!(COPY_DENIED),
+		_ => err.into(),
+	}
+}
+
 // The names of a genre as the reader takes them from a typed text, so `17`
 // and `(17)` are both `Rock`.
 fn genre(text: &str) -> String {
@@ -764,7 +780,8 @@ impl Copy<'_> {
 		// bytes are then written anew. The tag goes to the start of the
 		// file, and the bytes that led it follow it, so none is lost.
 		fs::copy(path, self.tmp)?;
-		let mut copy = OpenOptions::new().read(true).write(true).open(self.tmp)?;
+		let copy = OpenOptions::new().read(true).write(true).open(self.tmp);
+		let mut copy = copy.map_err(denied)?;
 		copy.set_len(0)?;
 		let new = self.old.map(|old| set_old(*old, self.edits));
 		for part in [tag, self.lead, &self.rest[..at]] {
@@ -1714,5 +1731,24 @@ fn told(language: [u8; 3], description: &str, content: &str) -> String {
 	match description {
 		"" => format!("{language}: {content}"),
 		_ => format!("{language} {description}: {content}"),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn copy_denied() {
+		// No test can make the copy of a file that another user owns, so the
+		// choice of the reason is checked here.
+		let err = denied(io::ErrorKind::PermissionDenied.into());
+		assert_eq!(format!("{err:#}"), COPY_DENIED);
+		assert!(err.downcast_ref::<io::Error>().is_none());
+		// Any other failure is still the system's error, and `save` puts
+		// "not saved, " in front of its text.
+		let err = denied(io::ErrorKind::NotFound.into());
+		let kind = err.downcast_ref::<io::Error>().map(io::Error::kind);
+		assert_eq!(kind, Some(io::ErrorKind::NotFound));
 	}
 }

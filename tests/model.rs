@@ -3154,3 +3154,34 @@ fn trim_v2_kept() {
 	assert_eq!(read.field(Field::Title).text, "a title  ");
 	assert_eq!(read.field(Field::Artist).text, "an artist ");
 }
+
+#[cfg(unix)]
+#[test]
+fn copy_dir_denied() {
+	use std::os::unix::fs::PermissionsExt;
+	let dir = tmp("copy_dir_denied").join("shut");
+	fs::create_dir(&dir).unwrap();
+	let file = mp3(dir.join("v3.mp3"), &id3(3, 0, &rich(3)), b"");
+	let mode = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+	// As in `save_bare_error`, the folder takes no new file. The system
+	// denies the save its copy there, a step before the save opens the copy
+	// for writing.
+	mode(0o555);
+	// File modes don't hold the superuser, whose save would land.
+	let Err(denied) = fs::write(dir.join("probe"), b"") else {
+		mode(0o755);
+		return;
+	};
+	let err = tags::save(&file, &edits(&[(Field::Title, "new title")]));
+	mode(0o755);
+	// Only the open of the copy gives the reason of a copy that can't be
+	// written. Permission denied at any other step keeps the system's text.
+	assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
+	match err.unwrap_err() {
+		tags::SaveError::File(_, why) => {
+			assert_eq!(why, format!("not saved, {denied}"));
+			assert_ne!(why, tags::COPY_DENIED);
+		}
+		other => panic!("{other}"),
+	}
+}
