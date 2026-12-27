@@ -3185,3 +3185,62 @@ fn copy_dir_denied() {
 		other => panic!("{other}"),
 	}
 }
+
+#[test]
+fn clear_comment_next() {
+	let dir = tmp("clear_comment_next");
+	// ID3v2.3 §4.11, Comments: a tag may hold more than one comment frame,
+	// "but only one with the same language and content descriptor".
+	// ID3v2.2.0 §4.11 and ID3v2.4.0-frames §4.10 say the same. These two
+	// differ in their language, and neither has a description.
+	for version in [2, 3, 4] {
+		let (title, head) = if version == 2 {
+			("TT2", 6)
+		} else {
+			("TIT2", 10)
+		};
+		let german = comment(version, "deu", "", "zweiter");
+		let tag = [
+			text(version, title, "a title"),
+			comment(version, "eng", "", "a comment"),
+			german.clone(),
+		]
+		.concat();
+		let file = mp3(
+			dir.join(format!("v{version}.mp3")),
+			&id3(version, 0, &tag),
+			b"",
+		);
+		// What the comment field shows, each row's text, and the body of
+		// each comment frame in the file.
+		let shown = || {
+			let read = Tags::read(&file);
+			assert_eq!(read.locked, None, "v2.{version}");
+			let rows: Vec<_> = read.rows.iter().map(|row| row.text.clone()).collect();
+			let saved = frames(&fs::read(&file).unwrap()).2;
+			let comments = saved.into_iter().filter(|(id, _)| id.starts_with("COM"));
+			let comments: Vec<_> = comments.map(|(_, body)| body).collect();
+			(read.field(Field::Comment).text.clone(), rows, comments)
+		};
+		let (comment, rows, _) = shown();
+		assert_eq!(
+			(&comment[..], rows),
+			("a comment", vec!["deu: zweiter".into()])
+		);
+
+		// A clear removes the comment the field shows. The German one keeps
+		// its frame, and it is the field's comment now and no row.
+		tags::save(&file, &edits(&[(Field::Comment, "")])).unwrap();
+		let (comment, rows, comments) = shown();
+		assert_eq!((&comment[..], rows), ("zweiter", vec![]), "v2.{version}");
+		assert_eq!(comments, [&german[head..]], "v2.{version}");
+
+		// A second clear removes that one, and the tag holds no comment.
+		tags::save(&file, &edits(&[(Field::Comment, "")])).unwrap();
+		let (comment, rows, comments) = shown();
+		assert_eq!((&comment[..], rows), ("", vec![]), "v2.{version}");
+		assert_eq!(comments, [&[][..]; 0], "v2.{version}");
+		assert_eq!(Tags::read(&file).field(Field::Title).text, "a title");
+		assert!(clean(&dir));
+	}
+}

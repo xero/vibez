@@ -808,6 +808,10 @@ impl Copy<'_> {
 			// back as `Rock`.
 			let typed = match field {
 				Field::Genre => genre(text),
+				// A clear removes the comment the field shows. A comment in
+				// another language keeps its frame, and the field shows it
+				// next.
+				Field::Comment if text.is_empty() => self.new.comment(),
 				_ => text.clone(),
 			};
 			let label = field.label();
@@ -1107,6 +1111,16 @@ impl Walk {
 		self.frames.iter().filter(left).map(row).collect()
 	}
 
+	// What the comment field shows of this tag: the text of its first comment
+	// frame with an empty description, as one line.
+	fn comment(&self) -> String {
+		let ids = Field::Comment.ids(self.version);
+		let named = self.frames.iter();
+		let mut named = named.filter(|frame| ids.contains(&&frame.id[..]));
+		let first = named.find_map(|frame| bare(self.version, frame));
+		line(&first.and_then(|(_, text)| text).unwrap_or_default())
+	}
+
 	// The tag's bytes with `frames` in it: the header, the frames, the
 	// padding as $00 bytes, and the footer when the tag had one. A tag with
 	// no frame is no bytes, because ID3v2.3 §3.3, ID3v2 frame overview,
@@ -1279,7 +1293,9 @@ fn plain(version: u8, frame: &Held) -> Option<Cow<'_, [u8]>> {
 // comment is the first comment frame with an empty description. ID3v2.3
 // §4.11, Comments, allows one comment to a language and a description, and
 // the reader keeps one of a set that repeats both, so every such repeat of
-// the comment counts as the comment.
+// the comment counts as the comment. A comment with an empty description in
+// another language is no part of the field. An edit leaves it, and it is the
+// comment once a clear has removed the frames in front of it.
 fn spots(version: u8, frames: &[Held], field: Field) -> Vec<usize> {
 	let ids = field.ids(version);
 	let named = frames.iter().enumerate();
@@ -1287,24 +1303,28 @@ fn spots(version: u8, frames: &[Held], field: Field) -> Vec<usize> {
 	if field != Field::Comment {
 		return named.map(|(at, _)| at).collect();
 	}
-	// The language of a comment whose description is empty. The body is an
-	// encoding byte, a language of three bytes, a description that a
-	// terminator ends, and the text.
-	let language = |frame: &Held| {
-		let body = plain(version, frame)?;
-		let [encoding, a, b, c, rest @ ..] = &body[..] else {
-			return None;
-		};
-		let (about, _) = split(*encoding, rest)?;
-		decode(*encoding, about, None)?
-			.is_empty()
-			.then_some([*a, *b, *c])
-	};
-	let bare = named.filter_map(|(at, frame)| Some((at, language(frame)?)));
-	let bare: Vec<_> = bare.collect();
-	let first = bare.first().map(|(_, language)| *language);
-	let same = bare.iter().filter(|(_, language)| Some(*language) == first);
+	let found = named.filter_map(|(at, frame)| Some((at, bare(version, frame)?.0)));
+	let found: Vec<_> = found.collect();
+	let first = found.first().map(|(_, language)| *language);
+	let same = found
+		.iter()
+		.filter(|(_, language)| Some(*language) == first);
 	same.map(|(at, _)| *at).collect()
+}
+
+// The language of a comment frame whose description is empty, and its text
+// when that decodes. The body is an encoding byte, a language of three
+// bytes, a description that a terminator ends, and the text. A text in
+// UTF-16 with no byte order mark is read in the description's order, as the
+// reader reads it. `None` is any other frame.
+fn bare(version: u8, frame: &Held) -> Option<([u8; 3], Option<String>)> {
+	let body = plain(version, frame)?;
+	let [encoding, a, b, c, rest @ ..] = &body[..] else {
+		return None;
+	};
+	let (about, said) = split(*encoding, rest)?;
+	let none = decode(*encoding, about, None)?.is_empty();
+	none.then(|| ([*a, *b, *c], decode(*encoding, said, mark(about))))
 }
 
 // A fresh frame of a tag of `version`, with no flag set. ID3v2.2.0 §3.2,
