@@ -72,14 +72,10 @@ fn edited(edits: &[(Field, String)], field: Field) -> Option<&str> {
 }
 
 // The cells an open field needs for its cursor and the character before it.
-// With the cursor at the start, the next typed character gets one cell. A
-// line of no cells holds only the text after the cursor, so what it lacks is
-// the text before.
+// With the cursor at the start, the next typed character gets one cell.
 fn needs(input: &Input, cursor: &str) -> usize {
-	let after = input.line(0, "");
-	let before = input.text().strip_suffix(after.as_str());
-	let last = before.and_then(|text| text.chars().next_back());
-	width(cursor) + last.map_or(1, |c| width(c.encode_utf8(&mut [0; 4])))
+	let before = input.before();
+	width(cursor) + before.map_or(1, |c| width(c.encode_utf8(&mut [0; 4])))
 }
 
 // The rows under line 1, each a label and a value: the ten fields in the

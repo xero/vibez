@@ -66,6 +66,11 @@ impl Input {
 		&self.text
 	}
 
+	/// The character before the cursor, when the cursor isn't at the start.
+	pub fn before(&self) -> Option<char> {
+		self.text[..byte(&self.text, self.at)].chars().next_back()
+	}
+
 	/// Takes a key that types a character, moves the cursor, or deletes the
 	/// character before it. Any other key does nothing here, so Enter and Esc
 	/// are the caller's.
