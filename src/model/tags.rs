@@ -1622,19 +1622,29 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 	// tag, so the frames are walked both ways. Sizes under 128 read the same
 	// both ways. Where the two walks differ, a walk counts only when nothing
 	// but $00 follows its last frame. The synchsafe walk is the document's,
-	// so it is taken first. Taking it by mistake loses nothing, because a
-	// save writes each size with the bytes the file holds, and $00 bytes
-	// where the walk found them. The plain walk is the longer one, and
-	// taking it by mistake would fold the frames behind a frame into that
-	// frame's body. So `frames` gives a plain walk only for a tag that reads
-	// no other way, and a tag that neither walk proves is not walked.
+	// so it is taken first. A save writes each size with the bytes the file
+	// holds, and $00 bytes where the walk found them. The plain walk is the
+	// longer one, and taking it by mistake would fold the frames behind a
+	// frame into that frame's body. So `frames` gives a plain walk only for
+	// a tag that reads no other way, and a tag that neither walk proves is
+	// not walked.
+	//
+	// The synchsafe walk taken by mistake can still cost a frame its bytes.
+	// ID3v2.4.0-structure §3.3, Padding, forbids padding in a tag with a
+	// footer, and a save writes none. So where the walks differ, a tag with
+	// a footer and $00 bytes in front of it is not walked. By the plain
+	// reading those bytes may be the end of a frame, and a save would cut
+	// them off.
 	let plain = frames(rest, version, own, false);
 	let (frames, padding) = match version {
 		4 => {
 			let zeros = |walk: &(Vec<Held>, &[u8])| walk.1.iter().all(|byte| *byte == 0);
 			match (frames(rest, version, own, true), plain) {
 				(Some(safe), Some(plain)) if safe.0 == plain.0 => Some(safe),
-				(safe, plain) => safe.filter(zeros).or(plain.filter(zeros)),
+				(safe, plain) => safe
+					.filter(zeros)
+					.or(plain.filter(zeros))
+					.filter(|walk| footer == 0 || walk.1.is_empty()),
 			}
 		}
 		_ => plain,

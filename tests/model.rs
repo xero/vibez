@@ -2606,6 +2606,35 @@ fn odd_id() {
 }
 
 #[test]
+fn footer_padding() {
+	let dir = tmp("footer_padding");
+	// ID3v2.4.0-structure §3.3, Padding: a tag "MUST NOT have any padding
+	// when a tag footer is added to the tag". The private frame's size is
+	// $00 00 01 2C, which is 300 as a plain number and 172 as a synchsafe
+	// integer, and the last 128 bytes of the 300 are $00. They are the
+	// frame's own by the first reading and padding by the second. A save
+	// writes a footered tag with no padding, so it would cut them out of the
+	// frame. `frame` builds a v2.3 frame with the plain number.
+	let private = [&b"o\0"[..], &[0xaa; 170], &[0; 128]].concat();
+	let held = |title| [text(4, "TIT2", title), frame(3, "PRIV", &private)].concat();
+	let head = id3(4, 0x10, &held("a title"));
+	let tag = [&head[..], b"3DI", &head[3..10]].concat();
+	unsure(&mp3(dir.join("footer.mp3"), &tag, b""), Field::Title);
+
+	// With no footer, a save keeps the padding, so the same frames can be
+	// edited. The saved tag is the old one with the new title, byte for
+	// byte, so the frame has its 128 bytes by either reading.
+	let file = mp3(dir.join("none.mp3"), &id3(4, 0, &held("a title")), b"");
+	let before = fs::read(&file).unwrap();
+	assert_eq!(Tags::read(&file).locked, None);
+	tags::save(&file, &edits(&[(Field::Title, "b title")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let tag = id3(4, 0, &held("b title"));
+	assert!(after == [&tag[..], &before[tag.len()..]].concat());
+	assert!(clean(&dir));
+}
+
+#[test]
 fn frame_flags() {
 	let dir = tmp("frame_flags");
 	// ID3v2.3 §3.3.1, Frame header flags, has the status flags as
