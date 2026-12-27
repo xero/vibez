@@ -3419,3 +3419,47 @@ fn list_display() {
 	assert_eq!(read.field(Field::Title).text, "one two");
 	assert_eq!(read.field(Field::Artist).text, "one");
 }
+
+#[test]
+fn v1_break_save() {
+	let dir = tmp("v1_break_save");
+	// ID3v2.2.0 §A.2, ID3v1 Implementation, has a string field as
+	// ISO-Latin 1 data and says nothing of a line break in one. This title
+	// holds one, so it shows with a space there and can't be edited.
+	let mut old = old_tag("1990", 5, 17);
+	assert_eq!(old[3..12], b"old title"[..]);
+	old[6] = b'\n';
+	let file = mp3(dir.join("old.mp3"), b"", &old);
+	let title = |file: &Path| Tags::read(file).field(Field::Title).clone();
+	let locked = Some(tags::LINE_BREAK);
+	assert_eq!(
+		(title(&file).text, title(&file).locked),
+		("old title".into(), locked)
+	);
+
+	// The first save carries each value into the new v2.4 tag as it shows,
+	// so the title's frame holds the space. ID3v2.4.0-structure §4, ID3v2
+	// frame overview: "If nothing else is said newline character is
+	// forbidden", and ID3v2.4.0-frames §4.2, Text information frames, says
+	// nothing else of a text frame.
+	tags::save(&file, &edits(&[(Field::Album, "new album")])).unwrap();
+	let after = fs::read(&file).unwrap();
+	let (version, _, saved) = frames(&after);
+	assert_eq!(
+		(version, held(&saved, "TIT2")),
+		(4, vec!["old title".into()])
+	);
+	// The ID3v1 tag keeps the line break, and the title is read from the new
+	// tag, so it can be edited from now on.
+	assert_eq!(
+		after[after.len() - 125..after.len() - 116],
+		b"old\ntitle"[..]
+	);
+	assert_eq!(
+		(title(&file).text, title(&file).locked),
+		("old title".into(), None)
+	);
+	tags::save(&file, &edits(&[(Field::Title, "new title")])).unwrap();
+	assert_eq!(title(&file).text, "new title");
+	assert!(clean(&dir));
+}
