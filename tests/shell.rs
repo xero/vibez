@@ -4156,6 +4156,74 @@ fn narrow_tag_pane() {
 	assert_eq!(ui.rows()[5], "│┃ album arti…  converge …│");
 }
 
+/// The smallest pane, 14 columns, on the tag screen of `a.mp3`, whose title
+/// is `jane doe`.
+fn narrow_tags(test: &str, settings: Settings, locked: Option<&str>) -> Ui {
+	let (music, _) = folders(test, &[]);
+	let a = music.join("a.mp3");
+	let mut ui = Ui::new(14, 16, settings);
+	ui.leader('n');
+	let (player, _sent) = mpsc::channel();
+	ui.app.load(player, vec![a.clone()]);
+	ui.app
+		.update(Event::Player(player::Event::Track(0)), ui.now);
+	let mut sheet = Tags {
+		path: a,
+		locked: locked.map(String::from),
+		..Tags::default()
+	};
+	sheet.fields[Field::Title as usize].text = "jane doe".into();
+	ui.app.update(Event::Sheet(Box::new(sheet)), ui.now);
+	ui.draw();
+	ui
+}
+
+#[test]
+fn narrow_marker_padded() {
+	let settings = Settings {
+		pane: Pane { padding: 1 },
+		..quiet()
+	};
+	let mut ui = narrow_tags("narrow_marker_padded", settings, None);
+	ui.code(KeyCode::Enter);
+	ui.key('x');
+	ui.code(KeyCode::Enter);
+	// A row has 8 cells after its bar: 4 for the label, 2 before the value,
+	// and 2 for the marker. The unsaved value has none, and a cut with no
+	// room draws nothing, so the marker ends the row.
+	assert_eq!(ui.rows()[3], "│ ┃ tit…   * │");
+}
+
+#[test]
+fn narrow_cut_zero() {
+	let (_, lists) = folders("narrow_cut_zero", &[("mix", &["a.mp3"])]);
+	let settings = Settings {
+		pane: Pane { padding: 2 },
+		library: config::Library {
+			path: None,
+			playlists: Some(lists),
+			defaulted: false,
+		},
+		..quiet()
+	};
+	let (mut ui, _) = browsing(14, 16, settings);
+	ui.code(KeyCode::Enter);
+	// The header has 8 cells, and the back mark and `Esc` take them all. The
+	// list's name has none, and draws nothing.
+	assert_eq!(ui.rows()[3], "│  ‹   Esc   │");
+	// An ellipsis of three cells doesn't fit one cell or two, so nothing is
+	// drawn there either. Three cells hold the name whole.
+	ui.app.settings.symbols.ellipsis = "...".into();
+	for (width, header) in [
+		(15, "│  ‹   Esc    │"),
+		(16, "│  ‹   Esc     │"),
+		(17, "│  ‹ mix  Esc   │"),
+	] {
+		ui.resize(width, 16);
+		assert_eq!(ui.rows()[3], header);
+	}
+}
+
 #[test]
 fn held_bad_value() {
 	let (music, _) = folders("held_bad_value", &[]);

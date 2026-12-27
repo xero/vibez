@@ -24,13 +24,16 @@ pub(super) fn width(text: &str) -> usize {
 	Span::raw(text).width()
 }
 
-// A text too wide for `max` cells is cut, and ends in the ellipsis.
+// A text too wide for `max` cells is cut, and ends in the ellipsis. Cells too
+// few for the ellipsis hold nothing, so a cut never draws past its cells.
 pub(super) fn cut(text: &str, max: usize, cfg: &Settings) -> String {
 	if width(text) <= max {
 		return text.into();
 	}
 	let ellipsis = &cfg.symbols.ellipsis;
-	let mut room = max.saturating_sub(width(ellipsis));
+	let Some(mut room) = max.checked_sub(width(ellipsis)) else {
+		return String::new();
+	};
 	let mut kept = String::new();
 	for c in text.chars() {
 		let cells = width(c.encode_utf8(&mut [0; 4]));
