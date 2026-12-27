@@ -6133,6 +6133,50 @@ fn idle_after_pause() {
 }
 
 #[test]
+fn silence_stays() {
+	let mut ui = Ui::new(42, 12, quiet());
+	for _ in 0..3 {
+		ui.leader('n');
+	}
+	let inner = Rect::new(1, 1, 40, 10);
+	let idle = format!("│{:40}│", "synesthesia");
+	let hear = |ui: &mut Ui, event| {
+		ui.app.update(Event::Player(event), ui.now);
+		ui.draw();
+	};
+	// A second of a playing track's sound, at 60 sample events a second.
+	hear(&mut ui, player::Event::State(State::Playing));
+	for _ in 0..3 {
+		play(&mut ui);
+	}
+	assert!(!inked(&ui, inner).is_empty());
+
+	// A playing track that falls silent sends a second of zeros and then no
+	// sample event, and it never says the sound is over. The pane draws the
+	// sound all the while and never its idle text.
+	let silence = || player::Event::Samples {
+		rate: 44100,
+		channels: 2,
+		samples: vec![0.0; 1470],
+	};
+	for event in 0..60 {
+		hear(&mut ui, silence());
+		assert_ne!(ui.rows()[1], idle, "event {event}");
+	}
+
+	// By the end of that second every bar has fallen, so the bars and the
+	// mirror draw no cell. That frame stays until the sound comes back, and
+	// the pane still doesn't name its screen.
+	for mode in [synesthesia::Mode::Bars, synesthesia::Mode::Mirror] {
+		ui.app.settings.synesthesia.mode = mode;
+		ui.draw();
+		assert_eq!(inked(&ui, inner), [], "{mode:?}");
+		assert_ne!(ui.rows()[1], idle, "{mode:?}");
+	}
+	assert_eq!(ui.app.shared.state, State::Playing);
+}
+
+#[test]
 fn synesthesia_keys() {
 	let settings = Settings {
 		border: bordered(),
