@@ -115,6 +115,8 @@ impl Plan {
 	/// cava refuses: a channel count other than 1 or 2, no rate, no bars or
 	/// more than the shorter transform has bins, a cut-off under 1, a low
 	/// cut-off at or over the high one, and a high one over half the rate.
+	/// `None` too for a band that leaves a bar with no bin, which cava
+	/// takes.
 	pub fn new(
 		bars: usize,
 		rate: u32,
@@ -199,6 +201,13 @@ impl Plan {
 			// The cut-off the bar really has, now that it sits on a bin.
 			let top = if n < bass_bars { bass_size } else { size };
 			cut_off[n] = lower[n] as f32 / (top as f32 / 2.0) * (rate as f32 / 2.0);
+		}
+		// This refusal isn't cava's. At a very low rate the bars reach the
+		// top bin before they run out, and a bar from there on has no bin.
+		// Its mean below would divide by none and make a bar that isn't a
+		// number.
+		if (0..bars).any(|n| upper[n] < lower[n]) {
+			return None;
 		}
 
 		// The transforms give very large numbers, and the constant brings

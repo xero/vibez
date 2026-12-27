@@ -124,7 +124,8 @@ impl Sound {
 
 // The parts of an analyzer that are built for one sample rate.
 struct Tuned {
-	// `None` at a rate so low that its top cut-off isn't over the low one.
+	// `None` at a rate so low that its top cut-off isn't over the low one,
+	// or that one of its bars gets no FFT bin.
 	plan: Option<cava::Plan>,
 	levels: Levels,
 }

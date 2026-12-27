@@ -229,6 +229,48 @@ fn low_rate() {
 }
 
 #[test]
+fn low_rate_bins() {
+	// The plan `analyzer.rs` builds at a rate under 20000 Hz, as `low_rate`
+	// has it, and a short block of a tone at nine tenths of its top
+	// cut-off, the same on both sides.
+	let high = |rate: u32| (rate / 2).saturating_sub(1);
+	let tone = |rate: u32| -> Vec<f32> {
+		let step = 2.0 * PI * 0.9 * f64::from(high(rate)) / f64::from(rate);
+		let side = |t: u32| (0.5 * (step * f64::from(t)).sin()) as f32;
+		(0..64).flat_map(|t| [side(t); 2]).collect()
+	};
+	// A bar that isn't a number is in no range.
+	let whole = |bar: &f64| (0.0..=1.0).contains(bar);
+
+	// Every rate that gets a plan gives whole bars from the first call on.
+	// A plan with a bar that has no FFT bin gives that bar no number.
+	let mut broken = Vec::new();
+	for rate in 1..=2000 {
+		let Some(mut plan) = Plan::new(128, rate, 2, true, 0.77, 50, high(rate)) else {
+			continue;
+		};
+		let block: Vec<f64> = tone(rate).iter().map(|s| f64::from(*s) * 32768.0).collect();
+		if !plan.execute(&block).iter().all(whole) {
+			broken.push(rate);
+		}
+	}
+	assert!(broken.is_empty(), "{broken:?}");
+
+	// One sample event through the analyzer. 105 and 237 Hz leave a bar with
+	// no bin, so they have no bars, as a rate too low for any plan has none.
+	// 134 and 238 Hz give every bar a bin and have all 128 a channel.
+	for (rate, bars) in [(105, 0), (134, 128), (237, 0), (238, 128)] {
+		let mut analyzer = Analyzer::default();
+		analyzer.feed(rate, 2, &tone(rate));
+		let sound = analyzer.sound();
+		assert_eq!(sound.left.len(), bars, "{rate} Hz");
+		assert_eq!(sound.right.len(), bars, "{rate} Hz");
+		let mut all = sound.left.iter().chain(&sound.right);
+		assert!(all.all(whole), "{rate} Hz");
+	}
+}
+
+#[test]
 fn high_rate() {
 	// A tenth of a second of a constant signal at 60 events a second.
 	// Lorenz's loudness is the mean size of the newest twentieth of a second
