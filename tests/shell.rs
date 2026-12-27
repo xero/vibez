@@ -4246,6 +4246,27 @@ fn narrow_open_wide() {
 }
 
 #[test]
+fn narrow_open_mark() {
+	let mut ui = narrow_tags("narrow_open_mark", quiet(), None);
+	ui.code(KeyCode::Enter);
+	ui.key('\u{301}');
+	ui.code(KeyCode::Enter);
+	// A combining mark takes no cell and draws on the `e` before it, so `e`
+	// is the character the open value has to show. Beside the marker the
+	// value has one cell, which holds the cursor alone, so the marker steps
+	// aside.
+	ui.code(KeyCode::Enter);
+	assert_eq!(ui.rows()[2], "│┃ title  oe\u{301}▏│");
+	// A voiced sound mark takes no cell either, and the `か` under it takes
+	// two. With the cursor that is three, and beside the marker the value
+	// has two at 15 columns.
+	ui.key('か');
+	ui.key('\u{3099}');
+	ui.resize(15, 16);
+	assert_eq!(ui.rows()[2], "│┃ title  e\u{301}か\u{3099} ▏│");
+}
+
+#[test]
 fn narrow_readonly_name() {
 	let mut ui = narrow_tags("narrow_readonly_name", quiet(), Some(TWO_TAGS));
 	// Beside `read-only` the name would have one cell, and the ellipsis

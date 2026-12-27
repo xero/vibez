@@ -72,10 +72,13 @@ fn edited(edits: &[(Field, String)], field: Field) -> Option<&str> {
 }
 
 // The cells an open field needs for its cursor and the character before it.
-// With the cursor at the start, the next typed character gets one cell.
+// A code point of no cells, such as a combining mark, draws on the character
+// before it, so the last one that takes a cell is measured. With none before
+// the cursor, the next typed character gets one cell.
 fn needs(input: &Input, cursor: &str) -> usize {
-	let before = input.before();
-	width(cursor) + before.map_or(1, |c| width(c.encode_utf8(&mut [0; 4])))
+	let before = input.before().chars().rev();
+	let mut cells = before.map(|c| width(c.encode_utf8(&mut [0; 4])));
+	width(cursor) + cells.find(|&cells| cells > 0).unwrap_or(1)
 }
 
 // The rows under line 1, each a label and a value: the ten fields in the
