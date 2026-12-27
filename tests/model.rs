@@ -2643,17 +2643,24 @@ fn footer_padding() {
 	// its 300 bytes are the frame's by the one reading that walks. The 20
 	// $00 bytes in front of the footer are padding, and a save that drops
 	// them cuts no frame. It writes the frame behind a synchsafe size.
+	//
+	// So can one that the plain reading can't walk. The second file's frame
+	// has the synchsafe size, $00 00 02 2C, which is 556 as a plain number,
+	// and 556 bytes run past the tag. The 20 $00 bytes can be no frame's end
+	// there either.
 	let private = [&b"o\0"[..], &[0xaa; 298]].concat();
-	let plain = [text(4, "TIT2", "a title"), frame(3, "PRIV", &private)].concat();
-	let old = footered(&[&plain[..], &[0; 20]].concat());
-	let file = mp3(dir.join("plain.mp3"), &old, b"");
-	let before = fs::read(&file).unwrap();
-	assert_eq!(Tags::read(&file).locked, None);
-	tags::save(&file, &edits(&[(Field::Title, "b title")])).unwrap();
-	let after = fs::read(&file).unwrap();
-	let tag = footered(&[text(4, "TIT2", "b title"), frame(4, "PRIV", &private)].concat());
-	assert!(after == [&tag[..], &before[old.len()..]].concat());
-	assert!(clean(&dir));
+	for (name, sizes) in [("plain.mp3", 3), ("short.mp3", 4)] {
+		let old = [text(4, "TIT2", "a title"), frame(sizes, "PRIV", &private)].concat();
+		let old = footered(&[&old[..], &[0; 20]].concat());
+		let file = mp3(dir.join(name), &old, b"");
+		let before = fs::read(&file).unwrap();
+		assert_eq!(Tags::read(&file).locked, None, "{name}");
+		tags::save(&file, &edits(&[(Field::Title, "b title")])).unwrap();
+		let after = fs::read(&file).unwrap();
+		let tag = footered(&[text(4, "TIT2", "b title"), frame(4, "PRIV", &private)].concat());
+		assert!(after == [&tag[..], &before[old.len()..]].concat(), "{name}");
+		assert!(clean(&dir));
+	}
 }
 
 #[test]
