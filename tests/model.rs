@@ -3463,3 +3463,97 @@ fn v1_break_save() {
 	assert_eq!(title(&file).text, "new title");
 	assert!(clean(&dir));
 }
+
+// What the comment field shows of `file`, each row's text, and the body of
+// each comment frame the file holds.
+fn commented(file: &Path) -> (String, Vec<String>, Vec<Vec<u8>>) {
+	let read = Tags::read(file);
+	assert_eq!(read.locked, None, "{}", file.display());
+	let rows = read.rows.iter().map(|row| row.text.clone()).collect();
+	let saved = frames(&fs::read(file).unwrap()).2;
+	let comments = saved.into_iter().filter(|(id, _)| id.starts_with("COM"));
+	let comments = comments.map(|(_, body)| body).collect();
+	(read.field(Field::Comment).text.clone(), rows, comments)
+}
+
+#[test]
+fn clear_comment_repeat() {
+	let dir = tmp("clear_comment_repeat");
+	// ID3v2.3 §4.11, Comments, allows "only one with the same language and
+	// content descriptor", and each of these tags repeats a language with no
+	// description. The tag reader keeps one frame of such a set, the last or
+	// the one with a text, and puts it behind every frame it read before. So
+	// the comment it shows first need not be the tag's first frame. Each case
+	// is three comments, the field and the row before a clear, the field
+	// after it, and which two frames the clear leaves.
+	let cases = [
+		(
+			"first",
+			[("eng", "first"), ("deu", "zweiter"), ("eng", "third")],
+			("zweiter", "eng: third"),
+			("third", [0, 2]),
+		),
+		(
+			"empty",
+			[("eng", "first"), ("deu", "zweiter"), ("eng", "")],
+			("zweiter", "eng: first"),
+			("first", [0, 2]),
+		),
+		(
+			"later",
+			[("eng", "first"), ("deu", "zweiter"), ("deu", "dritter")],
+			("first", "deu: dritter"),
+			("dritter", [1, 2]),
+		),
+	];
+	let clear = edits(&[(Field::Comment, "")]);
+	for version in [2, 3, 4] {
+		let (title, head) = if version == 2 {
+			("TT2", 6)
+		} else {
+			("TIT2", 10)
+		};
+		let body =
+			|language: &str, said: &str| comment(version, language, "", said)[head..].to_vec();
+		let tagged = |name: &str, held: [(&str, &str); 3]| {
+			let held = held.map(|(language, said)| comment(version, language, "", said));
+			let tag = [text(version, title, "a title"), held.concat()].concat();
+			let name = format!("{name}-v{version}.mp3");
+			mp3(dir.join(name), &id3(version, 0, &tag), b"")
+		};
+		for (name, held, (shown, row), (next, left)) in cases {
+			let file = tagged(name, held);
+			let bodies = held.map(|(language, said)| body(language, said));
+			let all = (shown.into(), vec![row.into()], bodies.to_vec());
+			assert_eq!(commented(&file), all, "{name}, v2.{version}");
+
+			// A clear removes the comment the field shows, with every frame of
+			// its language, and no frame of the other language. The other
+			// language's comment is the field's now and no row.
+			tags::save(&file, &clear).unwrap();
+			let left = left.map(|at| bodies[at].clone()).to_vec();
+			let all = (next.into(), vec![], left);
+			assert_eq!(commented(&file), all, "{name}, v2.{version}");
+
+			// A second clear removes that one, and the tag holds no comment.
+			tags::save(&file, &clear).unwrap();
+			let none = (String::new(), vec![], vec![]);
+			assert_eq!(commented(&file), none, "{name}, v2.{version}");
+			assert_eq!(Tags::read(&file).field(Field::Title).text, "a title");
+		}
+
+		// A typed comment takes the place of the one the field shows and
+		// keeps its language. The frames of the other language stay.
+		let (name, held, _, _) = cases[0];
+		let file = tagged(name, held);
+		tags::save(&file, &edits(&[(Field::Comment, "typed")])).unwrap();
+		let bodies = vec![
+			body("eng", "first"),
+			body("deu", "typed"),
+			body("eng", "third"),
+		];
+		let all = ("typed".into(), vec!["eng: third".into()], bodies);
+		assert_eq!(commented(&file), all, "typed, v2.{version}");
+		assert!(clean(&dir));
+	}
+}

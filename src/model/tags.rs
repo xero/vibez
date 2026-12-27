@@ -23,7 +23,7 @@ use lofty::{
 	file::{AudioFile, FileType, TaggedFile, TaggedFileExt},
 	id3::{
 		v1::GENRES,
-		v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame},
+		v2::{CommentFrame, Frame, FrameId, Id3v2Tag, TextInformationFrame},
 	},
 	mpeg::MpegFile,
 	picture::Picture,
@@ -296,8 +296,8 @@ impl Field {
 	// time in `TIME`, and the reader also takes a `TDRC` for it. ID3v2.2.0
 	// §4.2.1 and §4.11 have the three character names, and `TRD` holds
 	// recording dates as free text beside the other three. A tag can hold
-	// many comment frames, and the comment is the first one whose
-	// description is empty.
+	// many comment frames, and the comment is the first one the reader gives
+	// whose description is empty.
 	fn ids(self, version: u8) -> &'static [&'static str] {
 		match (version, self) {
 			(2, Self::Title) => &["TT2"],
@@ -522,6 +522,10 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<(), SaveError> {
 		None => carried.chain(edits.iter().cloned()).collect(),
 		Some(_) => edits.to_vec(),
 	};
+	// A clear of the comment removes the comment the reader shows, so the
+	// reader's next one is what the field shows once the save lands.
+	let next = mp3.file.id3v2().and_then(|tag| comments(tag).nth(1));
+	let next = next.map(|next| line(&next.content)).unwrap_or_default();
 	let old = mp3.walk.take().unwrap_or_else(Walk::new);
 	let (lead, end) = (old.lead, old.end);
 	let new = old.edit(&writes, mp3.file.id3v2());
@@ -535,6 +539,7 @@ pub fn save(path: &Path, edits: &[(Field, String)]) -> Result<(), SaveError> {
 		tag: &tag,
 		writes: &writes,
 		edits,
+		next: &next,
 		old: mp3.file.id3v1().and_then(|_| bytes.last_chunk()),
 	};
 	copy.replace(path).map_err(|err| {
@@ -763,6 +768,8 @@ struct Copy<'a> {
 	// them.
 	writes: &'a [(Field, String)],
 	edits: &'a [(Field, String)],
+	// What the comment field shows once a clear of it lands.
+	next: &'a str,
 	// The file's ID3v1 tag, its last 128 bytes, when it holds one.
 	old: Option<&'a [u8; 128]>,
 }
@@ -827,7 +834,7 @@ impl Copy<'_> {
 				// A clear removes the comment the field shows. A comment in
 				// another language keeps its frame, and the field shows it
 				// next.
-				Field::Comment if text.is_empty() => self.new.comment(),
+				Field::Comment if text.is_empty() => self.next.into(),
 				_ => text.clone(),
 			};
 			let label = field.label();
@@ -955,7 +962,7 @@ impl Mp3 {
 			// ID3v2.3 §3.3.1, Frame header flags: a frame flagged read only
 			// shouldn't change without knowing why it was flagged. So the
 			// field is locked, and a save copies the frame as it is.
-			let frames = spots(walk.version, &walk.frames, field).into_iter();
+			let frames = spots(walk.version, &walk.frames, field, Some(tag)).into_iter();
 			let mut frames = frames.map(|at| &walk.frames[at]);
 			if value.locked.is_none() && frames.any(|frame| status(walk.version, frame) & 0x20 != 0)
 			{
@@ -1224,16 +1231,6 @@ impl Walk {
 		self.frames.iter().filter(left).map(row).collect()
 	}
 
-	// What the comment field shows of this tag: the text of its first comment
-	// frame with an empty description, as one line.
-	fn comment(&self) -> String {
-		let ids = Field::Comment.ids(self.version);
-		let named = self.frames.iter();
-		let mut named = named.filter(|frame| ids.contains(&&frame.id[..]));
-		let first = named.find_map(|frame| bare(self.version, frame));
-		line(&first.and_then(|(_, text)| text).unwrap_or_default())
-	}
-
 	// What the reader gets in place of this tag and the $00 bytes in front of
 	// it: the tag as a save would write it, and then those bytes. So the
 	// reader reads a tag whose sizes or padding it would trip on. It never
@@ -1327,7 +1324,7 @@ impl Walk {
 			// as a URL with bytes after its $00, and finds no frame behind
 			// it. A frame left there would not read back. The date of a v2.2
 			// tag is read from the walk, which finds it anywhere.
-			let old = spots(version, &frames, *field);
+			let old = spots(version, &frames, *field, tag);
 			let seen = (version, *field) == (2, Field::Date)
 				|| tag.is_some_and(|tag| !value(tag, *field).text.is_empty());
 			let at = old.first().copied().filter(|_| seen).unwrap_or(0);
@@ -1418,42 +1415,46 @@ fn plain(version: u8, frame: &Held) -> Option<Cow<'_, [u8]>> {
 	}
 }
 
-// Where the frames of `field` sit in the frames of a tag of `version`. The
-// comment is the first comment frame with an empty description. ID3v2.3
-// §4.11, Comments, allows one comment to a language and a description, and
-// the reader keeps one of a set that repeats both, so every such repeat of
-// the comment counts as the comment. A comment with an empty description in
-// another language is no part of the field. An edit leaves it, and it is the
-// comment once a clear has removed the frames in front of it.
-fn spots(version: u8, frames: &[Held], field: Field) -> Vec<usize> {
+// Where the frames of `field` sit in the frames of a tag of `version`. `tag`
+// is the reader's view of that tag. The comment is the comment the reader
+// shows, which is its first with an empty description. ID3v2.3 §4.11,
+// Comments, allows one comment to a language and a description. The reader
+// keeps one frame of a set that repeats both and puts it behind the frames
+// it read before, so its first comment need not be the tag's first. Every
+// frame with an empty description in the shown comment's language counts as
+// the comment. When the reader shows none, the language is that of the
+// tag's first such frame. A comment with an empty description in another
+// language is no part of the field. An edit leaves it, and it is the comment
+// once a clear has removed the frames the reader showed in front of it.
+fn spots(version: u8, frames: &[Held], field: Field, tag: Option<&Id3v2Tag>) -> Vec<usize> {
 	let ids = field.ids(version);
 	let named = frames.iter().enumerate();
 	let named = named.filter(|(_, frame)| ids.contains(&&frame.id[..]));
 	if field != Field::Comment {
 		return named.map(|(at, _)| at).collect();
 	}
-	let found = named.filter_map(|(at, frame)| Some((at, bare(version, frame)?.0)));
+	let found = named.filter_map(|(at, frame)| Some((at, bare(version, frame)?)));
 	let found: Vec<_> = found.collect();
+	let shown = tag.and_then(|tag| comments(tag).next());
 	let first = found.first().map(|(_, language)| *language);
+	let shown = shown.map(|shown| shown.language).or(first);
 	let same = found
 		.iter()
-		.filter(|(_, language)| Some(*language) == first);
+		.filter(|(_, language)| Some(*language) == shown);
 	same.map(|(at, _)| *at).collect()
 }
 
-// The language of a comment frame whose description is empty, and its text
-// when that decodes. The body is an encoding byte, a language of three
-// bytes, a description that a terminator ends, and the text. A text in
-// UTF-16 with no byte order mark is read in the description's order, as the
-// reader reads it. `None` is any other frame.
-fn bare(version: u8, frame: &Held) -> Option<([u8; 3], Option<String>)> {
+// The language of a comment frame whose description is empty. The body is an
+// encoding byte, a language of three bytes, a description that a terminator
+// ends, and the text. `None` is any other frame.
+fn bare(version: u8, frame: &Held) -> Option<[u8; 3]> {
 	let body = plain(version, frame)?;
 	let [encoding, a, b, c, rest @ ..] = &body[..] else {
 		return None;
 	};
-	let (about, said) = split(*encoding, rest)?;
+	let (about, _) = split(*encoding, rest)?;
 	let none = decode(*encoding, about, None)?.is_empty();
-	none.then(|| ([*a, *b, *c], decode(*encoding, said, mark(about))))
+	none.then_some([*a, *b, *c])
 }
 
 // A fresh frame of a tag of `version`, with no flag set. ID3v2.2.0 §3.2,
@@ -1813,10 +1814,10 @@ fn shown(text: &str) -> Value {
 fn value(tag: &Id3v2Tag, field: Field) -> Value {
 	let id = FrameId::Valid(Cow::Borrowed(field.id()));
 	let text: Cow<str> = match (field, tag.get(&id)) {
-		(Field::Comment, _) => comment(tag).map_or("".into(), |frame| match frame {
-			Frame::Comment(f) => f.content.as_ref().into(),
-			_ => "".into(),
-		}),
+		(Field::Comment, _) => {
+			let shown = comments(tag).next();
+			shown.map_or("".into(), |shown| shown.content.as_ref().into())
+		}
 		// The genre shows by its names, so `(17)` shows as `Rock`. ID3v2.3
 		// §4.2.1, Text information frames - details, has a reference as a
 		// number from the list of Appendix A, and the reader names one from
@@ -1839,20 +1840,22 @@ fn value(tag: &Id3v2Tag, field: Field) -> Value {
 	shown(&text)
 }
 
-// The comment is the first comment frame with an empty description. A tag
-// can hold more of them, one to a language.
-fn comment(tag: &Id3v2Tag) -> Option<&Frame<'static>> {
-	tag.iter()
-		.find(|frame| matches!(frame, Frame::Comment(f) if f.description.is_empty()))
+// The comment frames with an empty description, in the reader's order. The
+// comment is the first. A tag can hold more of them, one to a language.
+fn comments(tag: &Id3v2Tag) -> impl Iterator<Item = &CommentFrame<'static>> {
+	tag.iter().filter_map(|frame| match frame {
+		Frame::Comment(f) if f.description.is_empty() => Some(f),
+		_ => None,
+	})
 }
 
 // Every frame that is not one of the ten fields, in the tag's order.
 fn rows(tag: &Id3v2Tag) -> Vec<Row> {
-	let comment = comment(tag);
+	let comment = comments(tag).next();
 	let field = |frame: &Frame<'static>| {
 		let named = Field::ALL.iter().any(|field| field.id() == frame.id_str());
 		match frame {
-			Frame::Comment(_) => comment.is_some_and(|first| std::ptr::eq(first, frame)),
+			Frame::Comment(f) => comment.is_some_and(|first| std::ptr::eq(first, f)),
 			Frame::Text(_) | Frame::Timestamp(_) => named,
 			_ => false,
 		}
