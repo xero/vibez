@@ -830,10 +830,10 @@ fn error_alert() {
 	assert_eq!(plain[1], "│jane doe                     │");
 	let shown = [
 		"│                ┌────────────┤",
-		"│                │ é.wav: bad │",
+		"│                │ bad: é.wav │",
 		"└────────────────┴────────────┘",
 	];
-	error(&mut ui, "é.wav: bad");
+	error(&mut ui, "bad: é.wav");
 	assert_eq!(ui.rows()[..4], plain[..4]);
 	assert_eq!(ui.rows()[4..], shown);
 	for x in 18..=29 {
@@ -854,7 +854,7 @@ fn error_alert() {
 	ui.leader('f');
 	assert_eq!(ui.rows()[5], "│                │ focus mode │");
 	ui.wait(999);
-	error(&mut ui, "é.wav: bad");
+	error(&mut ui, "bad: é.wav");
 	assert_eq!(ui.rows()[4..], shown);
 	ui.wait(1);
 	assert_eq!(ui.rows()[4..], shown);
@@ -868,7 +868,7 @@ fn error_alert() {
 	// With `error_ms` at zero an error draws nothing.
 	let mut ui = Ui::new(31, 7, settings(0));
 	let before = ui.buffer();
-	error(&mut ui, "é.wav: bad");
+	error(&mut ui, "bad: é.wav");
 	assert_eq!(ui.buffer(), before);
 
 	// An error wider than the frame is cut at the right, and its box is as
@@ -902,12 +902,12 @@ fn error_alert() {
 	// A control character in an error, as a file's name can hold one, shows
 	// as a space. The box is as wide as the text it shows.
 	let mut ui = Ui::new(31, 7, settings(3000));
-	error(&mut ui, "a\tb\u{1b}c\nd: bad");
+	error(&mut ui, "bad: a\tb\u{1b}c\nd");
 	assert_eq!(
 		ui.rows()[4..],
 		[
 			"│              ┌──────────────┤",
-			"│              │ a b c d: bad │",
+			"│              │ bad: a b c d │",
 			"└──────────────┴──────────────┘",
 		]
 	);
