@@ -403,6 +403,42 @@ fn cost_256() {
 }
 
 #[test]
+fn indexed_xterm() {
+	// Each leg of this gradient changes one channel. A frame then holds
+	// colors that differ in one channel alone, so a lookup that mixes up two
+	// of them hands a cell the wrong entry. Mirror and bars together hold
+	// such a pair for each of the three channels.
+	const LEGS: [Rgb; 4] = [[0, 0, 0], [255, 0, 0], [255, 255, 0], [255, 255, 255]];
+	let sound = heard();
+	// Every color is the entry `art::xterm` picks for the color the same
+	// cell has in truecolor.
+	let entry = |color: Option<Color>| match color {
+		Some(Color::Rgb(color)) => Some(Color::Indexed(vibez::art::xterm(color))),
+		other => other,
+	};
+	for (mode, style) in [Mode::Mirror, Mode::Bars]
+		.iter()
+		.flat_map(|m| Style::ALL.map(|s| (*m, s)))
+	{
+		let truecolor = look(mode, style, &LEGS);
+		let indexed = Look {
+			depth: Depth::Indexed,
+			..truecolor
+		};
+		let grid = synesthesia::draw(&sound, &indexed, 40, 12);
+		let full = synesthesia::draw(&sound, &truecolor, 40, 12);
+		assert!(
+			full.cells.iter().any(|cell| cell.fg.is_some()),
+			"{mode:?} {style:?}"
+		);
+		for (at, (cell, full)) in grid.cells.iter().zip(&full.cells).enumerate() {
+			let entries = (entry(full.fg), entry(full.bg));
+			assert_eq!(paint(cell), entries, "{mode:?} {style:?} cell {at}");
+		}
+	}
+}
+
+#[test]
 fn glow_lights_the_crests_and_widens_the_ring() {
 	// The same bars under two bass levels: a kick's, far over the beat's
 	// line, and the level between kicks, far under it.
