@@ -726,3 +726,52 @@ fn relative_playlist_error() {
 	assert!(err.starts_with("vibez: rel/latin.m3u: "), "{err}");
 	assert!(!err.contains(&dir.display().to_string()), "{err}");
 }
+
+// File modes are Unix's, and root reads past them, so this test needs Unix
+// and does nothing for root.
+#[cfg(unix)]
+#[test]
+fn relative_folder_error() {
+	use std::os::unix::fs::PermissionsExt;
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("relative_folder_error");
+	let _ = fs::remove_dir_all(&dir);
+	let shut = dir.join("rel").join("shut");
+	fs::create_dir_all(&shut).unwrap();
+	let lists = dir.join("lists");
+	let config = write(
+		dir.join("settings.toml"),
+		&format!("[library]\nplaylists = '{}'\n", lists.display()),
+	);
+	// The run starts in the folder two above the one that can't be read. It
+	// gives the exit status and both outputs.
+	let run = |args: &[&str]| {
+		let out = vibez()
+			.current_dir(&dir)
+			.arg("--config")
+			.arg(&config)
+			.args(args)
+			.output()
+			.unwrap();
+		let err = String::from_utf8(out.stderr).unwrap();
+		(out.status.code(), err, out.stdout)
+	};
+
+	let mode = |mode| fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+	mode(0o000);
+	let ran = fs::read_dir(&shut)
+		.err()
+		.map(|denied| (run(&["rel/shut"]), run(&["--new", "x", "rel/shut"]), denied));
+	// The mode goes back before anything can fail, so the next run can clear
+	// the folder.
+	mode(0o755);
+	// The error names the folder by the relative path it was given, and not
+	// by the absolute path vibez makes of it. The reason is the system's.
+	if let Some((queued, new, denied)) = ran {
+		let refused = (Some(1), format!("vibez: rel/shut: {denied}\n"), vec![]);
+		assert_eq!(queued, refused);
+		assert_eq!(new, refused);
+	}
+	assert!(!lists.exists());
+}

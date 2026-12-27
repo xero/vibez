@@ -12,7 +12,7 @@ pub mod tags;
 use std::{
 	borrow::Cow,
 	fs::{self, File},
-	io::BufReader,
+	io::{self, BufReader},
 	path::{self, Path, PathBuf},
 	time::Duration,
 };
@@ -134,9 +134,13 @@ pub fn picture(path: &Path) -> Option<Vec<u8>> {
 /// `EXTENSIONS`, sorted by path. The paths are absolute, whether `dir` is or
 /// not. The search fails only when `dir` itself can't be read.
 pub fn search(dir: &Path) -> Result<Vec<PathBuf>> {
-	let entries = path::absolute(dir)
-		.and_then(fs::read_dir)
-		.with_context(|| dir.display().to_string())?;
+	scan(dir).with_context(|| dir.display().to_string())
+}
+
+// What `search` finds. The error is the read's own and names nothing, because
+// each caller names the folder its own way.
+fn scan(dir: &Path) -> io::Result<Vec<PathBuf>> {
+	let entries = path::absolute(dir).and_then(fs::read_dir)?;
 	let mut found = vec![];
 	walk(entries, &mut found);
 	found.sort();
@@ -209,7 +213,7 @@ fn taken(paths: &[PathBuf], library: Option<&Path>, strict: bool) -> Result<Vec<
 		let root = &path::absolute(given).with_context(named)?;
 		let kind = fs::metadata(root).with_context(named)?;
 		if kind.is_dir() {
-			queue.extend(search(root)?);
+			queue.extend(scan(root).with_context(named)?);
 		} else if !kind.is_file() {
 			// A named pipe or a device. An open of a pipe waits for something
 			// to write to it, so a read of one as a playlist or for its tags
