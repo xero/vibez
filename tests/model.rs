@@ -3244,3 +3244,68 @@ fn clear_comment_next() {
 		assert!(clean(&dir));
 	}
 }
+
+#[test]
+fn genre_lists() {
+	let dir = tmp("genre_lists");
+	// Each genre that ID3v2.3 Appendix A, Genre List from ID3v1, and the tag
+	// reader's own list spell differently, letter case aside: its place in
+	// both lists, Appendix A's name, and the reader's. The reader's names
+	// are `GENRES` in its `id3/v1/constants.rs`, and its name for 78 has
+	// U+2019 on each side of the n.
+	let differ = [
+		(29, "Jazz+Funk", "Jazz & Funk"),
+		(40, "AlternRock", "Alternative Rock"),
+		(64, "Native American", "Native US"),
+		(67, "Psychadelic", "Psychedelic"),
+		(69, "Showtunes", "Show tunes"),
+		(78, "Rock & Roll", "Rock \u{2019}n\u{2019} Roll"),
+		(85, "Bebob", "Bebop"),
+		(123, "Acapella", "A cappella"),
+	];
+	let shown = |file: &Path| Tags::read(file).field(Field::Genre).text.clone();
+	// A save of a typed genre: the ID3v1 tag's genre byte after it, the text
+	// of the ID3v2 frame, and what the field shows.
+	let saved = |typed: &str| {
+		let tag = id3(3, 0, &text(3, "TIT2", "a title"));
+		let file = mp3(dir.join("typed.mp3"), &tag, &old_tag("1990", 5, 17));
+		tags::save(&file, &edits(&[(Field::Genre, typed)])).unwrap();
+		let after = fs::read(&file).unwrap();
+		let frame = held(&frames(&after).2, "TCON");
+		(after[after.len() - 1], frame.concat(), shown(&file))
+	};
+
+	// Either spelling writes the genre's place to the ID3v1 tag. The frame
+	// holds the name as typed, and a name held as text shows as it is.
+	for (byte, old, new) in differ {
+		for typed in [old, new] {
+			let all = (byte, typed.to_string(), typed.to_string());
+			assert_eq!(saved(typed), all, "{typed}");
+		}
+	}
+	let (_, bebob, bebop) = differ[6];
+	let named =
+		|name: &str, genre: &str| mp3(dir.join(name), &id3(3, 0, &text(3, "TCON", genre)), b"");
+	assert_eq!(shown(&named("text.mp3", bebop)), bebop);
+
+	// ID3v2.3 §4.2.1, Text information frames - details: a reference is "("
+	// and a number from the list of Appendix A and ")". A reference to 85
+	// shows by Appendix A's name, and so does a typed 85.
+	assert_eq!(shown(&named("ref.mp3", "(85)")), bebob);
+	assert_eq!(saved("85"), (85, "85".into(), bebob.into()));
+	// A file that is no mp3 shows the genre byte of its ID3v1 tag by that
+	// name too.
+	let file = dir.join("old.aac");
+	fs::write(&file, [aac(), old_tag("1990", 5, 85)].concat()).unwrap();
+	assert_eq!(Tags::read(&file).format, "aac");
+	assert_eq!(shown(&file), bebob);
+
+	// The reader's list goes on past the 126 names of Appendix A, and its
+	// 132 is `BritPop`. The genre byte is a place in Appendix A's list, so
+	// that name writes $FF, which is no genre, and the frame holds it as
+	// typed. A reference to 132 shows by the reader's name, because Appendix
+	// A has none.
+	let past = "BritPop";
+	assert_eq!(saved(past), (0xff, past.into(), past.into()));
+	assert_eq!(shown(&named("past.mp3", "(132)")), past);
+}

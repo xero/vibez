@@ -433,6 +433,8 @@ impl Tags {
 				Field::Date => Some(text(ItemKey::RecordingDate))
 					.filter(|date| !date.is_empty())
 					.unwrap_or_else(|| text(ItemKey::Year)),
+				// The reader names an ID3v1 tag's genre byte from its own list.
+				Field::Genre if old => spec(text(ItemKey::Genre)),
 				Field::Genre => text(ItemKey::Genre),
 				Field::Composer => text(ItemKey::Composer),
 				Field::Comment => text(ItemKey::Comment),
@@ -606,6 +608,16 @@ fn denied(err: io::Error) -> anyhow::Error {
 	}
 }
 
+// The name ID3v2.3 Appendix A, Genre List from ID3v1, gives the genre that
+// the reader's list calls `name`. The two lists spell some of the 126
+// differently. The reader's list goes on past Appendix A's end, and a name
+// from there stays as it is, since Appendix A has none for it.
+fn spec(name: String) -> String {
+	let at = GENRES.iter().position(|genre| *genre == name);
+	let old = at.and_then(|at| OLD_GENRES.get(at));
+	old.map_or(name, |old| (*old).into())
+}
+
 // The names of a genre as the reader takes them from a typed text, so `17`
 // and `(17)` are both `Rock`.
 fn genre(text: &str) -> String {
@@ -655,13 +667,17 @@ fn set_old(mut old: [u8; 128], edits: &[(Field, String)]) -> [u8; 128] {
 				let number = text.split('/').next().and_then(|n| n.parse().ok());
 				held.fill(number.unwrap_or(0));
 			}
-			// The genre is its place in the reader's list of names, and $FF
-			// is a genre the list lacks.
+			// The genre is its place in the list of ID3v2.3 Appendix A, by
+			// that list's name for it or by the reader's. A genre outside
+			// the list is $FF. No ID3 document names a byte for no genre,
+			// so $FF stands on xero's decision and on no document.
 			Field::Genre => {
 				let name = genre(text);
-				let at = GENRES
-					.iter()
-					.position(|genre| genre.eq_ignore_ascii_case(&name));
+				let place = |names: &[&str]| {
+					let mut names = names.iter();
+					names.position(|genre| genre.eq_ignore_ascii_case(&name))
+				};
+				let at = place(&OLD_GENRES).or_else(|| place(&GENRES[..OLD_GENRES.len()]));
 				held.fill(at.and_then(|at| u8::try_from(at).ok()).unwrap_or(0xff));
 			}
 			// A value is cut to its field's width, so a date leaves its
@@ -1684,10 +1700,21 @@ fn value(tag: &Id3v2Tag, field: Field) -> Value {
 			Frame::Comment(f) => f.content.as_ref().into(),
 			_ => "".into(),
 		}),
-		// The genre shows by its names, so `(17)` shows as `Rock`.
-		(Field::Genre, _) => tag.genres().map_or("".into(), |names| {
+		// The genre shows by its names, so `(17)` shows as `Rock`. ID3v2.3
+		// §4.2.1, Text information frames - details, has a reference as a
+		// number from the list of Appendix A, and the reader names one from
+		// its own list. A name the reader gives that is no part of the
+		// frame's text is such a name, so it is changed for Appendix A's. A
+		// name the frame holds as text shows as it is.
+		(Field::Genre, Some(Frame::Text(f))) => {
+			let held = f.value.as_bytes().as_ptr_range();
+			let name = |name: &str| match held.contains(&name.as_ptr()) {
+				true => name.into(),
+				false => spec(name.into()),
+			};
+			let names = tag.genres().into_iter().flatten().map(name);
 			names.collect::<Vec<_>>().join("\0").into()
-		}),
+		}
 		(_, Some(Frame::Text(f))) => f.value.as_ref().into(),
 		(_, Some(Frame::Timestamp(f))) => f.timestamp.to_string().into(),
 		_ => "".into(),
