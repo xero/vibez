@@ -195,11 +195,17 @@ pub fn draw(state: &State, shared: &Shared, cfg: &Settings, area: Rect, buf: &mu
 		return Line::from("track metadata").render(area, buf);
 	};
 	let muted = Style::new().fg(colors.list_muted);
-	let locked = tags.is_some_and(|tags| tags.locked.is_some());
+	let name = file_name(path);
+	let named = |room: usize| cut(&name, room, cfg);
 	let room = usize::from(area.width);
-	let room = room.saturating_sub(if locked { width(LOCKED) } else { 0 });
+	// `read-only` follows the name only where a character of the name shows
+	// beside it. A narrower line 1 holds the name alone.
+	let beside = named(room.saturating_sub(width(LOCKED)));
+	let gone = beside != name && (beside.is_empty() || beside == sym.ellipsis);
+	let locked = tags.is_some_and(|tags| tags.locked.is_some()) && !gone;
+	let name = if locked { beside } else { named(room) };
 	let title = Style::new().fg(colors.list_bar_selected).bold();
-	let mut header = vec![Span::styled(cut(&file_name(path), room, cfg), title)];
+	let mut header = vec![Span::styled(name, title)];
 	header.extend(locked.then(|| Span::styled(LOCKED, muted)));
 	Line::from(header).render(area, buf);
 

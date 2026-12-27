@@ -4220,6 +4220,16 @@ fn narrow_open_edited() {
 }
 
 #[test]
+fn narrow_readonly_name() {
+	let mut ui = narrow_tags("narrow_readonly_name", quiet(), Some(TWO_TAGS));
+	// Beside `read-only` the name would have one cell, and the ellipsis
+	// would take it. Line 1 holds the name alone.
+	assert_eq!(ui.rows()[1], "│a.mp3       │");
+	ui.resize(20, 16);
+	assert_eq!(ui.rows()[1], "│a.mp3  read-only  │");
+}
+
+#[test]
 fn narrow_cut_zero() {
 	let (_, lists) = folders("narrow_cut_zero", &[("mix", &["a.mp3"])]);
 	let settings = Settings {
