@@ -3309,3 +3309,113 @@ fn genre_lists() {
 	assert_eq!(saved(past), (0xff, past.into(), past.into()));
 	assert_eq!(shown(&named("past.mp3", "(132)")), past);
 }
+
+#[test]
+fn list_walker() {
+	let dir = tmp("list_walker");
+	// A list's row of an mp3. The tag screen gives the same title, artist,
+	// album, and length for the file.
+	let row = |name: &str, tag: &[u8]| {
+		let file = mp3(dir.join(name), tag, b"");
+		let (track, read) = (Track::read(&file), Tags::read(&file));
+		let shown = [Field::Title, Field::Artist, Field::Album].map(|field| {
+			let text = read.field(field).text.clone();
+			Some(text).filter(|text| !text.is_empty())
+		});
+		let listed = [Some(track.title.clone()), track.artist.clone(), track.album];
+		assert_eq!((listed, track.length), (shown, read.length), "{name}");
+		(track.title, track.artist, track.length.as_secs_f64())
+	};
+
+	// The tag of `itunes.mp3` in `sloppy`. ID3v2.4.0-structure §4, ID3v2
+	// frame overview, has a frame's size as a synchsafe integer, and here
+	// each is a plain number, as old iTunes wrote them. `frame` builds a
+	// v2.3 frame with the same header and the plain number.
+	let cover = [&b"\0image/png\0\x03\0"[..], &[0xaa; 287]].concat();
+	let short = [&b"o\0"[..], &[0xbb; 198]].concat();
+	let tag = [
+		text(4, "TIT2", "a title"),
+		frame(3, "APIC", &cover),
+		frame(3, "PRIV", &short),
+		text(4, "TPE1", "an artist"),
+		text(4, "TALB", "an album"),
+		vec![0; 16],
+	]
+	.concat();
+	let file = mp3(dir.join("itunes.mp3"), &id3(4, 0, &tag), b"");
+	let track = Track::read(&file);
+	assert_eq!(track.title, "a title");
+	assert_eq!(track.artist.as_deref(), Some("an artist"));
+	assert_eq!(track.album.as_deref(), Some("an album"));
+	row("itunes.mp3", &id3(4, 0, &tag));
+
+	// ID3v2.2.0 §4.2.1, Text information frames - details. `TRD` holds the
+	// recording dates as free text, which the tag reader takes for a
+	// timestamp. The fixture is one second of audio.
+	let tag = [
+		text(2, "TT2", "a title"),
+		text(2, "TP1", "an artist"),
+		text(2, "TRD", "4th-7th June, 12th June"),
+	]
+	.concat();
+	let (title, artist, length) = row("trd.mp3", &id3(2, 0, &tag));
+	assert_eq!(
+		(&title[..], artist.as_deref()),
+		("a title", Some("an artist"))
+	);
+	assert!((0.9..=1.2).contains(&length), "length {length}");
+
+	// A tag behind $00 bytes is read in a row as it is on the tag screen.
+	let pair = [text(3, "TIT2", "a title"), text(3, "TPE1", "an artist")].concat();
+	let late = [&[0; 40][..], &id3(3, 0, &pair)].concat();
+	let (title, artist, length) = row("late.mp3", &late);
+	assert_eq!(
+		(&title[..], artist.as_deref()),
+		("a title", Some("an artist"))
+	);
+	assert!((0.9..=1.2).contains(&length), "length {length}");
+
+	// An mp3 with neither ID3 tag has no fields on the tag screen, and its
+	// row shows another tag's title, as it did before a row was read
+	// through the walk. No document among this repo's sources holds the APE
+	// tag, so this one is as the reader's `ape/tag/read.rs` takes it. An
+	// item is the size of its value and its flags, each four bytes with the
+	// low byte first, its key and $00, and its value. The footer is
+	// "APETAGEX", the version 2000, the size of the items and the footer,
+	// the count of items, and the flags, in four bytes each, and eight $00
+	// bytes.
+	let item = [&7u32.to_le_bytes()[..], &[0; 4], b"Title\0a title"].concat();
+	let size = u32::try_from(item.len() + 32).unwrap().to_le_bytes();
+	let sizes = [2000u32.to_le_bytes(), size, 1u32.to_le_bytes()].concat();
+	let ape = [&item[..], b"APETAGEX", &sizes, &[0; 12]].concat();
+	let file = mp3(dir.join("ape.mp3"), b"", &ape);
+	assert_eq!(Track::read(&file).title, "a title");
+	assert_eq!(Tags::read(&file).field(Field::Title).text, "");
+}
+
+#[test]
+fn list_display() {
+	let dir = tmp("list_display");
+	// ID3v2.4.0-frames §4.2, Text information frames, has the values of a
+	// text as a list that $00 separates. The tag screen shows them joined by
+	// ` / `, and a line break as a space, and a list's row shows the same.
+	let tag = [text(4, "TIT2", "one\ntwo"), text(4, "TPE1", "one\0two")].concat();
+	let tag = id3(4, 0, &tag);
+	let file = mp3(dir.join("many.mp3"), &tag, b"");
+	let (track, read) = (Track::read(&file), Tags::read(&file));
+	assert_eq!(track.title, "one two");
+	assert_eq!(track.artist.as_deref(), Some("one / two"));
+	assert_eq!(read.field(Field::Title).text, "one two");
+	assert_eq!(read.field(Field::Artist).text, "one / two");
+
+	// The read-only view of a file that is no mp3 shows the first value and
+	// the line break as a space, and so does its row.
+	let file = dir.join("many.aac");
+	fs::write(&file, [tag, aac()].concat()).unwrap();
+	let (track, read) = (Track::read(&file), Tags::read(&file));
+	assert_eq!(read.format, "aac");
+	assert_eq!(track.title, "one two");
+	assert_eq!(track.artist.as_deref(), Some("one"));
+	assert_eq!(read.field(Field::Title).text, "one two");
+	assert_eq!(read.field(Field::Artist).text, "one");
+}

@@ -9,8 +9,8 @@
 use std::{
 	borrow::Cow,
 	fmt,
-	fs::{self, OpenOptions},
-	io::{self, Cursor, Read, Seek, Write},
+	fs::{self, File, OpenOptions},
+	io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write},
 	ops::Range,
 	path::{Path, PathBuf},
 	time::Duration,
@@ -907,32 +907,12 @@ impl Mp3 {
 		let lead = bytes.iter().take_while(|byte| **byte == 0).count();
 		let tagged = bytes[lead..].starts_with(b"ID3");
 		let walk = tagged.then(|| walk(bytes, lead)).flatten();
-		// The reader gets the tag as a save would write it, so it reads a
-		// tag whose sizes or padding it would trip on. It never gets the
-		// date frames of a v2.2 tag. It takes `TRD` for a timestamp, which
-		// fails its read of the whole file, and it has no `TDA` or `TIM`.
-		// A file with a tag that is already in that form is read as it is.
-		let dated = Field::Date.ids(2);
-		let fed = |walk: &Walk| {
-			let hidden = |frame: &&Held| walk.version == 2 && dated.contains(&&frame.id[..]);
-			let frames: Vec<_> = walk.frames.iter().filter(|frame| !hidden(frame)).collect();
-			let tag = walk.tag(&frames)?;
-			let same = lead == 0 && bytes[..walk.end] == tag;
-			(!same).then(|| [&tag, &bytes[..lead], &bytes[walk.end..]].concat())
-		};
+		let fed = |walk: &Walk| Some([&walk.fed(bytes)?[..], &bytes[walk.end..]].concat());
 		let view = walk.as_ref().and_then(fed);
 		let view = view.as_deref().unwrap_or(bytes);
-		let read = |options| MpegFile::read_from(&mut Cursor::new(view), options);
-		// One frame the reader can't parse fails its read of the whole file.
-		// Its relaxed mode skips such a frame, so the rest of the tag still
-		// shows, and the file can't be edited.
-		let (file, whole) = match read(ParseOptions::new()) {
-			Ok(file) => (file, true),
-			Err(_) => {
-				let relaxed = ParseOptions::new().parsing_mode(ParsingMode::Relaxed);
-				(read(relaxed).ok()?, false)
-			}
-		};
+		// A tag the reader took only in part shows, and the file can't be
+		// edited.
+		let (file, whole) = mpeg(&mut Cursor::new(view))?;
 		let locked = match &walk {
 			_ if !whole => Some(UNREADABLE),
 			// The reader also finds a tag behind other bytes than $00, and
@@ -1014,6 +994,123 @@ impl Mp3 {
 				.unwrap_or_default(),
 			)
 		})
+	}
+}
+
+// The reader's read of an mp3, and whether it took every frame of the tag.
+// One frame the reader can't parse fails its read of the whole file. Its
+// relaxed mode skips such a frame, so the rest of the tag still shows.
+fn mpeg(view: &mut (impl Read + Seek)) -> Option<(MpegFile, bool)> {
+	if let Ok(file) = MpegFile::read_from(view, ParseOptions::new()) {
+		return Some((file, true));
+	}
+	view.rewind().ok()?;
+	let relaxed = ParseOptions::new().parsing_mode(ParsingMode::Relaxed);
+	Some((MpegFile::read_from(view, relaxed).ok()?, false))
+}
+
+/// What a list's row shows of the mp3 in `file`: its length, and its title,
+/// artist, and album as [`Tags::read`] gives them, each empty when the tag
+/// has none. The read takes the ID3v2 tag into memory and leaves the audio in
+/// the file. `Err` is an mp3 with neither ID3 tag, as the reader's common
+/// type has it. The ten fields are empty for such a file, and a list shows
+/// what another tag of it holds.
+pub(super) fn listed(file: File) -> Option<Result<(Duration, [String; 3]), TaggedFile>> {
+	let mut file = BufReader::new(file);
+	let (head, lead) = head(&mut file).ok()?;
+	let walk = walk(&head, lead);
+	// As in `Mp3::read`, the reader gets the tag as a save would write it.
+	// Here the bytes behind the tag come from the file.
+	let front = walk
+		.as_ref()
+		.and_then(|walk| Some((walk.fed(&head)?, walk.end)));
+	let (front, from) = front.unwrap_or_default();
+	let view = Joined {
+		front,
+		back: file.into_inner(),
+		from: from as u64,
+		at: 0,
+	};
+	let (file, _) = mpeg(&mut BufReader::new(view))?;
+	if file.id3v2().is_none() && file.id3v1().is_none() {
+		return Some(Err(file.into()));
+	}
+	let length = file.properties().duration();
+	let locked = None;
+	let [title, artist, album, ..] = Mp3 { file, walk, locked }.fields();
+	Some(Ok((length, [title.text, artist.text, album.text])))
+}
+
+// The start of the mp3 in `file` as `walk` needs it, and the count of $00
+// bytes in front of the tag. It is those bytes, the ID3v2 tag, and the one
+// byte behind the tag that `spare` looks at. It is empty when no tag that
+// `walk` takes starts there. A tag that runs past the file's end is no such
+// tag, and a read for it would take the whole file.
+fn head(file: &mut BufReader<File>) -> io::Result<(Vec<u8>, usize)> {
+	file.rewind()?;
+	let mut lead = 0;
+	loop {
+		let held = file.fill_buf()?;
+		let zeros = held.iter().take_while(|byte| **byte == 0).count();
+		let more = zeros > 0 && zeros == held.len();
+		file.consume(zeros);
+		lead += zeros;
+		if !more {
+			break;
+		}
+	}
+	let mut header = Vec::new();
+	file.by_ref().take(10).read_to_end(&mut header)?;
+	let length = file.get_ref().metadata()?.len();
+	let fits = |(size, footer): &(usize, usize)| (lead + 10 + size + footer) as u64 <= length;
+	let Some((size, footer)) = span(&header).filter(fits) else {
+		return Ok((Vec::new(), lead));
+	};
+	let mut head = vec![0; lead];
+	head.append(&mut header);
+	let rest = (size + footer + 1) as u64;
+	file.by_ref().take(rest).read_to_end(&mut head)?;
+	Ok((head, lead))
+}
+
+// A file as the reader gets it for a list's row: `front` from memory, and
+// behind it the file's bytes from `from` on.
+struct Joined {
+	front: Vec<u8>,
+	back: File,
+	from: u64,
+	// Where the next read starts.
+	at: u64,
+}
+
+impl Read for Joined {
+	fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+		let front = self.front.len() as u64;
+		let count = if self.at < front {
+			(&self.front[self.at as usize..]).read(buf)?
+		} else {
+			let at = self.from + self.at - front;
+			self.back.seek(SeekFrom::Start(at))?;
+			self.back.read(buf)?
+		};
+		self.at += count as u64;
+		Ok(count)
+	}
+}
+
+impl Seek for Joined {
+	fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+		let at = match to {
+			SeekFrom::Start(at) => Some(at),
+			SeekFrom::Current(by) => self.at.checked_add_signed(by),
+			SeekFrom::End(by) => {
+				let back = self.back.metadata()?.len().saturating_sub(self.from);
+				(self.front.len() as u64 + back).checked_add_signed(by)
+			}
+		};
+		// A place in front of the start is an error, as it is in a file.
+		self.at = at.ok_or(io::ErrorKind::InvalidInput)?;
+		Ok(self.at)
 	}
 }
 
@@ -1135,6 +1232,22 @@ impl Walk {
 		let mut named = named.filter(|frame| ids.contains(&&frame.id[..]));
 		let first = named.find_map(|frame| bare(self.version, frame));
 		line(&first.and_then(|(_, text)| text).unwrap_or_default())
+	}
+
+	// What the reader gets in place of this tag and the $00 bytes in front of
+	// it: the tag as a save would write it, and then those bytes. So the
+	// reader reads a tag whose sizes or padding it would trip on. It never
+	// gets the date frames of a v2.2 tag. It takes `TRD` for a timestamp,
+	// which fails its read of the whole file, and it has no `TDA` or `TIM`.
+	// `head` is the file from its start to the tag's end. `None` is a tag
+	// that is already in that form, which the reader gets as it is.
+	fn fed(&self, head: &[u8]) -> Option<Vec<u8>> {
+		let dated = Field::Date.ids(2);
+		let hidden = |frame: &&Held| self.version == 2 && dated.contains(&&frame.id[..]);
+		let frames: Vec<_> = self.frames.iter().filter(|frame| !hidden(frame)).collect();
+		let tag = self.tag(&frames)?;
+		let same = self.lead == 0 && head[..self.end] == tag;
+		(!same).then(|| [&tag[..], &head[..self.lead]].concat())
 	}
 
 	// The tag's bytes with `frames` in it: the header, the frames, the
@@ -1407,27 +1520,13 @@ fn synced(body: &[u8]) -> Vec<u8> {
 // reader, which drops frames as it reads and keeps no frame's bytes. `None`
 // is a tag this can't walk.
 fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
-	// ID3v2.3 §3.1, ID3v2 header, and ID3v2.4.0-structure §3.1, ID3v2
-	// header. It is "ID3", the version in two bytes, a flags byte, and the
-	// size of what follows as a synchsafe integer. ID3v2.2.0 §3.1 has the
-	// same ten bytes.
 	let header = bytes.get(lead..lead + 10)?;
 	let (version, revision, flags) = (header[3], header[4], header[5]);
-	if !header.starts_with(b"ID3") || !(2..=4).contains(&version) {
-		return None;
-	}
-	let size = seven(&header[6..])?;
-	// ID3v2.4.0-structure §3.4, ID3v2 footer. Flag bit 4 says ten more bytes
-	// follow the tag, and they start with "3DI". With the flag set and no
-	// footer there, the ten bytes belong to the audio, so the tag isn't
-	// walked.
-	let footer = if version == 4 && flags & 0x10 != 0 {
-		10
-	} else {
-		0
-	};
+	let (size, footer) = span(header)?;
 	let end = lead + 10 + size + footer;
 	bytes.get(..end)?;
+	// With the footer's flag set and no footer there, the ten bytes belong
+	// to the audio, so the tag isn't walked.
 	if footer != 0 && !bytes[end - footer..].starts_with(b"3DI") {
 		return None;
 	}
@@ -1494,6 +1593,24 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 		frames,
 		padding: padding.len(),
 	})
+}
+
+// The size that the header of an ID3v2 tag gives for what follows it, and
+// the length of the tag's footer. `None` is no header of a tag `walk` takes.
+//
+// ID3v2.3 §3.1, ID3v2 header, and ID3v2.4.0-structure §3.1, ID3v2 header.
+// It is "ID3", the version in two bytes, a flags byte, and the size of what
+// follows as a synchsafe integer. ID3v2.2.0 §3.1 has the same ten bytes.
+// ID3v2.4.0-structure §3.4, ID3v2 footer. Flag bit 4 says ten more bytes
+// follow the tag, and they start with "3DI".
+fn span(header: &[u8]) -> Option<(usize, usize)> {
+	let (version, flags) = (*header.get(3)?, *header.get(5)?);
+	if !header.starts_with(b"ID3") || !(2..=4).contains(&version) {
+		return None;
+	}
+	let size = seven(header.get(6..10)?)?;
+	let footer = version == 4 && flags & 0x10 != 0;
+	Some((size, if footer { 10 } else { 0 }))
 }
 
 // A synchsafe integer's value, or `None` when a byte has its top bit set.
@@ -1664,7 +1781,7 @@ fn split(encoding: u8, rest: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 // Text as one line of a screen.
-fn line(text: &str) -> String {
+pub(super) fn line(text: &str) -> String {
 	text.replace('\0', " / ").replace(['\n', '\r'], " ")
 }
 

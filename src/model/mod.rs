@@ -11,14 +11,15 @@ pub mod tags;
 
 use std::{
 	borrow::Cow,
-	fs,
+	fs::{self, File},
+	io::BufReader,
 	path::{self, Path, PathBuf},
 	time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use lofty::{
-	file::{AudioFile, TaggedFile, TaggedFileExt},
+	file::{AudioFile, FileType, TaggedFileExt},
 	picture::{Picture, PictureType},
 	probe::Probe,
 	tag::{Accessor, Tag, TagType},
@@ -53,9 +54,9 @@ pub struct Track {
 // file is opened. A playlist written by hand can hold a named pipe, and an
 // open of one waits for something to write to it, which would stop the tag
 // worker for good.
-fn open(path: &Path) -> Result<TaggedFile> {
+fn open(path: &Path) -> Result<Probe<BufReader<File>>> {
 	ensure!(path.is_file(), "{}: not a file", path.display());
-	Ok(Probe::open(path)?.guess_file_type()?.read()?)
+	Ok(Probe::open(path)?.guess_file_type()?)
 }
 
 // An ID3v1 text without the spaces at its end. ID3v2.2.0 §A.2, ID3v1
@@ -70,7 +71,9 @@ impl Track {
 	/// Reads the tags and the length. A file with no title, or one whose
 	/// tags can't be read, has its file name as the title. Whether such a
 	/// file plays is the player's to say. A file that isn't there is marked
-	/// missing, and one that is there and holds no audio is not.
+	/// missing, and one that is there and holds no audio is not. A value
+	/// shows as [`tags::Tags::read`] shows it, with several values joined by
+	/// ` / ` and a line break as a space.
 	pub fn read(path: &Path) -> Self {
 		let name = path.file_name().unwrap_or(path.as_os_str());
 		let mut track = Self {
@@ -78,29 +81,49 @@ impl Track {
 			title: name.to_string_lossy().into_owned(),
 			..Self::default()
 		};
-		let Ok(file) = open(path) else {
+		let Some((length, texts)) = row(path) else {
 			track.missing = !path.is_file();
 			return track;
 		};
-		track.length = file.properties().duration();
-		if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
-			let old = tag.tag_type() == TagType::Id3v1;
-			let cut = |s: &str| String::from(if old { unpadded(s) } else { s });
-			let text = |s: Option<Cow<str>>| s.map(|s| cut(&s)).filter(|s| !s.is_empty());
-			track.artist = text(tag.artist());
-			track.album = text(tag.album());
-			if let Some(title) = text(tag.title()) {
-				track.title = title;
-			}
+		track.length = length;
+		let [title, artist, album] = texts.map(|text| Some(text).filter(|text| !text.is_empty()));
+		(track.artist, track.album) = (artist, album);
+		if let Some(title) = title {
+			track.title = title;
 		}
 		track
 	}
 }
 
+// The length of the file at `path`, and its title, artist, and album as a
+// list shows them, each empty when the file has none. An mp3 with an ID3 tag
+// is read as the tag screen reads it. Any other file shows its main tag, or
+// its first one.
+fn row(path: &Path) -> Option<(Duration, [String; 3])> {
+	let probe = open(path).ok()?;
+	let file = match probe.file_type() {
+		Some(FileType::Mpeg) => match tags::listed(probe.into_inner().into_inner())? {
+			Ok(row) => return Some(row),
+			Err(file) => file,
+		},
+		_ => probe.read().ok()?,
+	};
+	let mut texts = <[String; 3]>::default();
+	if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
+		let old = tag.tag_type() == TagType::Id3v1;
+		let text = |text: Option<Cow<str>>| {
+			let text = text.unwrap_or_default();
+			tags::line(if old { unpadded(&text) } else { &text })
+		};
+		texts = [text(tag.title()), text(tag.artist()), text(tag.album())];
+	}
+	Some((file.properties().duration(), texts))
+}
+
 /// The bytes of the file's cover: the front cover when the tags hold one,
 /// and their first picture when they don't.
 pub fn picture(path: &Path) -> Option<Vec<u8>> {
-	let file = open(path).ok()?;
+	let file = open(path).ok()?.read().ok()?;
 	let mut pictures = file.tags().iter().flat_map(Tag::pictures);
 	let front = |picture: &&Picture| picture.pic_type() == PictureType::CoverFront;
 	let picture = pictures.clone().find(front).or_else(|| pictures.next())?;
