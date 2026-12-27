@@ -2635,6 +2635,33 @@ fn footer_padding() {
 }
 
 #[test]
+fn inner_tag() {
+	let dir = tmp("inner_tag");
+	// The private frame's size is $00 00 01 2C again, 300 or 172, and the
+	// last 128 bytes of the 300 walk as two frames. So the synchsafe walk
+	// reads an artist inside the private frame, and it ends where the plain
+	// walk ends, behind the album. A save of that artist would write a
+	// shorter frame into the private frame's 300 bytes.
+	let inner = [
+		text(4, "TPE1", "inner artist"),
+		frame(4, "XXXX", &[0xbb; 95]),
+	]
+	.concat();
+	assert_eq!(inner.len(), 128);
+	let private = [&b"o\0"[..], &[0xaa; 170], &inner].concat();
+	for (name, padding) in [("exact.mp3", 0), ("padded.mp3", 64)] {
+		let tag = [
+			text(4, "TIT2", "a title"),
+			frame(3, "PRIV", &private),
+			text(4, "TALB", "an album"),
+			vec![0; padding],
+		]
+		.concat();
+		unsure(&mp3(dir.join(name), &id3(4, 0, &tag), b""), Field::Artist);
+	}
+}
+
+#[test]
 fn frame_flags() {
 	let dir = tmp("frame_flags");
 	// ID3v2.3 §3.3.1, Frame header flags, has the status flags as

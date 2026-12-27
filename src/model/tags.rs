@@ -1635,16 +1635,28 @@ fn walk(bytes: &[u8], lead: usize) -> Option<Walk> {
 	// a footer and $00 bytes in front of it is not walked. By the plain
 	// reading those bytes may be the end of a frame, and a save would cut
 	// them off.
-	let plain = frames(rest, version, own, false);
+	//
+	// An edit can cost one too. §4, ID3v2 frame overview, has one size for a
+	// frame, and a tag can walk whole by both readings of it. Then a plain
+	// walk without the check in `frames` holds other frames than the
+	// synchsafe walk and ends at the same byte, and the synchsafe walk may
+	// have taken the last bytes of a longer frame for frames. An edit of one
+	// would resize it inside the longer frame, whose plain size stays as it
+	// is. So that tag is not walked either.
+	let plain = frames(rest, version, own, false, false);
 	let (frames, padding) = match version {
 		4 => {
 			let zeros = |walk: &(Vec<Held>, &[u8])| walk.1.iter().all(|byte| *byte == 0);
-			match (frames(rest, version, own, true), plain) {
+			match (frames(rest, version, own, true, false), plain) {
 				(Some(safe), Some(plain)) if safe.0 == plain.0 => Some(safe),
-				(safe, plain) => safe
-					.filter(zeros)
-					.or(plain.filter(zeros))
-					.filter(|walk| footer == 0 || walk.1.is_empty()),
+				(safe, plain) => match safe.filter(zeros) {
+					Some(safe) => match frames(rest, version, own, false, true) {
+						Some(loose) if loose.0 != safe.0 && loose.1.len() == safe.1.len() => None,
+						_ => Some(safe),
+					},
+					None => plain.filter(zeros),
+				}
+				.filter(|walk| footer == 0 || walk.1.is_empty()),
 			}
 		}
 		_ => plain,
@@ -1687,8 +1699,9 @@ fn seven(bytes: &[u8]) -> Option<usize> {
 
 // The frames at the start of `rest`, in a tag of `version`, and the bytes
 // behind them, which are empty or start with $00. `own` says each frame is
-// unsynchronised, and `safe` that a size is a synchsafe integer. `None` is
-// a tag this can't walk.
+// unsynchronised, and `safe` that a size is a synchsafe integer. `loose`
+// leaves out the check of a plain size that reads two ways. `None` is a tag
+// this can't walk.
 //
 // ID3v2.3 §3.3, ID3v2 frame overview: a frame's header is a four character
 // ID, a four byte size, and two flag bytes. ID3v2.2.0 §3.2, ID3v2 frames
@@ -1699,7 +1712,13 @@ fn seven(bytes: &[u8]) -> Option<usize> {
 // in it, a size that runs past the tag, or the start of a header the tag's
 // end cuts off. A tag whose size is wrong looks like that, and a save of it
 // would write $00 over a frame.
-fn frames(mut rest: &[u8], version: u8, own: bool, safe: bool) -> Option<(Vec<Held>, &[u8])> {
+fn frames(
+	mut rest: &[u8],
+	version: u8,
+	own: bool,
+	safe: bool,
+	loose: bool,
+) -> Option<(Vec<Held>, &[u8])> {
 	let (name, head) = if version == 2 { (3, 6) } else { (4, 10) };
 	let mut frames = Vec::new();
 	while rest.first().is_some_and(|byte| *byte != 0) {
@@ -1722,7 +1741,7 @@ fn frames(mut rest: &[u8], version: u8, own: bool, safe: bool) -> Option<(Vec<He
 		// any four bytes and a size that fits. §4, ID3v2 frame overview,
 		// makes an ID of A to Z and 0 to 9, and a frame with another ID
 		// breaks the synchsafe reading without proving this one.
-		let short = seven(sized).filter(|short| !safe && version == 4 && *short < size);
+		let short = seven(sized).filter(|short| !safe && !loose && version == 4 && *short < size);
 		let ends = |short| body[short] == 0 || framed(&rest[head + short..], version, true);
 		if short.is_some_and(ends) {
 			return None;
