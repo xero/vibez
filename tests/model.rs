@@ -2565,6 +2565,46 @@ fn sloppy() {
 	refuse("cut.mp3", &sized(pair(3).len() - 15, &pair(3)));
 }
 
+// A file whose v2.4 tag reads two ways, with nothing to say which is right.
+// It is read-only, a save of `field` is refused, and no byte of the file
+// changes.
+fn unsure(file: &Path, field: Field) {
+	let name = file.file_name().unwrap().to_string_lossy();
+	let before = fs::read(file).unwrap();
+	let locked = Tags::read(file).locked;
+	assert_eq!(locked.as_deref(), Some(tags::UNREADABLE), "{name}");
+	let err = tags::save(file, &edits(&[(field, "new")])).unwrap_err();
+	assert_eq!(format!("{err:#}"), format!("{name}: {}", tags::UNREADABLE));
+	assert!(fs::read(file).unwrap() == before, "{name}");
+	assert!(clean(file.parent().unwrap()), "{name}");
+}
+
+#[test]
+fn odd_id() {
+	let dir = tmp("odd_id");
+	// ID3v2.4.0-structure §4, ID3v2 frame overview, makes a frame's ID of A
+	// to Z and 0 to 9, and its size a synchsafe integer. The private frame's
+	// 300 is $00 00 02 2C, which is 556 as a plain number. The frame behind
+	// it has a $80 byte in its ID, so the synchsafe walk stops there. Read
+	// as 556 bytes, the private frame takes that frame, the artist, and the
+	// album into its body and ends in the padding.
+	let private = [&b"o\0"[..], &[0xaa; 298]].concat();
+	let odd = [&b"X\x80ab"[..], &synchsafe(5), &[0, 0], b"\0abcd"].concat();
+	let tag = [
+		text(4, "TIT2", "a title"),
+		frame(4, "PRIV", &private),
+		odd,
+		text(4, "TPE1", "an artist"),
+		text(4, "TALB", "an album"),
+		vec![0; 1024],
+	]
+	.concat();
+	unsure(
+		&mp3(dir.join("odd.mp3"), &id3(4, 0, &tag), b""),
+		Field::Title,
+	);
+}
+
 #[test]
 fn frame_flags() {
 	let dir = tmp("frame_flags");

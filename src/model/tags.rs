@@ -1708,9 +1708,13 @@ fn frames(mut rest: &[u8], version: u8, own: bool, safe: bool) -> Option<(Vec<He
 		// frame is a frame, padding, or the tag's end. The plain reading is
 		// the right one only when neither a $00 byte nor a frame is where
 		// the shorter frame would end. Otherwise a frame may start there,
-		// and this reading would take it into the body.
+		// and this reading would take it into the body. A frame there is
+		// any four bytes and a size that fits. §4, ID3v2 frame overview,
+		// makes an ID of A to Z and 0 to 9, and a frame with another ID
+		// breaks the synchsafe reading without proving this one.
 		let short = seven(sized).filter(|short| !safe && version == 4 && *short < size);
-		if short.is_some_and(|short| body[short] == 0 || framed(&rest[head + short..], version)) {
+		let ends = |short| body[short] == 0 || framed(&rest[head + short..], version, true);
+		if short.is_some_and(ends) {
 			return None;
 		}
 		let mut header = rest[..head].to_vec();
@@ -1740,20 +1744,20 @@ fn frames(mut rest: &[u8], version: u8, own: bool, safe: bool) -> Option<(Vec<He
 fn spare(rest: &[u8], version: u8, next: Option<&u8>) -> bool {
 	let sync = |(byte, next): (&u8, &u8)| *byte == 0xff && *next >= 0xe0;
 	let audio = rest.iter().zip(rest.iter().skip(1).chain(next)).any(sync);
-	!audio && !(0..rest.len()).any(|at| framed(&rest[at..], version))
+	!audio && !(0..rest.len()).any(|at| framed(&rest[at..], version, false))
 }
 
 // Whether `rest` starts with what reads as a frame of a tag of `version`: an
 // ID and a size that fits what follows its header, by either reading of a
-// v2.4 size.
-fn framed(rest: &[u8], version: u8) -> bool {
+// v2.4 size. `odd` takes any bytes for the ID.
+fn framed(rest: &[u8], version: u8, odd: bool) -> bool {
 	let (name, head) = if version == 2 { (3, 6) } else { (4, 10) };
 	let Some(header) = rest.get(..head) else {
 		return false;
 	};
 	let (id, sized) = header[..2 * name].split_at(name);
 	let size = seven(sized).filter(|_| version == 4);
-	printable(id) && size.unwrap_or_else(|| number(sized)) <= rest.len() - head
+	(odd || printable(id)) && size.unwrap_or_else(|| number(sized)) <= rest.len() - head
 }
 
 // A number of eight bits to a byte, high byte first.
