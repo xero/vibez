@@ -1018,22 +1018,31 @@ fn mpeg(view: &mut (impl Read + Seek)) -> Option<(MpegFile, bool)> {
 
 /// What a list's row shows of the mp3 in `file`: its length, and its title,
 /// artist, and album as [`Tags::read`] gives them, each empty when the tag
-/// has none. The read takes the ID3v2 tag into memory and leaves the audio in
-/// the file. `Err` is an mp3 with neither ID3 tag, as the reader's common
-/// type has it. The ten fields are empty for such a file, and a list shows
-/// what another tag of it holds.
+/// has none. The read takes the ID3v2 tag into memory. It leaves the audio in
+/// the file, and it only counts the $00 bytes in front of the tag. `Err` is
+/// an mp3 with neither ID3 tag, as the reader's common type has it. The ten
+/// fields are empty for such a file, and a list shows what another tag of it
+/// holds.
 pub(super) fn listed(file: File) -> Option<Result<(Duration, [String; 3]), TaggedFile>> {
 	let mut file = BufReader::new(file);
-	let (head, lead) = head(&mut file).ok()?;
-	let walk = walk(&head, lead);
-	// As in `Mp3::read`, the reader gets the tag as a save would write it.
-	// Here the bytes behind the tag come from the file.
-	let front = walk
-		.as_ref()
-		.and_then(|walk| Some((walk.fed(&head)?, walk.end)));
-	let (front, from) = front.unwrap_or_default();
+	let (mut head, lead) = head(&mut file).ok()?;
+	// The walk is of the tag alone, so its `lead` is 0 and its `end` is the
+	// tag's length.
+	let walk = walk(&head, 0);
+	// As in `Mp3::read`, the reader gets the tag as a save would write it,
+	// the $00 bytes that led it, and what follows it. Here only the tag is in
+	// memory. The $00 bytes are a count, and the rest comes from the file. A
+	// file with no tag the walk takes goes to the reader as it is.
+	let (front, gap, from) = match &walk {
+		Some(walk) => {
+			head.truncate(walk.end);
+			(walk.fed(&head).unwrap_or(head), lead, lead + walk.end)
+		}
+		None => (Vec::new(), 0, 0),
+	};
 	let view = Joined {
 		front,
+		gap: gap as u64,
 		back: file.into_inner(),
 		from: from as u64,
 		at: 0,
@@ -1048,11 +1057,12 @@ pub(super) fn listed(file: File) -> Option<Result<(Duration, [String; 3]), Tagge
 	Some(Ok((length, [title.text, artist.text, album.text])))
 }
 
-// The start of the mp3 in `file` as `walk` needs it, and the count of $00
-// bytes in front of the tag. It is those bytes, the ID3v2 tag, and the one
-// byte behind the tag that `spare` looks at. It is empty when no tag that
-// `walk` takes starts there. A tag that runs past the file's end is no such
-// tag, and a read for it would take the whole file.
+// The ID3v2 tag of the mp3 in `file` as `walk` needs it, and the count of
+// $00 bytes in front of it. The bytes are the tag and the one byte behind it
+// that `spare` looks at. The $00 bytes are only counted, so a file with many
+// of them takes none into memory. The bytes are empty when no tag that
+// `walk` takes follows the $00 bytes. A tag that runs past the file's end is
+// no such tag, and a read for it would take the whole file.
 fn head(file: &mut BufReader<File>) -> io::Result<(Vec<u8>, usize)> {
 	file.rewind()?;
 	let mut lead = 0;
@@ -1073,17 +1083,17 @@ fn head(file: &mut BufReader<File>) -> io::Result<(Vec<u8>, usize)> {
 	let Some((size, footer)) = span(&header).filter(fits) else {
 		return Ok((Vec::new(), lead));
 	};
-	let mut head = vec![0; lead];
-	head.append(&mut header);
 	let rest = (size + footer + 1) as u64;
-	file.by_ref().take(rest).read_to_end(&mut head)?;
-	Ok((head, lead))
+	file.by_ref().take(rest).read_to_end(&mut header)?;
+	Ok((header, lead))
 }
 
-// A file as the reader gets it for a list's row: `front` from memory, and
-// behind it the file's bytes from `from` on.
+// A file as the reader gets it for a list's row: `front` from memory, `gap`
+// bytes of $00 that are held nowhere, and behind them the file's bytes from
+// `from` on.
 struct Joined {
 	front: Vec<u8>,
+	gap: u64,
 	back: File,
 	from: u64,
 	// Where the next read starts.
@@ -1093,11 +1103,14 @@ struct Joined {
 impl Read for Joined {
 	fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
 		let front = self.front.len() as u64;
+		let back = front + self.gap;
 		let count = if self.at < front {
 			(&self.front[self.at as usize..]).read(buf)?
+		} else if self.at < back {
+			io::repeat(0).take(back - self.at).read(buf)?
 		} else {
-			let at = self.from + self.at - front;
-			self.back.seek(SeekFrom::Start(at))?;
+			self.back
+				.seek(SeekFrom::Start(self.from + self.at - back))?;
 			self.back.read(buf)?
 		};
 		self.at += count as u64;
@@ -1112,7 +1125,7 @@ impl Seek for Joined {
 			SeekFrom::Current(by) => self.at.checked_add_signed(by),
 			SeekFrom::End(by) => {
 				let back = self.back.metadata()?.len().saturating_sub(self.from);
-				(self.front.len() as u64 + back).checked_add_signed(by)
+				(self.front.len() as u64 + self.gap + back).checked_add_signed(by)
 			}
 		};
 		// A place in front of the start is an error, as it is in a file.
@@ -1236,8 +1249,9 @@ impl Walk {
 	// reader reads a tag whose sizes or padding it would trip on. It never
 	// gets the date frames of a v2.2 tag. It takes `TRD` for a timestamp,
 	// which fails its read of the whole file, and it has no `TDA` or `TIM`.
-	// `head` is the file from its start to the tag's end. `None` is a tag
-	// that is already in that form, which the reader gets as it is.
+	// `head` holds the bytes the tag was walked in, from their start to the
+	// tag's end. `None` is a tag that is already in that form, which the
+	// reader gets as it is.
 	fn fed(&self, head: &[u8]) -> Option<Vec<u8>> {
 		let dated = Field::Date.ids(2);
 		let hidden = |frame: &&Held| self.version == 2 && dated.contains(&&frame.id[..]);
