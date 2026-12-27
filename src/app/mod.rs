@@ -26,7 +26,7 @@ use crate::{
 	config::{self, Keymap, Settings},
 	model::{
 		self, Track,
-		playlist::{Fault, Store},
+		playlist::{BadName, Fault, Store},
 		tags::{self, Field, SaveError, Tags},
 	},
 	player::{self, Command, Output, State},
@@ -290,8 +290,12 @@ fn name(path: &Path) -> String {
 
 // A playlist error as the alert shows it. The alert is cut at the right, so
 // an error that names something puts the reason first and the name last.
-// `model` words the same error the other way round for the command line.
+// `model` words the same error the other way round for the command line. A
+// name no playlist can take is in quotes, so an empty one still shows.
 fn worded(error: &anyhow::Error) -> String {
+	if let Some(BadName { name, why, .. }) = error.downcast_ref() {
+		return format!("{why}: {name:?}");
+	}
 	match error.downcast_ref() {
 		Some(Fault { name, why, .. }) => format!("{why}: {name}"),
 		None => format!("{error:#}"),

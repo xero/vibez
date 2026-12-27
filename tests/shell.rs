@@ -2313,7 +2313,7 @@ fn browser_edit() {
 	typed(&mut ui, "mix");
 	ui.code(KeyCode::Enter);
 	assert_eq!(ui.rows()[1], row("playlists · 2", "name: mix▏"));
-	assert!(ui.rows()[7].contains(r#"a playlist named "mix" already exists"#));
+	assert!(ui.rows()[7].contains(r#"already exists: "mix""#));
 	ui.code(KeyCode::Esc);
 	ui.wait(3000);
 	shows(
@@ -3211,6 +3211,56 @@ fn gone_reason_first() {
 		fs::read_to_string(lists.join("to.m3u8")).unwrap(),
 		String::new()
 	);
+}
+
+#[test]
+fn refused_name() {
+	let (music, lists) = folders("refused_name", &[]);
+	let (mut ui, _) = browsing(
+		61,
+		9,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			library: config::Library {
+				path: Some(music),
+				playlists: Some(lists.clone()),
+				defaulted: false,
+			},
+			..quiet()
+		},
+	);
+	// `n`, the name, and Enter, and then Esc and the alert's time, so the
+	// next name starts clean.
+	let named = |ui: &mut Ui, name: &str| {
+		ui.code(KeyCode::Esc);
+		ui.wait(3000);
+		ui.key('n');
+		name.chars().for_each(|c| ui.key(c));
+		ui.code(KeyCode::Enter);
+		alerted(ui)
+	};
+
+	// A name can't end in a period. The alert gives the reason and then the
+	// name in quotes.
+	let why = "can't be a playlist's name";
+	assert_eq!(
+		named(&mut ui, "late night."),
+		format!("{why}: \"late night.\"")
+	);
+	// The quotes show an empty name.
+	assert_eq!(named(&mut ui, ""), format!("{why}: \"\""));
+
+	// The alert holds 58 cells of this frame, and a long name leaves it wider
+	// than that. It is cut at the right, so the reason stays whole and the
+	// name loses its end.
+	let long = format!("{}.", "a".repeat(48));
+	assert_eq!(named(&mut ui, &long), format!("{why}: {long:?}")[..58]);
+
+	// No name made a playlist.
+	assert!(!lists.exists());
 }
 
 #[test]

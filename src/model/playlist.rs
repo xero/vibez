@@ -92,6 +92,47 @@ impl fmt::Display for Fault {
 
 impl std::error::Error for Fault {}
 
+/// A name a playlist can't take, because no playlist can have it or because
+/// one already does. Like `Fault`, it keeps the name apart from the reason.
+/// Its text is the command line's, which has the name in quotes ahead of
+/// `why`. The TUI's alert is cut at the right, so `app` puts `why` first and
+/// the quoted name last.
+#[derive(Debug)]
+pub struct BadName {
+	pub name: String,
+	pub why: &'static str,
+	// The words the text has ahead of the name.
+	lead: &'static str,
+}
+
+impl BadName {
+	// No playlist can have the name.
+	fn refused(name: &str) -> Self {
+		Self {
+			name: name.into(),
+			why: "can't be a playlist's name",
+			lead: "",
+		}
+	}
+
+	// A playlist has the name already.
+	fn taken(name: &str) -> Self {
+		Self {
+			name: name.into(),
+			why: "already exists",
+			lead: "a playlist named ",
+		}
+	}
+}
+
+impl fmt::Display for BadName {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		write!(f, "{}{:?} {}", self.lead, self.name, self.why)
+	}
+}
+
+impl std::error::Error for BadName {}
+
 /// A playlist file is a PATH that ends in `.m3u8` or `.m3u`, in any letter
 /// case.
 pub fn is_file(path: &Path) -> bool {
@@ -196,7 +237,7 @@ fn check(name: &str) -> Result<()> {
 		|| name.ends_with(['.', ' '])
 		|| name.contains(|c: char| c < ' ' || r#"<>:"/\|?*"#.contains(c))
 		|| RESERVED.iter().any(|r| stem.eq_ignore_ascii_case(r));
-	ensure!(!refused, "{name:?} can't be a playlist's name");
+	ensure!(!refused, BadName::refused(name));
 	Ok(())
 }
 
@@ -265,7 +306,7 @@ impl Store {
 
 	fn free(&self, name: &str) -> Result<PathBuf> {
 		let file = self.file(name)?;
-		ensure!(!file.exists(), "a playlist named {name:?} already exists");
+		ensure!(!file.exists(), BadName::taken(name));
 		Ok(file)
 	}
 

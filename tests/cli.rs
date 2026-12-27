@@ -420,6 +420,45 @@ fn name_first() {
 }
 
 #[test]
+fn cli_name_text() {
+	let dir = std::path::absolute(env!("CARGO_TARGET_TMPDIR"))
+		.unwrap()
+		.join("cli_name_text");
+	let _ = fs::remove_dir_all(&dir);
+	let lists = dir.join("lists");
+	let config = write(
+		dir.join("settings.toml"),
+		&format!("[library]\nplaylists = '{}'\n", lists.display()),
+	);
+	write(lists.join("mix.m3u8"), "");
+	// Standard error of `--new NAME`, which fails with status 1.
+	let new = |name: &str| {
+		let out = vibez()
+			.arg("--config")
+			.arg(&config)
+			.args(["--new", name])
+			.output()
+			.unwrap();
+		assert_eq!(out.status.code(), Some(1), "{name}");
+		assert!(out.stdout.is_empty(), "{name}");
+		String::from_utf8(out.stderr).unwrap()
+	};
+
+	// The command line names the playlist first for a refused name, and
+	// inside the reason for a taken one. The TUI's alert words both the other
+	// way round, and these texts stay as they are.
+	assert_eq!(
+		new("../out"),
+		"vibez: \"../out\" can't be a playlist's name\n"
+	);
+	assert_eq!(new(""), "vibez: \"\" can't be a playlist's name\n");
+	assert_eq!(
+		new("mix"),
+		"vibez: a playlist named \"mix\" already exists\n"
+	);
+}
+
+#[test]
 fn locked_list() {
 	// The path takes the form vibez writes one in, and that form folds a
 	// `//` in the target folder's path.
