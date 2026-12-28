@@ -388,6 +388,14 @@ impl Store {
 		Ok(())
 	}
 
+	/// Says whether the names `a` and `b` name one file of the folder, as two
+	/// spellings of a name do where the file system ignores what tells them
+	/// apart. The file system is asked and the names are never compared, so
+	/// a name with no file there is the same as no other.
+	pub fn same(&self, a: &str, b: &str) -> bool {
+		matches!((self.file(a), self.file(b)), (Ok(a), Ok(b)) if same(&a, &b))
+	}
+
 	/// Says whether `create` would take `name`, which it does when a playlist
 	/// can have the name and none has it yet. The error is the one `create`
 	/// gives for the name. Nothing is written, so a caller can refuse a name

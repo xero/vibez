@@ -3320,6 +3320,97 @@ fn no_duplicate_row() {
 }
 
 #[test]
+fn stale_row_case() {
+	let (_, lists) = folders("stale_row_case", &[("Soft", &["a.mp3"]), ("loud", &[])]);
+	let path = |name: &str| lists.join(format!("{name}.m3u8"));
+	// The folder itself says whether it ignores letter case. Where it does,
+	// `soft` names the file that `Soft` names.
+	let folds = path("SOFT").exists();
+	let (mut ui, _) = browsing(
+		31,
+		9,
+		Settings {
+			library: config::Library {
+				path: None,
+				playlists: Some(lists.clone()),
+				defaulted: false,
+			},
+			..quiet()
+		},
+	);
+	let row = |text: &str| format!("│{text:29}│");
+	let shows = |ui: &Ui, folded: [&str; 5], apart: [&str; 5]| {
+		let rows = if folds { folded } else { apart };
+		assert_eq!(ui.rows()[1..6], rows.map(row));
+	};
+	let name = |ui: &mut Ui, name: &str| {
+		name.chars().for_each(|c| ui.key(c));
+		ui.code(KeyCode::Enter);
+	};
+
+	// The file of `Soft` goes away behind vibez, and its row stays. A new
+	// list named `soft` is that row's file where the folder ignores letter
+	// case, so the row goes and the file has one row. Where the folder tells
+	// the two apart, `Soft` still names no file, and its row stays.
+	fs::remove_file(path("Soft")).unwrap();
+	ui.key('n');
+	name(&mut ui, "soft");
+	assert_eq!(fs::read_to_string(path("soft")).unwrap(), "");
+	shows(
+		&ui,
+		["playlists · 2", "", "┃ ▶ loud · 0", "┃ ▶ soft · 0", ""],
+		[
+			"playlists · 3",
+			"",
+			"┃ ▶ Soft · 1",
+			"┃ ▶ loud · 0",
+			"┃ ▶ soft · 0",
+		],
+	);
+
+	// A rename onto another letter case of such a row's name goes the same
+	// way. The cursor is on `soft`, the list just made.
+	fs::remove_file(path("loud")).unwrap();
+	ui.key('r');
+	assert_eq!(ui.rows()[1], row("name: soft▏"));
+	for _ in 0..4 {
+		ui.code(KeyCode::Backspace);
+	}
+	name(&mut ui, "LOUD");
+	assert_eq!(fs::read_to_string(path("LOUD")).unwrap(), "");
+	shows(
+		&ui,
+		["playlists · 1", "", "┃ ▶ LOUD · 0", "", ""],
+		[
+			"playlists · 3",
+			"",
+			"┃ ▶ LOUD · 0",
+			"┃ ▶ Soft · 1",
+			"┃ ▶ loud · 0",
+		],
+	);
+
+	// A rename to another letter case of a list's own name keeps that list's
+	// row, on every file system.
+	ui.key('r');
+	for _ in 0..4 {
+		ui.code(KeyCode::Backspace);
+	}
+	name(&mut ui, "Loud");
+	shows(
+		&ui,
+		["playlists · 1", "", "┃ ▶ Loud · 0", "", ""],
+		[
+			"playlists · 3",
+			"",
+			"┃ ▶ Loud · 0",
+			"┃ ▶ Soft · 1",
+			"┃ ▶ loud · 0",
+		],
+	);
+}
+
+#[test]
 fn bad_paths_shell() {
 	let (music, lists) = folders("bad_paths_shell", &[]);
 	let [a, b] = ["a.mp3", "b.mp3"].map(|name| music.join(name));

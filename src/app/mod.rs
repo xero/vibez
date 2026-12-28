@@ -999,8 +999,11 @@ impl App {
 				let tracks = Ok(tracks);
 				// A playlist whose file went away outside vibez keeps its row,
 				// and the new file has just taken that row's name. The row
-				// goes, so the name has one.
-				lists.retain(|list| list.name != name);
+				// goes, so the name has one. So does a row under another
+				// spelling of the name, where the file system takes the two
+				// for one file. `model` asks it, because a fold of the names
+				// here would drop a live list's row where it tells them apart.
+				lists.retain(|list| list.name != name && !store.same(&list.name, &name));
 				// The file was just written, and a written list holds no
 				// relative entry.
 				lists.push(Playlist {
@@ -1045,8 +1048,12 @@ impl App {
 			Edit::Rename(from, to) => {
 				store.rename(&from, &to)?;
 				// A row whose file went away outside vibez can still hold the
-				// new name. It goes, as it does when a new list takes its name.
-				lists.retain(|list| list.name != to);
+				// new name, or another spelling of it. It goes, as it does
+				// when a new list takes its name. The renamed list's own row
+				// stays, because a rename to another letter case of its name
+				// leaves the old name a spelling of the new one.
+				let stale = |name: &str| name == to || store.same(name, &to);
+				lists.retain(|list| list.name == from || !stale(&list.name));
 				if let Some(list) = lists.iter_mut().find(|list| list.name == from) {
 					list.name = to;
 				}
