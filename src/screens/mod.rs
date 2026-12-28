@@ -161,6 +161,13 @@ impl View {
 		playlists::changed(&mut self.playlists, shared, asked);
 	}
 
+	/// Tells this pane's browser that `app` refused an add because the
+	/// playlist `from` has lost the track, and read that playlist again.
+	/// Every pane is told, as it is of a change.
+	pub fn lost(&mut self, shared: &Shared, from: &str) {
+		playlists::lost(&mut self.playlists, shared, from);
+	}
+
 	/// Draws the screen this pane shows inside `area`.
 	pub fn draw(&self, shared: &Shared, cfg: &Settings, area: Rect, buf: &mut Buffer) {
 		match self.screen {

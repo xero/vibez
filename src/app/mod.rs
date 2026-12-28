@@ -1224,14 +1224,16 @@ impl App {
 				// An add is refused as lost when its pick page kept a path
 				// that the track's playlist has lost since. That playlist is
 				// read again, so its row holds the path its file gives now,
-				// and the pane that asked closes the stale pick page. The
-				// next `a` on the row then names a path the playlist holds.
-				// Any other error leaves the lists and the pages as they are.
+				// and every pane closes a pick page that kept a path the
+				// playlist no longer holds, the pane that asked among them.
+				// The next `a` on the row then names a path the playlist
+				// holds. Any other error leaves the lists and the pages as
+				// they are.
 				Err(e) => {
 					if let Some(Lost(from)) = e.downcast_ref() {
 						self.refresh(from);
 						let shared = &self.shared;
-						let follow = |view: &mut View, asked| view.changed(shared, asked);
+						let follow = |view: &mut View, _| view.lost(shared, from);
 						self.shell.panes.each_mut(follow);
 					}
 					self.alert(&worded(&e), now);

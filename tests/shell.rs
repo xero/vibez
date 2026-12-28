@@ -3358,6 +3358,106 @@ fn refused_add_heals() {
 }
 
 #[test]
+fn refused_add_panes() {
+	let (music, lists) = folders("refused_add_panes", &[("to", &[])]);
+	let line = |path: &Path| format!("{}\n", path.display());
+	let path = |name: &str| lists.join(format!("{name}.m3u8"));
+	let file = |name: &str| fs::read_to_string(path(name)).ok();
+	// `near` has its file under the library folder. `far` names no file, so
+	// it keeps its path beside the playlist.
+	fs::write(path("stuck"), "near.mp3\nfar.mp3\n").unwrap();
+	let [near, far] = ["near.mp3", "far.mp3"].map(|name| music.join(name));
+	let beside = lists.join("far.mp3");
+	fs::write(&near, "").unwrap();
+	let (mut ui, _) = browsing(
+		61,
+		9,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			library: config::Library {
+				path: Some(music.clone()),
+				playlists: Some(lists.clone()),
+				defaulted: false,
+			},
+			..quiet()
+		},
+	);
+	// The four rows under the top border, in the left pane and the right.
+	let panes = |ui: &Ui| {
+		let rows = ui.rows();
+		let pane = |n: usize| {
+			let cut = |row: &String| row.split('│').nth(n).unwrap().trim_end().to_string();
+			rows[1..5].iter().map(cut).collect::<Vec<_>>()
+		};
+		[pane(1), pane(2)]
+	};
+	let focus = |ui: &mut Ui, to: char| {
+		ui.leader('f');
+		ui.key(to);
+		ui.code(KeyCode::Esc);
+	};
+	let refused = |ui: &mut Ui| {
+		assert_eq!(alerted(ui), "no longer holds this track: stuck");
+		ui.wait(3000);
+		assert_eq!(alerted(ui), "");
+	};
+	let tracks = ["‹ stuck  Esc", "", "┃ near.mp3", "┃ far.mp3"].map(String::from);
+
+	// The left pane types a name on the pick page for `near`, a path `stuck`
+	// holds. The right pane opens the pick page for `far`, whose file then
+	// turns up under the library folder, so its pick is refused.
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	ui.key('a');
+	ui.key('n');
+	ui.key('q');
+	ui.leader('v');
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	ui.key('j');
+	ui.key('a');
+	fs::write(&far, "").unwrap();
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	// The right pane's pick page closes. The left pane's page kept a path
+	// `stuck` still holds, so it stays, and so does the name typed on it.
+	let picking = ["name: q▏", "", "┃ ▶ stuck · 2", "┃ ▶ to · 0"].map(String::from);
+	assert_eq!(panes(&ui), [picking.to_vec(), tracks.to_vec()]);
+	refused(&mut ui);
+	focus(&mut ui, 'h');
+	ui.code(KeyCode::Enter);
+	assert_eq!(file("q"), Some(line(&near)));
+	assert_eq!(panes(&ui), [tracks.to_vec(), tracks.to_vec()]);
+
+	// Both panes open the pick page for `far`, and the file moves beside the
+	// playlist, so the path both pages kept is one `stuck` no longer holds.
+	// The right pane's pick is refused, and both pick pages close.
+	ui.key('j');
+	ui.key('a');
+	focus(&mut ui, 'l');
+	ui.key('a');
+	fs::remove_file(&far).unwrap();
+	fs::write(&beside, "").unwrap();
+	ui.key('k');
+	ui.code(KeyCode::Enter);
+	assert_eq!(file("to"), Some(String::new()));
+	assert_eq!(panes(&ui), [tracks.to_vec(), tracks.to_vec()]);
+	refused(&mut ui);
+	// The left pane's cursor is still on `far`, so its next `a` and pick put
+	// the row's new path into the other list, with no second refusal.
+	focus(&mut ui, 'h');
+	ui.key('a');
+	ui.key('k');
+	ui.code(KeyCode::Enter);
+	assert_eq!(alerted(&ui), "");
+	assert_eq!(file("to"), Some(line(&beside)));
+	assert_eq!(panes(&ui), [tracks.to_vec(), tracks.to_vec()]);
+}
+
+#[test]
 fn refused_name() {
 	let (music, lists) = folders("refused_name", &[]);
 	let (mut ui, _) = browsing(

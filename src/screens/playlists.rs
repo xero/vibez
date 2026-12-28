@@ -308,7 +308,8 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 			// list that failed to read is picked like any other, because
 			// `app` reads the file for the add, and a read that still fails
 			// gives the reason the file has now. The page stays up until
-			// `changed` says the pick is over.
+			// `changed` says the track went in, or `lost` finds its path
+			// gone.
 			((Some(name), _), Kind::Pick(track, from)) => {
 				let add = Change::Add(track.clone(), from.clone());
 				asked.push(Action::List(Edit::Track(name.into(), add)));
@@ -422,8 +423,9 @@ pub fn key(state: &mut State, shared: &Shared, key: KeyEvent) -> Vec<Action> {
 		}
 		Some(Prompt::Name { input, from }) => match key.code {
 			KeyCode::Esc => state.prompt = None,
-			// The name stays up until `changed` takes it, so a refused name
-			// can be fixed and tried again.
+			// The name stays up until `changed` says the change landed or
+			// `lost` closes its page, so a refused name can be fixed and
+			// tried again.
 			KeyCode::Enter => {
 				let text = input.text();
 				let edit = match (from, &page.kind) {
@@ -465,19 +467,15 @@ pub fn paste(state: &mut State, shared: &Shared, text: &str) {
 /// it, and whatever that pane kept waiting for the answer happens now: a
 /// typed name is accepted, a pick page closes, and the cursor follows a
 /// moved track. A change that failed or was refused never gets here as
-/// `asked`, so all three stay as they were. One refusal is the exception. An
-/// add whose pick page kept a path that the track's playlist has lost gets
-/// here as `asked`, once `app` has read that playlist again. The pick is
-/// over then too, so the page closes, and a name typed on it goes with it.
-/// A playlist read again on an open gets here as well, with no pane marked,
-/// because no pane is waiting on it.
+/// `asked`, so all three stay as they were. A playlist read again gets here
+/// too, on an open or through `lost`, with no pane marked, because no pane
+/// is waiting on it.
 pub fn changed(state: &mut State, shared: &Shared, asked: bool) {
 	let named = |prompt: &mut Prompt| asked && matches!(prompt, Prompt::Name { .. });
 	let name = state.prompt.take_if(named);
 	let moved = state.moved.take().filter(|_| asked);
 	match state.page().kind {
-		// The track went into the list, picked or new, or the page kept a path
-		// its playlist has lost. Either way the pick is over.
+		// The track went into the list, picked or new, so the pick is over.
 		Kind::Pick(..) if asked => {
 			state.over.pop();
 		}
@@ -510,6 +508,26 @@ pub fn changed(state: &mut State, shared: &Shared, asked: bool) {
 	for page in iter::once(&mut state.top).chain(&mut state.over) {
 		page.settle(shared);
 	}
+}
+
+/// Follows the refusal of an add whose pick page kept a path that the
+/// playlist `from` has lost, once `app` has read that playlist again. Every
+/// pane gets here, because the pane that asked need not be the only one with
+/// such a page. A pick page whose kept path `from` no longer holds closes,
+/// so the next `a` on the row names a path the playlist holds. A name or a
+/// find typed on that page goes with it, because it would mean something
+/// else on the page under it. Every other page, cursor, and open input
+/// stays, and the pane then settles as it does after any read.
+pub fn lost(state: &mut State, shared: &Shared, from: &str) {
+	let held = |track: &PathBuf| tracks(shared, Some(from)).is_some_and(|all| all.contains(track));
+	if let Kind::Pick(track, Some(list)) = &state.page().kind
+		&& list == from
+		&& !held(track)
+	{
+		state.over.pop();
+		state.prompt = None;
+	}
+	changed(state, shared, false);
 }
 
 // The header line. The first of these that holds is drawn: a name being
