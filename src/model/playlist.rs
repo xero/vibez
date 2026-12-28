@@ -245,16 +245,31 @@ fn check(name: &str) -> Result<()> {
 // file system ignores what tells them apart, such as letter case. The file
 // system is asked, and the names are never compared. Two plain files are one
 // entry when they resolve to one path. A link resolves to the file it names,
-// and so does a second link to that file. So two links are one entry only
-// when they read alike and their folder holds one link that reads so. With
-// two such links there, a name can't be told from another spelling of either
-// one, and it counts as an entry of its own.
+// and so does a second link to that file, so two links that read alike are
+// told apart another way. On macOS and Linux each name gives the device and
+// inode of its entry, and two names that give one pair are one entry. A hard
+// link is a second entry with the same pair, so the pair counts only when
+// each name has one link. Otherwise, and on Windows, where stable Rust reads
+// no such pair, the two are one entry only when their folder holds one link
+// that reads so. With two such links there, a name can't be told from
+// another spelling of either one, and it counts as an entry of its own.
 fn same(a: &Path, b: &Path) -> bool {
 	match (fs::read_link(a).ok(), fs::read_link(b).ok()) {
 		(None, None) => fs::canonicalize(a)
 			.and_then(|a| Ok(a == fs::canonicalize(b)?))
 			.unwrap_or(false),
-		(Some(to), Some(b)) if to == b => {
+		(Some(to), Some(other)) if to == other => {
+			#[cfg(unix)]
+			{
+				use std::os::unix::fs::MetadataExt;
+				let id = |path: &Path| {
+					let entry = fs::symlink_metadata(path).ok()?;
+					(entry.nlink() == 1).then(|| (entry.dev(), entry.ino()))
+				};
+				if let (Some(a), Some(b)) = (id(a), id(b)) {
+					return a == b;
+				}
+			}
 			// An entry that can't be read could be the second link.
 			let alike = |entry: &io::Result<fs::DirEntry>| match entry {
 				Ok(entry) => fs::read_link(entry.path()).is_ok_and(|link| link == to),

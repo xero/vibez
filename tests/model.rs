@@ -752,6 +752,55 @@ fn rename_second_link() {
 	assert_eq!(store.names().unwrap(), ["One", "two"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn case_rename_link() {
+	use std::os::unix::fs::symlink;
+	let dir = tmp("case_rename_link");
+	let (lists, real) = (dir.join("lists"), dir.join("real.m3u8"));
+	let store = Store::new(&lists);
+	fs::create_dir(&lists).unwrap();
+	fs::write(&real, "").unwrap();
+	let link = |name: &str| symlink(&real, lists.join(name)).unwrap();
+	link("one.m3u8");
+	// A name has another letter case only where the folder ignores it, and
+	// the folder itself says whether it does.
+	if !lists.join("ONE.m3u8").exists() {
+		return;
+	}
+	let taken = |from: &str, to: &str| {
+		let refused = store.rename(from, to).unwrap_err();
+		let name = refused.downcast_ref::<playlist::BadName>();
+		assert_eq!(name.map(|name| name.why), Some("already exists"));
+	};
+
+	// A second link that reads like the playlist's own is another entry of
+	// the folder, and another letter case of the playlist's name is not. So
+	// the rename works beside a link that is no playlist.
+	link("notes.txt");
+	store.rename("one", "One").unwrap();
+	assert_eq!(store.names().unwrap(), ["One"]);
+	// It works beside a link that is a playlist too, and that one is still
+	// no name the first can take.
+	link("two.m3u8");
+	store.rename("One", "ONE").unwrap();
+	assert_eq!(store.names().unwrap(), ["ONE", "two"]);
+	taken("ONE", "two");
+
+	// A hard link to the link is a second entry with the first one's
+	// identity, so the two can't be told apart by it. Neither takes the
+	// other's name, and another letter case of either is refused, as every
+	// such rename beside a second link was before.
+	fs::hard_link(lists.join("ONE.m3u8"), lists.join("hard.m3u8")).unwrap();
+	let before = tree(&dir);
+	taken("ONE", "hard");
+	taken("hard", "ONE");
+	taken("ONE", "one");
+	taken("hard", "Hard");
+	assert_eq!(tree(&dir), before);
+	assert_eq!(store.names().unwrap(), ["ONE", "hard", "two"]);
+}
+
 #[test]
 fn lend_unreadable() {
 	let dir = tmp("lend_unreadable");
