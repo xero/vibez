@@ -802,6 +802,28 @@ fn case_rename_link() {
 }
 
 #[test]
+fn rename_spare_name() {
+	let dir = tmp("rename_spare_name");
+	let lists = dir.join("lists");
+	let store = Store::new(&lists);
+	store.create("mix", &[dir.join("1.mp3")]).unwrap();
+	// A name has another letter case only where the folder ignores it, and
+	// the folder itself says whether it does.
+	if !lists.join("MIX.m3u8").exists() {
+		return;
+	}
+	// A rename to another letter case goes by way of a spare name. A file
+	// that has the first spare name can be a playlist an earlier rename left
+	// there, so the rename steps past it and leaves it as it was. Nothing
+	// stays under the spare name the rename took.
+	let (spare, list) = (lists.join(".vibez-rename-0.tmp"), lists.join("Mix.m3u8"));
+	let text = fs::read(lists.join("mix.m3u8")).unwrap();
+	fs::write(&spare, "kept").unwrap();
+	store.rename("mix", "Mix").unwrap();
+	assert_eq!(tree(&lists), [(spare, b"kept".to_vec()), (list, text)]);
+}
+
+#[test]
 fn lend_unreadable() {
 	let dir = tmp("lend_unreadable");
 	let lists = dir.join("lists");

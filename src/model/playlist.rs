@@ -428,10 +428,37 @@ impl Store {
 	/// of `mix` where the file system ignores letter case.
 	pub fn rename(&self, from: &str, to: &str) -> Result<()> {
 		let (old, new) = (self.found(from)?, self.file(to)?);
+		let fault = |why: &dyn fmt::Display| Fault::list(&old, from, why);
 		if from == to || !same(&old, &new) {
 			self.free(to)?;
+			return Ok(fs::rename(&old, &new).map_err(|e| fault(&e))?);
 		}
-		fs::rename(&old, &new).map_err(|e| Fault::list(&old, from, e).into())
+		// Both names are one entry, and a folder can answer a rename from one
+		// spelling of an entry to another with success and rename nothing, as
+		// Linux does on a folder that ignores letter case. So the entry goes
+		// to a spare name first, and from there to `to`. The spare name
+		// starts with a period and ends in `.tmp`, so no playlist has it. One
+		// that is taken is stepped past and never renamed onto, because it
+		// can be a playlist that a kill left there between the two steps.
+		let spare = |n: u32| format!(".vibez-rename-{n}.tmp");
+		let mut n = 0;
+		while self.dir.join(spare(n)).symlink_metadata().is_ok() {
+			n += 1;
+		}
+		let tmp = self.dir.join(spare(n));
+		fs::rename(&old, &tmp).map_err(|e| fault(&e))?;
+		let Err(why) = fs::rename(&tmp, &new) else {
+			return Ok(());
+		};
+		// The first step is undone, so the playlist keeps the name it had.
+		// When that fails too, the playlist stays under the spare name, and
+		// the reason starts with that name, where the alert's cut at the
+		// right can't take it.
+		Err(match fs::rename(&tmp, &old) {
+			Ok(()) => fault(&why),
+			Err(left) => fault(&format!("left as {}: {left}, after {why}", spare(n))),
+		}
+		.into())
 	}
 
 	pub fn delete(&self, name: &str) -> Result<()> {
