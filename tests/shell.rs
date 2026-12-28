@@ -3105,6 +3105,66 @@ fn alerted(ui: &Ui) -> String {
 }
 
 #[test]
+fn pick_failed_list() {
+	let (music, lists) = folders("pick_failed_list", &[("src", &["a.mp3"])]);
+	let [a, b] = ["a.mp3", "b.mp3"].map(|name| music.join(name));
+	let line = |path: &Path| format!("{}\n", path.display());
+	// `bad` isn't UTF-8, so its read fails at the start.
+	let file = lists.join("bad.m3u8");
+	fs::write(&file, [0xff]).unwrap();
+	let (mut ui, _) = browsing(
+		61,
+		9,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			library: config::Library {
+				path: None,
+				playlists: Some(lists.clone()),
+				defaulted: false,
+			},
+			..quiet()
+		},
+	);
+	let row = |text: &str| format!("│{text:59}│");
+	let bad = |ui: &Ui| ui.app.shared.playlists[0].tracks.clone();
+	let stored = bad(&ui).unwrap_err();
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	ui.key('a');
+	assert_eq!(
+		ui.rows()[1..5],
+		["‹ add to  Esc", "", "┃ ▶ bad", "┃ ▶ src · 1"].map(row)
+	);
+
+	// A pick of the failed list asks for the add, and the add reads the file.
+	// The file went away behind vibez, so the alert gives that reason and
+	// not the one the first read left. The pick page stays up.
+	fs::remove_file(&file).unwrap();
+	ui.code(KeyCode::Enter);
+	assert_eq!(alerted(&ui), r#"no playlist named "bad""#);
+	assert_ne!(alerted(&ui), stored);
+	assert_eq!(ui.rows()[1], row("‹ add to  Esc"));
+	ui.wait(3000);
+
+	// The file is back and reads. The next pick puts the track behind the
+	// one the file holds, the pick page closes, and the row has the list.
+	fs::write(&file, line(&b)).unwrap();
+	ui.code(KeyCode::Enter);
+	assert_eq!(fs::read_to_string(&file).unwrap(), line(&b) + &line(&a));
+	assert_eq!(alerted(&ui), "");
+	assert_eq!(ui.rows()[1], row("‹ src  Esc"));
+	assert_eq!(bad(&ui), Ok(vec![b, a]));
+	ui.code(KeyCode::Esc);
+	assert_eq!(
+		ui.rows()[1..5],
+		["playlists · 2", "", "┃ ▶ bad · 2", "┃ ▶ src · 1"].map(row)
+	);
+}
+
+#[test]
 fn playlist_reason_first() {
 	let (music, lists) = folders("playlist_reason_first", &[]);
 	let a = music.join("a.mp3");

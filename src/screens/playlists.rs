@@ -304,10 +304,12 @@ pub fn browse(state: &mut State, shared: &Shared, key: Browse) -> Vec<Action> {
 			asked.push(Action::Play(tracks.to_vec(), i));
 		}
 		(Browse::Open, Rows::Lists(lists), Some(i)) => match (lists[i], &page.kind) {
-			((_, Err(why)), Kind::Pick(..)) => asked.push(Action::Alert(why.into())),
-			// The pick page lists only playlists, so the row has a name. The
-			// page stays up until `changed` says the track went in.
-			((Some(name), Ok(_)), Kind::Pick(track, from)) => {
+			// The pick page lists only playlists, so the row has a name. A
+			// list that failed to read is picked like any other, because
+			// `app` reads the file for the add, and a read that still fails
+			// gives the reason the file has now. The page stays up until
+			// `changed` says the track went in.
+			((Some(name), _), Kind::Pick(track, from)) => {
 				let add = Change::Add(track.clone(), from.clone());
 				asked.push(Action::List(Edit::Track(name.into(), add)));
 			}
