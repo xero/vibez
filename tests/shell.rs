@@ -3060,8 +3060,8 @@ fn pick_lost_source() {
 	// The file turns up under the library folder behind vibez. `stuck` now
 	// reads with the entry at that path, and its lock is gone, so the path
 	// the pick page kept is one `stuck` no longer holds. It still names no
-	// file. A list that exists and a new one both refuse it, nothing is
-	// written, and the pick page stays up.
+	// file. A list that exists refuses it, nothing is written, and the stale
+	// pick page closes. `refused_add_heals` has the refusal of a new list.
 	fs::write(&far, "").unwrap();
 	let refused = |ui: &mut Ui| {
 		let alert = &ui.rows()[7];
@@ -3076,19 +3076,11 @@ fn pick_lost_source() {
 	ui.key('j');
 	ui.code(KeyCode::Enter);
 	refused(&mut ui);
-	assert_eq!(ui.rows()[1], row("‹ add to  Esc"));
-	ui.key('n');
-	ui.key('z');
-	ui.code(KeyCode::Enter);
-	refused(&mut ui);
-	assert_eq!(ui.rows()[1], row("name: z▏"));
-	ui.code(KeyCode::Esc);
+	assert_eq!(ui.rows()[1], row("‹ stuck  Esc"));
 
-	// Opening `stuck` again reads its file again, and the row holds the path
-	// under the library folder. That one goes into the other list.
-	ui.code(KeyCode::Esc);
-	ui.code(KeyCode::Esc);
-	ui.code(KeyCode::Enter);
+	// The refusal read `stuck` again, so the row holds the path under the
+	// library folder. That one goes into the other list at the next `a` and
+	// pick.
 	assert_eq!(stuck(&ui), Ok(vec![far.clone()]));
 	ui.key('a');
 	ui.key('j');
@@ -3271,6 +3263,98 @@ fn gone_reason_first() {
 		fs::read_to_string(lists.join("to.m3u8")).unwrap(),
 		String::new()
 	);
+}
+
+#[test]
+fn refused_add_heals() {
+	let (music, lists) = folders("refused_add_heals", &[("to", &[])]);
+	let line = |path: &Path| format!("{}\n", path.display());
+	let path = |name: &str| lists.join(format!("{name}.m3u8"));
+	let file = |name: &str| fs::read_to_string(path(name)).ok();
+	// The one entry of `stuck` is relative and names no file, so the entry
+	// keeps its path beside the playlist.
+	fs::write(path("stuck"), "far.mp3\n").unwrap();
+	let (beside, far) = (lists.join("far.mp3"), music.join("far.mp3"));
+	let (mut ui, _) = browsing(
+		61,
+		9,
+		Settings {
+			alert: Alert {
+				duration_ms: 0,
+				..Alert::default()
+			},
+			library: config::Library {
+				path: Some(music.clone()),
+				playlists: Some(lists.clone()),
+				defaulted: false,
+			},
+			..quiet()
+		},
+	);
+	// The test holds the far end of the tag worker's channel.
+	let (worker, asked) = mpsc::channel();
+	ui.app.tag(worker);
+	let asked = || asked.try_iter().collect::<Vec<PathBuf>>();
+	let row = |text: &str| format!("│{text:59}│");
+	let stuck = |ui: &Ui| ui.app.shared.playlists[0].tracks.clone();
+	let page = |ui: &Ui| ui.rows()[1..4].to_vec();
+	let tracks = ["‹ stuck  Esc", "", "┃ far.mp3"].map(row);
+	let refused = |ui: &mut Ui| {
+		assert_eq!(alerted(ui), "no longer holds this track: stuck");
+		ui.wait(3000);
+		assert_eq!(ui.rows()[7], row(""));
+	};
+
+	// The pick page keeps the path the row held. The file then turns up under
+	// the library folder, so `stuck` reads with the entry at that path, and
+	// the kept path is one it no longer holds.
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	ui.key('a');
+	assert_eq!(ui.rows()[1], row("‹ add to  Esc"));
+	assert_eq!(stuck(&ui), Ok(vec![beside.clone()]));
+	fs::write(&far, "").unwrap();
+	drop(asked());
+
+	// A new list typed on the pick page is refused, and nothing is written,
+	// so no file `z` is made. The refusal reads `stuck` again, so its row
+	// holds the path under the library folder, and the worker gets that
+	// path. The stale pick page closes, and the typed name goes with it.
+	ui.key('n');
+	ui.key('z');
+	ui.code(KeyCode::Enter);
+	assert_eq!(["to", "z"].map(file), [Some(String::new()), None]);
+	assert_eq!(page(&ui), tracks);
+	assert_eq!(stuck(&ui), Ok(vec![far.clone()]));
+	assert_eq!(asked(), vec![far.clone()]);
+	refused(&mut ui);
+	// The next `a` and pick put the row's new path into the other list.
+	ui.key('a');
+	assert_eq!(ui.rows()[1], row("‹ add to  Esc"));
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	assert_eq!(file("to"), Some(line(&far)));
+	assert_eq!(page(&ui), tracks);
+
+	// The file moves beside the playlist while the pick page is open again,
+	// so the path the page kept is once more one `stuck` no longer holds. A
+	// pick of a list that exists is refused the same way.
+	ui.key('a');
+	fs::remove_file(&far).unwrap();
+	fs::write(&beside, "").unwrap();
+	ui.key('j');
+	ui.code(KeyCode::Enter);
+	assert_eq!(["to", "z"].map(file), [Some(line(&far)), None]);
+	assert_eq!(page(&ui), tracks);
+	assert_eq!(stuck(&ui), Ok(vec![beside.clone()]));
+	refused(&mut ui);
+	// The next `a` and a new list take the row's new path.
+	ui.key('a');
+	ui.key('n');
+	ui.key('z');
+	ui.code(KeyCode::Enter);
+	assert_eq!(file("z"), Some(line(&beside)));
+	assert_eq!(page(&ui), tracks);
 }
 
 #[test]

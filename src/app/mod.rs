@@ -8,6 +8,7 @@
 
 use std::{
 	collections::{HashMap, HashSet},
+	fmt,
 	path::{Path, PathBuf},
 	sync::{
 		Arc,
@@ -287,6 +288,21 @@ fn name(path: &Path) -> String {
 	let name = path.file_name().unwrap_or(path.as_os_str());
 	name.to_string_lossy().into_owned()
 }
+
+// The refusal of a track on its way into a list, when the playlist the
+// browser showed it in no longer holds its path. It holds that playlist's
+// name. It is a type of its own so that `apply` can tell this refusal from
+// every other and read that playlist again.
+#[derive(Debug)]
+struct Lost(String);
+
+impl fmt::Display for Lost {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		write!(f, "no longer holds this track: {}", self.0)
+	}
+}
+
+impl std::error::Error for Lost {}
 
 // A playlist error as the alert shows it. The alert is cut at the right, so
 // an error that names something puts the reason first and the name last.
@@ -986,7 +1002,7 @@ impl App {
 			let Some(from) = from else { return Ok(()) };
 			store.lends(from, track)?;
 			let held = track.is_file() || store.read(from)?.iter().any(|held| held == track);
-			ensure!(held, "no longer holds this track: {from}");
+			ensure!(held, Lost(from.clone()));
 			Ok(())
 		};
 		let mut landed = true;
@@ -1205,7 +1221,21 @@ impl App {
 						self.alert("the list changed outside vibez, so try that again", now);
 					}
 				}
-				Err(e) => self.alert(&worded(&e), now),
+				// An add is refused as lost when its pick page kept a path
+				// that the track's playlist has lost since. That playlist is
+				// read again, so its row holds the path its file gives now,
+				// and the pane that asked closes the stale pick page. The
+				// next `a` on the row then names a path the playlist holds.
+				// Any other error leaves the lists and the pages as they are.
+				Err(e) => {
+					if let Some(Lost(from)) = e.downcast_ref() {
+						self.refresh(from);
+						let shared = &self.shared;
+						let follow = |view: &mut View, asked| view.changed(shared, asked);
+						self.shell.panes.each_mut(follow);
+					}
+					self.alert(&worded(&e), now);
+				}
 			},
 			// Every pane's browser follows the read, as it follows a change.
 			// A list that can't be read has no page, so the page the browser
